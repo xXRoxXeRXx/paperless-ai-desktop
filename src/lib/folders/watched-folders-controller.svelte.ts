@@ -38,6 +38,26 @@ export class WatchedFoldersController {
     this.#adapter = adapter;
   }
 
+  /**
+   * Reloads the list whenever the backend reports a change on its own (a folder became available
+   * or not). Returns the function that stops listening.
+   */
+  watchChanges(): () => void {
+    let stopped = false;
+    let stop: (() => void) | null = null;
+    void this.#adapter
+      .onWatchedFoldersChanged(() => void this.load())
+      .then((unlisten) => {
+        if (stopped) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      stopped = true;
+      stop?.();
+    };
+  }
+
   async load(): Promise<void> {
     try {
       this.folders = await this.#adapter.listWatchedFolders();

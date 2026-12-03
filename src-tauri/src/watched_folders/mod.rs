@@ -4,6 +4,7 @@
 //! inside or contains an existing Watched Folder is refused. Removing a folder forgets it and its
 //! Local Files locally; files on disk and Documents on the Instance are never touched.
 
+pub mod availability;
 pub mod cancel;
 pub mod exclusions;
 pub mod paths;
@@ -11,6 +12,8 @@ pub mod scan_requests;
 
 use crate::db::folders;
 use crate::db::local_files::{self, StateCounts};
+use crate::removable::{detect_location, ActiveRemovableVolumes};
+use availability::FolderAvailability;
 use cancel::FolderCancellations;
 use exclusions::{ExclusionError, ExclusionMatcher};
 use paths::{FolderPath, Overlap};
@@ -27,6 +30,8 @@ pub struct WatchedFolderSummary {
     pub path: String,
     pub exclusion_patterns: Vec<String>,
     pub counts: StateCounts,
+    /// False while the folder cannot be reached ("Not available").
+    pub available: bool,
 }
 
 /// Why a folder could not be added. Serialized as `{kind, path, …}` for the frontend.
@@ -63,14 +68,18 @@ impl From<sqlx::Error> for AddFolderError {
     }
 }
 
-/// Every Watched Folder with its counts, oldest first.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<WatchedFolderSummary>, sqlx::Error> {
+/// Every Watched Folder with its counts and availability, oldest first.
+pub async fn list(
+    pool: &SqlitePool,
+    availability: &FolderAvailability,
+) -> Result<Vec<WatchedFolderSummary>, sqlx::Error> {
     let mut counts = local_files::counts_by_folder(pool).await?;
     Ok(folders::get_folders(pool)
         .await?
         .into_iter()
         .map(|folder| WatchedFolderSummary {
             counts: counts.remove(&folder.id).unwrap_or_default(),
+            available: availability.is_available(folder.id),
             id: folder.id,
             path: folder.path,
             exclusion_patterns: folder.exclusion_patterns,
@@ -81,6 +90,16 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<WatchedFolderSummary>, sqlx::
 /// Adds an existing local folder as a Watched Folder. The path is stored canonical (symlinks
 /// resolved, Windows `\\?\` prefix removed).
 pub async fn add(pool: &SqlitePool, path: &str) -> Result<WatchedFolderSummary, AddFolderError> {
+    add_on_volumes(pool, &ActiveRemovableVolumes::default(), path).await
+}
+
+/// [`add`], remembering the removable volume the folder lies on (volume id and the path inside
+/// it), so the folder keeps working when the drive letter changes.
+pub async fn add_on_volumes(
+    pool: &SqlitePool,
+    volumes: &ActiveRemovableVolumes,
+    path: &str,
+) -> Result<WatchedFolderSummary, AddFolderError> {
     let requested = path.to_owned();
     let candidate = tokio::task::spawn_blocking(move || resolve_folder(&requested))
         .await
@@ -96,8 +115,9 @@ pub async fn add(pool: &SqlitePool, path: &str) -> Result<WatchedFolderSummary, 
         .collect();
     check_overlap(&candidate, &existing)?;
 
+    let location = detect_location(volumes, &candidate);
     let path = candidate.to_string();
-    let id = folders::add_folder(pool, &path, None)
+    let id = folders::add_folder(pool, &path, location.as_ref())
         .await
         .map_err(|error| match error {
             // Added in the meantime by a second call.
@@ -111,6 +131,7 @@ pub async fn add(pool: &SqlitePool, path: &str) -> Result<WatchedFolderSummary, 
         path,
         exclusion_patterns: Vec::new(),
         counts: StateCounts::default(),
+        available: true,
     })
 }
 
@@ -346,7 +367,7 @@ mod tests {
         ));
 
         add(&pool, &sibling).await.unwrap();
-        let paths: Vec<String> = list(&pool)
+        let paths: Vec<String> = list(&pool, &FolderAvailability::default())
             .await
             .unwrap()
             .into_iter()
@@ -390,7 +411,7 @@ mod tests {
             .await
             .unwrap();
 
-        let listed = list(&pool).await.unwrap();
+        let listed = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(listed[0].id, a.id);
         assert_eq!(
             listed[0].counts,
@@ -457,7 +478,7 @@ mod tests {
             1
         );
         assert_eq!(scans.take(), vec![scans_folder.id]);
-        let listed = list(&pool).await.unwrap();
+        let listed = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(listed[0].exclusion_patterns, stored);
         assert!(listed[1].exclusion_patterns.is_empty());
 
@@ -492,7 +513,7 @@ mod tests {
             }
         );
         assert_eq!(
-            list(&pool).await.unwrap()[0].exclusion_patterns,
+            list(&pool, &FolderAvailability::default()).await.unwrap()[0].exclusion_patterns,
             vec!["*.tmp.pdf"]
         );
         assert_eq!(
@@ -534,7 +555,7 @@ mod tests {
                 .iter()
                 .all(|f| f.watched_folder_id == other.id)
         );
-        let remaining = list(&pool).await.unwrap();
+        let remaining = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].counts.pending, 1);
         assert_eq!(std::fs::read(&on_disk).unwrap(), b"%PDF-1.7 letter");
@@ -542,5 +563,47 @@ mod tests {
         // Removing again is not an error, and the folder can be added back.
         assert!(!remove(&pool, &cancellations, scans.id).await.unwrap());
         add(&pool, &root.path("Scans")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_folder_on_a_removable_volume_stores_its_location_and_lists_its_availability() {
+        let root = TempDir::new("removable");
+        let pool = test_pool().await;
+        let volumes = ActiveRemovableVolumes::default();
+        // The temp folder plays the mount point of the volume.
+        let mount = FolderPath::parse(&root.path("")).unwrap().to_string();
+        volumes.insert(crate::removable::VolumeInfo {
+            volume_id: "vol-usb".into(),
+            mount_path: mount,
+            display_name: "USB".into(),
+        });
+
+        let added = add_on_volumes(&pool, &volumes, &root.dir("Scans/Inbox"))
+            .await
+            .unwrap();
+        let plain = add(&pool, &root.dir("Other")).await.unwrap();
+
+        let stored = folders::get_folder(&pool, added.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.removable,
+            Some(folders::RemovableLocation {
+                volume_id: "vol-usb".into(),
+                relative_path: "Scans/Inbox".into(),
+            })
+        );
+        let plain_row = folders::get_folder(&pool, plain.id).await.unwrap().unwrap();
+        assert_eq!(plain_row.removable, None);
+
+        let availability = FolderAvailability::default();
+        availability.mark(added.id, false);
+        let listed = list(&pool, &availability).await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|folder| (folder.id, folder.available))
+                .collect::<Vec<_>>(),
+            vec![(added.id, false), (plain.id, true)]
+        );
+        assert!(added.available);
     }
 }

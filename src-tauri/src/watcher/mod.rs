@@ -52,6 +52,25 @@ pub struct QueuedFile {
     pub mtime: i64,
 }
 
+/// Starting and stopping to watch a Watched Folder: the seam the removable drive coordinator and
+/// the availability check depend on, so they are tested without a native watcher.
+pub trait FolderWatch: Send + Sync {
+    fn watch(&self, path: &str) -> Result<(), String>;
+    fn unwatch(&self, path: &str) -> Result<(), String>;
+}
+
+impl FolderWatch for FolderWatcher {
+    fn watch(&self, path: &str) -> Result<(), String> {
+        FolderWatcher::watch(self, path)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn unwatch(&self, path: &str) -> Result<(), String> {
+        FolderWatcher::unwatch(self, path).map_err(|error| error.to_string())
+    }
+}
+
 /// Starts and stops watching Watched Folders. Shared as Tauri state.
 #[derive(Clone)]
 pub struct FolderWatcher {

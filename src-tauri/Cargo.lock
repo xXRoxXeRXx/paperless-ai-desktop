@@ -3341,6 +3341,7 @@ dependencies = [
  "tokio",
  "url",
  "walkdir",
+ "windows-sys 0.59.0",
  "wiremock",
 ]
 

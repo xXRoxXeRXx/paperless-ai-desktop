@@ -6,11 +6,12 @@ pub mod db;
 pub mod file_types;
 pub mod instance;
 pub mod instance_settings;
+pub mod removable;
 pub mod scanner;
 pub mod watched_folders;
 pub mod watcher;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// The product name shown in window titles and installers.
 pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
@@ -32,8 +33,37 @@ pub fn run() {
             let scan_pool = app.state::<sqlx::SqlitePool>().inner().clone();
             let (folder_watcher, watch_pipeline) =
                 watcher::start(scan_pool.clone(), scans.clone())?;
-            app.manage(folder_watcher);
+            app.manage(folder_watcher.clone());
             tauri::async_runtime::spawn(watch_pipeline);
+
+            let availability = watched_folders::availability::FolderAvailability::default();
+            let volumes = removable::ActiveRemovableVolumes::default();
+            app.manage(availability.clone());
+            app.manage(volumes.clone());
+            let handle = app.handle().clone();
+            let on_change: watched_folders::availability::ChangeListener =
+                std::sync::Arc::new(move || {
+                    let _ = handle.emit(commands::WATCHED_FOLDERS_CHANGED, ());
+                });
+            let watch: std::sync::Arc<dyn watcher::FolderWatch> =
+                std::sync::Arc::new(folder_watcher);
+            tauri::async_runtime::spawn(watched_folders::availability::run(
+                scan_pool.clone(),
+                availability.clone(),
+                watch.clone(),
+                scans.clone(),
+                on_change.clone(),
+            ));
+            tauri::async_runtime::spawn(removable::run(
+                removable::RemovableVolumeCoordinator::new(
+                    scan_pool.clone(),
+                    watch,
+                    scans.clone(),
+                    availability,
+                    volumes,
+                    on_change,
+                ),
+            ));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             commands::refresh_at_start(app.handle());
             Ok(())

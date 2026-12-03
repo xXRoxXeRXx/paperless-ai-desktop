@@ -61,6 +61,8 @@
   "folders_count_duplicate": "Duplikate",
   "folders_count_failed": "Fehlgeschlagen",
   "folders_count_pending": "Ausstehend",
+  "folders_not_available": "Nicht verfügbar",
+  "folders_not_available_hint": "Der Ordner ist gerade nicht erreichbar, zum Beispiel weil das Laufwerk nicht angeschlossen ist. Seine Dateien behalten ihren Synchronisierungsstand, und der Ordner wird alle 30 Sekunden erneut geprüft.",
   "folders_remove": "Entfernen",
   "folders_remove_label": "{path} entfernen",
   "folders_remove_title": "Diesen überwachten Ordner entfernen?",

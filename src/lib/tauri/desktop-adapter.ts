@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
 
@@ -89,6 +90,11 @@ export interface WatchedFolder {
   /** Glob patterns relative to the folder, as stored (normalised). */
   exclusionPatterns: string[];
   counts: StateCounts;
+  /**
+   * False while the folder cannot be reached (unplugged drive, share offline): shown as
+   * "Not available". It is checked again every 30 seconds.
+   */
+  available: boolean;
 }
 
 /** Why Exclusion Patterns were not saved (Rust `ExclusionError`). */
@@ -152,6 +158,11 @@ export interface DesktopAdapter {
   addWatchedFolder(path: string): Promise<AddFolderOutcome>;
   /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
   removeWatchedFolder(id: number): Promise<void>;
+  /**
+   * Calls `handler` whenever the backend changed a Watched Folder on its own (it became available
+   * or not available, or moved to another drive letter). Resolves to a function that stops it.
+   */
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void>;
   /**
    * Replaces the Exclusion Patterns of a Watched Folder. Local Files that become excluded are
    * forgotten locally (their Documents stay on the Instance) and the folder is scanned again.
@@ -226,6 +237,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   async removeWatchedFolder(id: number): Promise<void> {
     await invoke<boolean>("remove_watched_folder", { id });
   }
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
+    return listen("watched-folders-changed", () => handler());
+  }
+
 
   async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
     try {

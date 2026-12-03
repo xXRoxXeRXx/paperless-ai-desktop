@@ -8,6 +8,7 @@ const paperless: WatchedFolder = {
   path: "/home/anna/Documents/Paperless",
   exclusionPatterns: [],
   counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
+  available: true,
 };
 
 function setup(initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {}) {
@@ -268,5 +269,29 @@ describe("WatchedFoldersController", () => {
       await controller.addPattern();
       expect(controller.folders[0].counts.pending).toBe(0);
     });
+  });
+
+  it("reloads when the backend reports a folder change, until stopped", async () => {
+    const { fake, controller } = setup();
+    await controller.load();
+    const stop = controller.watchChanges();
+    await vi.waitFor(() => expect(controller.folders[0].available).toBe(true));
+
+    fake.setFolderAvailable(paperless.id, false);
+    await vi.waitFor(() => expect(controller.folders[0].available).toBe(false));
+
+    stop();
+    fake.setFolderAvailable(paperless.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(controller.folders[0].available).toBe(false);
+  });
+
+  it("stops listening even when stopped before the listener was registered", async () => {
+    const { fake, controller } = setup();
+    const unlisten = vi.fn();
+    fake.onWatchedFoldersChanged = vi.fn().mockResolvedValue(unlisten);
+    const stop = controller.watchChanges();
+    stop();
+    await vi.waitFor(() => expect(unlisten).toHaveBeenCalledOnce());
   });
 });

@@ -13,6 +13,7 @@ const paperless: WatchedFolder = {
   path: "/home/anna/Documents/Paperless",
   exclusionPatterns: [],
   counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
+  available: true,
 };
 
 function setup(initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {}) {
@@ -178,5 +179,27 @@ describe("WatchedFoldersSection", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Ausschlüsse (0)" }));
     expect(screen.getByTestId("exclusions-editor")).toHaveTextContent(de.exclusions_title);
     expect(screen.getByRole("button", { name: de.exclusions_add })).toBeDisabled();
+  });
+
+  it("marks a folder that cannot be reached as not available", async () => {
+    await locale.set("en");
+    const usb: WatchedFolder = { ...paperless, id: 2, path: "/media/anna/USB/Scans", available: false };
+    setup({ watchedFolders: [paperless, usb] });
+    const rows = await screen.findAllByTestId("watched-folder");
+    expect(within(rows[0]).queryByTestId("folder-not-available")).not.toBeInTheDocument();
+    expect(within(rows[1]).getByTestId("folder-not-available")).toHaveTextContent(en.folders_not_available);
+    expect(within(rows[1]).getByTestId("folder-not-available-hint")).toHaveTextContent(en.folders_not_available_hint);
+  });
+
+  it("updates the availability when the backend reports it", async () => {
+    await locale.set("de");
+    const { fake } = setup();
+    const row = await screen.findByTestId("watched-folder");
+    expect(within(row).queryByTestId("folder-not-available")).not.toBeInTheDocument();
+    fake.setFolderAvailable(paperless.id, false);
+    expect(await within(row).findByTestId("folder-not-available")).toHaveTextContent(de.folders_not_available);
+    expect(within(row).getByTestId("folder-not-available-hint")).toHaveTextContent(de.folders_not_available_hint);
+    fake.setFolderAvailable(paperless.id, true);
+    await waitFor(() => expect(within(row).queryByTestId("folder-not-available")).not.toBeInTheDocument());
   });
 });

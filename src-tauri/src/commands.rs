@@ -6,7 +6,9 @@ use crate::credentials::CredentialStore;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use crate::instance_settings;
+use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
+use crate::watched_folders::availability::FolderAvailability;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
     AddFolderError, WatchedFolderSummary,
@@ -15,6 +17,10 @@ use crate::watcher::FolderWatcher;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
+
+/// The frontend event that tells the main window to reload the Watched Folders (a folder became
+/// available or unavailable, or moved to another drive letter).
+pub const WATCHED_FOLDERS_CHANGED: &str = "watched-folders-changed";
 
 /// The credential store the app uses, managed as Tauri state.
 pub type SharedCredentialStore = Arc<dyn CredentialStore>;
@@ -74,7 +80,7 @@ pub async fn reset_sync_history(app: AppHandle) -> Result<AccountSummary, String
 #[tauri::command]
 pub async fn list_watched_folders(app: AppHandle) -> Result<Vec<WatchedFolderSummary>, String> {
     let pool = app.state::<SqlitePool>();
-    watched_folders::list(&pool)
+    watched_folders::list(&pool, &app.state::<FolderAvailability>())
         .await
         .map_err(|error| error.to_string())
 }
@@ -87,7 +93,8 @@ pub async fn add_watched_folder(
     path: String,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
     let pool = app.state::<SqlitePool>();
-    let folder = watched_folders::add(&pool, &path).await?;
+    let volumes = app.state::<ActiveRemovableVolumes>();
+    let folder = watched_folders::add_on_volumes(&pool, &volumes, &path).await?;
     if let Err(error) = app.state::<FolderWatcher>().watch(&folder.path) {
         eprintln!("cannot watch '{}': {error}", folder.path);
     }
@@ -116,6 +123,7 @@ pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, Stri
     if let Ok(Some(folder)) = crate::db::folders::get_folder(&pool, id).await {
         let _ = app.state::<FolderWatcher>().unwatch(&folder.path);
     }
+    app.state::<FolderAvailability>().mark(id, true);
     watched_folders::remove(&pool, &cancellations, id)
         .await
         .map_err(|error| error.to_string())

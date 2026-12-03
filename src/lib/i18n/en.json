@@ -61,6 +61,8 @@
   "folders_count_duplicate": "Duplicates",
   "folders_count_failed": "Failed",
   "folders_count_pending": "Pending",
+  "folders_not_available": "Not available",
+  "folders_not_available_hint": "The folder can't be reached right now, for example because the drive is unplugged. Its files keep their synchronization state, and the folder is checked again every 30 seconds.",
   "folders_remove": "Remove",
   "folders_remove_label": "Remove {path}",
   "folders_remove_title": "Remove this watched folder?",

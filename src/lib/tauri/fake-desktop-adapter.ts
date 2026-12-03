@@ -59,6 +59,14 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
     path: "/home/anna/Documents/Paperless",
     exclusionPatterns: ["**/tmp/**"],
     counts: { synchronized: 128, duplicate: 4, failed: 2, pending: 7 },
+    available: true,
+  },
+  {
+    id: 2,
+    path: "/media/anna/USB-STICK/Scans",
+    exclusionPatterns: [],
+    counts: { synchronized: 31, duplicate: 0, failed: 0, pending: 0 },
+    available: false,
   },
 ];
 
@@ -232,6 +240,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       path,
       exclusionPatterns: [],
       counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 },
+      available: true,
     };
     this.state.watchedFolders.push(folder);
     return { kind: "added", folder: structuredClone(folder) };
@@ -240,6 +249,21 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   async removeWatchedFolder(id: number): Promise<void> {
     await this.delay();
     this.state.watchedFolders = this.state.watchedFolders.filter((folder) => folder.id !== id);
+  }
+
+  readonly #folderListeners = new Set<() => void>();
+
+  async onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
+    this.#folderListeners.add(handler);
+    return () => this.#folderListeners.delete(handler);
+  }
+
+  /** Test and demo hook: a Watched Folder became available or not, like the backend reports it. */
+  setFolderAvailable(id: number, available: boolean): void {
+    const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
+    if (!folder || folder.available === available) return;
+    folder.available = available;
+    for (const listener of this.#folderListeners) listener();
   }
 
   /** Normalises and refuses like the Rust `exclusions::normalize_patterns` (simplified). */

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const tauri = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }));
+const tauri = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.open }));
 
 import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
@@ -84,7 +85,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     const added = await fake.addWatchedFolder("/home/anna/Scans/");
     expect(added).toEqual({
       kind: "added",
-      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 } },
+      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 }, available: true },
     });
     await expect(fake.addWatchedFolder("/home/anna/Scans")).resolves.toMatchObject({
       refusal: { kind: "alreadyWatched" },
@@ -143,7 +144,25 @@ describe("FakeDesktopAdapter Watched Folders", () => {
   it("does not change the shared demo folders", async () => {
     const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
     await fake.removeWatchedFolder(DEMO_WATCHED_FOLDERS[0].id);
-    expect(DEMO_WATCHED_FOLDERS).toHaveLength(1);
+    expect(DEMO_WATCHED_FOLDERS).toHaveLength(2);
+  });
+
+  it("shows a demo folder that is not available", () => {
+    expect(DEMO_WATCHED_FOLDERS.map((folder) => folder.available)).toEqual([true, false]);
+  });
+
+  it("tells listeners when a folder's availability changes", async () => {
+    const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
+    const handler = vi.fn();
+    const stop = await fake.onWatchedFoldersChanged(handler);
+    fake.setFolderAvailable(2, false);
+    expect(handler).not.toHaveBeenCalled();
+    fake.setFolderAvailable(2, true);
+    expect(handler).toHaveBeenCalledOnce();
+    await expect(fake.listWatchedFolders()).resolves.toMatchObject([{ available: true }, { available: true }]);
+    stop();
+    fake.setFolderAvailable(2, false);
+    expect(handler).toHaveBeenCalledOnce();
   });
 });
 
@@ -151,6 +170,18 @@ describe("TauriDesktopAdapter", () => {
   beforeEach(() => {
     tauri.invoke.mockReset();
     tauri.open.mockReset();
+    tauri.listen.mockReset();
+  });
+
+  it("listens for the backend's watched-folders-changed event", async () => {
+    const adapter = new TauriDesktopAdapter();
+    const unlisten = vi.fn();
+    tauri.listen.mockResolvedValue(unlisten);
+    const handler = vi.fn();
+    await expect(adapter.onWatchedFoldersChanged(handler)).resolves.toBe(unlisten);
+    expect(tauri.listen).toHaveBeenCalledWith("watched-folders-changed", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "watched-folders-changed", id: 1, payload: null });
+    expect(handler).toHaveBeenCalledOnce();
   });
 
   it("opens the native folder picker for one folder", async () => {
@@ -164,7 +195,7 @@ describe("TauriDesktopAdapter", () => {
 
   it("manages Watched Folders through their commands", async () => {
     const adapter = new TauriDesktopAdapter();
-    const folder = { id: 3, path: "/scans", exclusionPatterns: [], counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 } };
+    const folder = { id: 3, path: "/scans", exclusionPatterns: [], counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 }, available: true };
     tauri.invoke.mockResolvedValue([folder]);
     await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
     expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders");

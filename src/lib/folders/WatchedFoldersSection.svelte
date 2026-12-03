@@ -4,6 +4,7 @@
   import FolderPlus from "lucide-svelte/icons/folder-plus";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import Trash2 from "lucide-svelte/icons/trash-2";
+  import Unplug from "lucide-svelte/icons/unplug";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import Plus from "lucide-svelte/icons/plus";
   import X from "lucide-svelte/icons/x";
@@ -18,6 +19,7 @@
 
   onMount(() => {
     void controller.load();
+    return controller.watchChanges();
   });
 
   const COUNTS: { key: keyof StateCounts; label: string; dot: string }[] = [
@@ -109,13 +111,41 @@
     <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet shadow-card">
       {#each controller.folders as folder (folder.id)}
         <li class="flex items-start gap-3 p-4" data-testid="watched-folder">
-          <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent-text" aria-hidden="true">
-            <Folder class="size-[18px]" />
+          <div
+            class="grid size-9 shrink-0 place-items-center rounded-lg {folder.available
+              ? 'bg-accent-soft text-accent-text'
+              : 'bg-surface-3 text-faint'}"
+            aria-hidden="true"
+          >
+            {#if folder.available}
+              <Folder class="size-[18px]" />
+            {:else}
+              <Unplug class="size-[18px]" />
+            {/if}
           </div>
           <div class="min-w-0 flex-1">
-            <p class="truncate font-mono text-[0.83rem] font-medium text-fg" title={folder.path} data-testid="folder-path">
-              {folder.path}
-            </p>
+            <div class="flex min-w-0 items-center gap-2">
+              <p
+                class="min-w-0 truncate font-mono text-[0.83rem] font-medium {folder.available ? 'text-fg' : 'text-muted'}"
+                title={folder.path}
+                data-testid="folder-path"
+              >
+                {folder.path}
+              </p>
+              {#if !folder.available}
+                <span
+                  class="shrink-0 rounded-full border border-warn/15 bg-warn-soft px-2 py-0.5 text-[0.72rem] font-medium text-warn"
+                  data-testid="folder-not-available"
+                >
+                  {$_("folders_not_available")}
+                </span>
+              {/if}
+            </div>
+            {#if !folder.available}
+              <p class="mt-1 text-[0.8rem] leading-relaxed text-muted" data-testid="folder-not-available-hint">
+                {$_("folders_not_available_hint")}
+              </p>
+            {/if}
             <dl class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[0.8rem]">
               {#each COUNTS as count (count.key)}
                 <div class="flex items-center gap-1.5" data-testid="folder-count-{count.key}">
