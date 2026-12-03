@@ -6,6 +6,7 @@ pub mod db;
 pub mod file_types;
 pub mod instance;
 pub mod instance_settings;
+pub mod scanner;
 pub mod watched_folders;
 
 use tauri::Manager;
@@ -23,8 +24,12 @@ pub fn run() {
             let credentials: commands::SharedCredentialStore =
                 std::sync::Arc::new(credentials::KeyringStore::default());
             app.manage(credentials);
-            app.manage(watched_folders::cancel::FolderCancellations::default());
-            app.manage(watched_folders::scan_requests::ScanRequests::default());
+            let cancellations = watched_folders::cancel::FolderCancellations::default();
+            let scans = watched_folders::scan_requests::ScanRequests::default();
+            app.manage(cancellations.clone());
+            app.manage(scans.clone());
+            let scan_pool = app.state::<sqlx::SqlitePool>().inner().clone();
+            tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             commands::refresh_at_start(app.handle());
             Ok(())
         })

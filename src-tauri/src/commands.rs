@@ -6,6 +6,7 @@ use crate::credentials::CredentialStore;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use crate::instance_settings;
+use crate::scanner;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
     AddFolderError, WatchedFolderSummary,
@@ -63,6 +64,8 @@ pub async fn reset_sync_history(app: AppHandle) -> Result<AccountSummary, String
     binding::reset_sync_history(&pool, &account)
         .await
         .map_err(|error| error.to_string())?;
+    // Every Local File is checked again.
+    scan_all(&app).await;
     Ok(account)
 }
 
@@ -217,12 +220,29 @@ pub fn refresh_at_start(app: &AppHandle) {
         let Ok(Some(stored)) = store.load() else {
             return;
         };
-        let Ok(client) = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key)) else {
+        let Ok(client) =
+            HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone()))
+        else {
             return;
         };
         let pool = app.state::<SqlitePool>();
         instance_settings::refresh(&pool, &client).await;
+        // The initial scan, with the Office setting just read. Not while the local state belongs
+        // to another Account and the user has not decided yet.
+        if let Ok(AccountStatus::SignedIn { .. }) =
+            binding::status_for(&pool, AccountSummary::from(&stored)).await
+        {
+            scan_all(&app).await;
+        }
     });
+}
+
+/// Asks the scanner to scan every Watched Folder.
+async fn scan_all(app: &AppHandle) {
+    let pool = app.state::<SqlitePool>();
+    if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
+        eprintln!("cannot request a scan of the watched folders: {error}");
+    }
 }
 
 /// After a successful sign-in: is the local state the signed-in Account's? Binds it when nothing
@@ -234,7 +254,10 @@ async fn check_binding(app: &AppHandle, outcome: SignInOutcome) -> SignInOutcome
     let pool = app.state::<SqlitePool>();
     match binding::status_for(&pool, account).await {
         Ok(AccountStatus::AccountChanged { account }) => SignInOutcome::AccountChanged { account },
-        Ok(AccountStatus::SignedIn { account }) => SignInOutcome::SignedIn { account },
+        Ok(AccountStatus::SignedIn { account }) => {
+            scan_all(app).await;
+            SignInOutcome::SignedIn { account }
+        }
         Ok(AccountStatus::SignedOut) | Err(_) => {
             // The state cannot be checked: do not stay signed in with an unknown binding.
             let _ = app.state::<SharedCredentialStore>().delete();

@@ -2,7 +2,7 @@
 
 use super::time::now_ms;
 use serde::Serialize;
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use std::collections::HashMap;
 
 /// Where a Local File stands in Synchronization.
@@ -71,29 +71,39 @@ pub async fn upsert_discovered(
     size: i64,
     mtime: i64,
 ) -> Result<LocalFile, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    upsert_discovered_on(&mut conn, watched_folder_id, relative_path, size, mtime).await
+}
+
+/// [`upsert_discovered`] on one connection, so a scan can record many files in one transaction.
+pub async fn upsert_discovered_on(
+    conn: &mut SqliteConnection,
+    watched_folder_id: i64,
+    relative_path: &str,
+    size: i64,
+    mtime: i64,
+) -> Result<LocalFile, sqlx::Error> {
     let changed = sqlx::query_as::<_, LocalFile>(&format!(
-        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET \
-           size = excluded.size, mtime = excluded.mtime, sha256 = NULL, state = 'pending', \
-           failure_reason = NULL, attempts = 0, next_attempt_at = NULL, \
-           updated_at = excluded.updated_at \
-         WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime \
-         RETURNING {COLUMNS}"
+        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, state = 'pending',            failure_reason = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
     ))
     .bind(watched_folder_id)
     .bind(relative_path)
     .bind(size)
     .bind(mtime)
     .bind(now_ms())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     match changed {
         Some(row) => Ok(row),
         // RETURNING yields no row when the conflict update was skipped: the file is unchanged.
-        None => get_by_path(pool, watched_folder_id, relative_path)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound),
+        None => sqlx::query_as::<_, LocalFile>(&format!(
+            "SELECT {COLUMNS} FROM local_files WHERE watched_folder_id = ? AND relative_path = ?"
+        ))
+        .bind(watched_folder_id)
+        .bind(relative_path)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound),
     }
 }
 

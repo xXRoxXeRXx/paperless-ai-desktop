@@ -8,7 +8,7 @@ pub mod settings;
 pub mod sync_state;
 mod time;
 
-pub use time::now_ms;
+pub use time::{now_ms, to_ms};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
