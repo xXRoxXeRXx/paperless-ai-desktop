@@ -11,6 +11,7 @@ use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
     AddFolderError, WatchedFolderSummary,
 };
+use crate::watcher::FolderWatcher;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -87,6 +88,9 @@ pub async fn add_watched_folder(
 ) -> Result<WatchedFolderSummary, AddFolderError> {
     let pool = app.state::<SqlitePool>();
     let folder = watched_folders::add(&pool, &path).await?;
+    if let Err(error) = app.state::<FolderWatcher>().watch(&folder.path) {
+        eprintln!("cannot watch '{}': {error}", folder.path);
+    }
     app.state::<ScanRequests>().request(folder.id);
     Ok(folder)
 }
@@ -109,6 +113,9 @@ pub async fn set_exclusion_patterns(
 pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, String> {
     let pool = app.state::<SqlitePool>();
     let cancellations = app.state::<FolderCancellations>();
+    if let Ok(Some(folder)) = crate::db::folders::get_folder(&pool, id).await {
+        let _ = app.state::<FolderWatcher>().unwatch(&folder.path);
+    }
     watched_folders::remove(&pool, &cancellations, id)
         .await
         .map_err(|error| error.to_string())
@@ -237,9 +244,12 @@ pub fn refresh_at_start(app: &AppHandle) {
     });
 }
 
-/// Asks the scanner to scan every Watched Folder.
+/// Watches every Watched Folder and asks the scanner to scan each.
 async fn scan_all(app: &AppHandle) {
     let pool = app.state::<SqlitePool>();
+    if let Err(error) = app.state::<FolderWatcher>().watch_all(&pool).await {
+        eprintln!("cannot watch the watched folders: {error}");
+    }
     if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
         eprintln!("cannot request a scan of the watched folders: {error}");
     }

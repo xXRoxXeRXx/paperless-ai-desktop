@@ -8,6 +8,7 @@ pub mod instance;
 pub mod instance_settings;
 pub mod scanner;
 pub mod watched_folders;
+pub mod watcher;
 
 use tauri::Manager;
 
@@ -29,6 +30,10 @@ pub fn run() {
             app.manage(cancellations.clone());
             app.manage(scans.clone());
             let scan_pool = app.state::<sqlx::SqlitePool>().inner().clone();
+            let (folder_watcher, watch_pipeline) =
+                watcher::start(scan_pool.clone(), scans.clone())?;
+            app.manage(folder_watcher);
+            tauri::async_runtime::spawn(watch_pipeline);
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             commands::refresh_at_start(app.handle());
             Ok(())
