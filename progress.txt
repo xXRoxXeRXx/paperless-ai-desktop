@@ -20,6 +20,10 @@
 - HTTP client: `instance::HttpInstanceClient::new(base_url, api_key)` (reqwest 0.13, rustls + platform verifier via feature `rustls`, aws-lc-rs builds on Windows). Requests go through `request()` (adds sensitive x-api-key) and `send`/`send_json`, which map statuses in `map_status` (error body `{error, code}`). Sign-in stores the new key on the client, sign-out clears it. All eight trait methods are implemented (no stubs left). Tests: wiremock 0.6 `MockServer` + `ResponseTemplate`; a dropped MockServer keeps listening (pooled), so for "unreachable" bind and drop a `std::net::TcpListener` to get a closed port.
 - Credentials: `credentials::{CredentialStore, KeyringStore, MemoryStore, StoredAccount}` (keyring 2.3 like Lymic). `cargo test -- --ignored` runs a round trip against the real OS keyring under service `paperless-ai-desktop-test`.
 - Paperless-AI source for API shapes: shallow-clone clusterzx/paperless-ai into the scratchpad; `src/shared/api.ts` (types), `src/server/routes/{documents,archive,appToken,system}.ts`.
+- Icons: lucide-svelte (as Lymic), imported one module per icon (`import X from "lucide-svelte/icons/circle-check"`); the package barrel made Vitest take 33 s instead of 4 s.
+- Component classes added to app.css (ported from the web UI's components/ui.tsx): .btn + .btn-primary/.btn-secondary, .alert + .alert-success/-danger/-warn. Screen layout follows the web UI's AuthShell (max-w ~380px, 26px title, .aurora background).
+- Screens: logic in `src/lib/<area>/<name>-controller.svelte.ts` (class with $state fields, takes a DesktopAdapter), markup in `<Name>Screen.svelte` taking the controller as prop; routes construct the controller with the `desktopAdapter` singleton. Controller tests use FakeDesktopAdapter or a hand-written adapter object; component tests use @testing-library/svelte with `fireEvent` and the en/de JSON for texts.
+- Fake adapter in the browser (`npm run dev`) answers with 400 ms latency. Demo addresses for checkInstance: host with `companion` -> Companion Mode, `old` -> too old, `setup` -> no archive, `missing` -> not found, http:// to a non-local host -> refused, anything else -> Built-in Archive.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -159,4 +163,14 @@ Entry format, appended once per iteration:
 - Tests: 8 with MemoryStore + 1 ignored real-keyring round trip, run once on Windows (Credential Manager): passes.
 - Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/{lib.rs,credentials.rs}
 - Open: Linux/macOS keyring not exercised locally (CI runs only the fake tests).
+---
+
+## 2026-12-03 – US-015 Connect screen
+- Rust: instance::connect::{InstanceCheck, check_instance, session_outcome}; Tauri command `check_instance(url)` (normalise_url -> check_url policy -> HttpInstanceClient::get_session). InstanceCheck serializes as {kind: connected|versionTooOld|archiveNotSetUp|httpRefused|notFound, ...camelCase fields}. Invalid URLs and every other failure -> notFound. 6 Rust tests incl. wiremock end-to-end (121 total).
+- Frontend: DesktopAdapter.checkInstance + InstanceCheck/ArchiveMode types; fake with fixed answers by normalised URL plus demoCheck(); ConnectController (url, checking, result, instance, canCheck, canSignIn, message; editing the address discards the result; stale answers ignored; adapter errors -> notFound); ConnectScreen.svelte (address form, result alert with version and URL, "Not encrypted" warning for local http, sign-in fieldset disabled until connected); `/` renders it.
+- Strings connect_* and signin_* in en/de.
+- Tests: 39 frontend (controller 11, screen 8, adapter 4 new).
+- Verified with Playwright (scratchpad connect_shots.py): en-US/de-DE x light/dark, empty, checking, connected (local http with warning), and all four error messages; sign-in fieldset enabled only when connected; no console errors. Layout changed to top-aligned after seeing it jump.
+- Files: src-tauri/src/{commands.rs,lib.rs,instance/mod.rs,instance/connect.rs}, src/app.css, src/lib/tauri/{desktop-adapter.ts,fake-desktop-adapter.ts,desktop-adapter.test.ts}, src/lib/connect/*, src/lib/i18n/{en,de}.json, src/routes/+page.svelte, package.json, package-lock.json
+- Open: sign-in submit is wired in US-016. Not yet seen in the Tauri window itself (only the browser with the fake).
 ---

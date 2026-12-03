@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { _ } from "svelte-i18n";
+  import ConnectScreen from "#lib/connect/ConnectScreen.svelte";
+  import { ConnectController } from "#lib/connect/connect-controller.svelte.ts";
+  import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
+
+  const controller = new ConnectController(desktopAdapter);
 </script>
 
-<main class="flex h-screen w-screen flex-col items-center justify-center gap-2 bg-canvas p-8 text-center" data-testid="app-root">
-  <h1 class="text-xl font-semibold text-fg">{$_("app_name")}</h1>
-  <p class="max-w-md text-muted">{$_("home_tagline")}</p>
-</main>
+<ConnectScreen {controller} />

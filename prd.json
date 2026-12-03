@@ -245,8 +245,8 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 15,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "The sign-in form is rendered and enabled after a successful check; submitting calls the optional onSignIn prop, which US-016 wires to the sign_in command."
     },
     {
       "id": "US-016",

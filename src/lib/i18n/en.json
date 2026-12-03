@@ -1,4 +1,24 @@
 {
   "app_name": "Paperless-AI Desktop",
-  "home_tagline": "Brings the local files of your watched folders into your Paperless-AI instance."
+  "home_tagline": "Brings the local files of your watched folders into your Paperless-AI instance.",
+  "connect_title": "Connect to Paperless-AI",
+  "connect_url_label": "Paperless-AI address",
+  "connect_url_placeholder": "paperless.example.com",
+  "connect_url_hint": "https:// is added when you leave it out.",
+  "connect_check": "Check address",
+  "connect_checking": "Checking…",
+  "connect_connected_builtin": "Connected: Built-in Archive",
+  "connect_connected_companion": "Connected: Companion Mode (Paperless-ngx)",
+  "connect_version_too_old": "Paperless-AI 4.9.0 or newer is required (found {found})",
+  "connect_archive_not_set_up": "The archive of this instance is not set up yet",
+  "connect_http_refused": "Use https:// for addresses outside your home network",
+  "connect_not_found": "No Paperless-AI found at this address",
+  "connect_version": "Paperless-AI {version}",
+  "connect_not_encrypted": "Not encrypted",
+  "connect_not_encrypted_hint": "This address uses http://, so your API key travels unencrypted within your network.",
+  "signin_heading": "Sign in",
+  "signin_username": "Username",
+  "signin_password": "Password",
+  "signin_submit": "Sign in",
+  "signin_check_first": "Check the address first."
 }

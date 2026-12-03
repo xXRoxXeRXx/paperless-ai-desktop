@@ -1,9 +1,17 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
+use crate::instance::{self, connect::InstanceCheck};
+
 /// The version of the running app, taken from the Rust package.
 #[tauri::command]
 pub fn get_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Checks an Instance address the user typed: HTTP policy, reachability, version, archive mode.
+#[tauri::command]
+pub async fn check_instance(url: String) -> InstanceCheck {
+    instance::connect::check_instance(&url).await
 }
 
 #[cfg(test)]

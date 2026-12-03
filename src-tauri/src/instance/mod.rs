@@ -4,6 +4,7 @@
 //! HTTP implementation. Only the Instance's `/api/*` is used, never Paperless-ngx (ADR-0001).
 
 pub mod address;
+pub mod connect;
 mod error;
 pub mod fake;
 pub mod http;

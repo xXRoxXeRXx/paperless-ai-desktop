@@ -16,7 +16,10 @@ pub fn run() {
             app.manage(pool);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::get_app_version])
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_version,
+            commands::check_instance
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");
 }

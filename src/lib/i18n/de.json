@@ -1,4 +1,24 @@
 {
   "app_name": "Paperless-AI Desktop",
-  "home_tagline": "Bringt die lokalen Dateien deiner überwachten Ordner in deine Paperless-AI-Instanz."
+  "home_tagline": "Bringt die lokalen Dateien deiner überwachten Ordner in deine Paperless-AI-Instanz.",
+  "connect_title": "Mit Paperless-AI verbinden",
+  "connect_url_label": "Paperless-AI-Adresse",
+  "connect_url_placeholder": "paperless.example.com",
+  "connect_url_hint": "https:// wird ergänzt, wenn du es weglässt.",
+  "connect_check": "Adresse prüfen",
+  "connect_checking": "Wird geprüft …",
+  "connect_connected_builtin": "Verbunden: Integriertes Archiv",
+  "connect_connected_companion": "Verbunden: Companion-Modus (Paperless-ngx)",
+  "connect_version_too_old": "Paperless-AI 4.9.0 oder neuer ist erforderlich (gefunden: {found})",
+  "connect_archive_not_set_up": "Das Archiv dieser Instanz ist noch nicht eingerichtet",
+  "connect_http_refused": "Verwende https:// für Adressen außerhalb deines Heimnetzes",
+  "connect_not_found": "Unter dieser Adresse wurde kein Paperless-AI gefunden",
+  "connect_version": "Paperless-AI {version}",
+  "connect_not_encrypted": "Nicht verschlüsselt",
+  "connect_not_encrypted_hint": "Diese Adresse nutzt http://, dein API-Schlüssel wird in deinem Netz also unverschlüsselt übertragen.",
+  "signin_heading": "Anmelden",
+  "signin_username": "Benutzername",
+  "signin_password": "Passwort",
+  "signin_submit": "Anmelden",
+  "signin_check_first": "Prüfe zuerst die Adresse."
 }
