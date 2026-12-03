@@ -1,0 +1,25 @@
+/// The product name shown in window titles and installers.
+pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
+
+/// Starts the Tauri application.
+pub fn run() {
+    tauri::Builder::default()
+        .run(tauri::generate_context!())
+        .expect("error while running Paperless-AI Desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tauri_config_matches_product() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        assert_eq!(config["productName"], PRODUCT_NAME);
+        assert_eq!(
+            config["identifier"],
+            "io.github.xxroxxerxx.paperless-ai-desktop"
+        );
+    }
+}

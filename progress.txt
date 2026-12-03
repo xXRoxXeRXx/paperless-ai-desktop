@@ -2,6 +2,11 @@
 
 ## Codebase Patterns
 <!-- Reusable learnings for every later story. Keep this section short and current; edit entries rather than appending duplicates. -->
+- Windows: run npm/vitest from a path with an UPPERCASE drive letter (`D:\Development\...`, e.g. via the PowerShell tool). From `d:\...` Vitest loads itself twice and every suite fails with "Cannot read properties of undefined (reading 'config')" / "failed to find the current suite".
+- Toolchain mirrors Lymic: SvelteKit 3 (adapter passed to `sveltekit({ adapter })` in vite.config.js, no svelte.config.js), Vite 8, Vitest 4, Svelte 5, Tailwind 4 via `@tailwindcss/vite`, TypeScript 6.
+- `#lib` / `#lib/*` are package.json subpath imports for `src/lib`. jest-dom matchers are loaded globally via `vitest-setup.ts`.
+- Rust lib crate is `paperless_ai_desktop_lib`; run cargo inside `src-tauri/`. Use `cargo clippy --all-targets -- -D warnings` so tests are linted too.
+- PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
 
@@ -15,3 +20,11 @@ Entry format, appended once per iteration:
 - Open points (e.g. UI verification pending)
 ---
 -->
+
+## 2026-12-03 – US-001 Scaffold Tauri 2 + SvelteKit app
+- Tauri 2 app (src-tauri/) with an empty main window and productName/identifier per PRD; SvelteKit 3 + Svelte 5 + TS + adapter-static SPA in src/; Tailwind 4 via @tailwindcss/vite; vitest (jsdom, @testing-library/svelte, jest-dom) with a smoke test for the page; Rust smoke test checks tauri.conf.json productName and identifier.
+- Placeholder app icons generated with `npx tauri icon` (iris square with a white page); replace with the real logo later.
+- Files: package.json, package-lock.json, vite.config.js, vitest-setup.ts, tsconfig.json, .gitignore, src/app.{html,css,d.ts}, src/lib/index.ts, src/routes/*, src-tauri/{Cargo.toml,Cargo.lock,build.rs,tauri.conf.json,.gitignore,capabilities/,icons/,src/}
+- Learnings: see Codebase Patterns (drive-letter gotcha with Vitest on Windows).
+- Open: `npm run tauri dev` window not opened in this iteration (not an acceptance criterion in prd.json).
+---

@@ -1,1 +1,24 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / JS
+node_modules/
+.svelte-kit/
+build/
+dist/
+.env
+.env.*
+!.env.example
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# OS
+.DS_Store
+Thumbs.db
+*.log
+
+# Ralph
 scripts/ralph/logs/

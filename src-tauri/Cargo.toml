@@ -1,0 +1,26 @@
+[package]
+name = "paperless-ai-desktop"
+version = "0.1.0"
+description = "Desktop sync client that uploads Local Files from Watched Folders into a Paperless-AI Instance"
+license = "MIT"
+repository = "https://github.com/xXRoxXeRXx/paperless-ai-desktop"
+authors = ["xXRoxXeRXx"]
+edition = "2021"
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name, which Windows needs
+# (https://github.com/rust-lang/cargo/issues/8519).
+name = "paperless_ai_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
