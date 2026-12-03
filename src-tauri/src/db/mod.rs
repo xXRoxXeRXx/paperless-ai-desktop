@@ -1,6 +1,13 @@
 //! Local SQLite state: the pool, migrations and one module per table group.
 
+pub mod account_binding;
+pub mod folders;
+pub mod local_files;
 pub mod settings;
+pub mod sync_state;
+mod time;
+
+pub use time::now_ms;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;

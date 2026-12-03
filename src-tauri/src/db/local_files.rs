@@ -1,0 +1,565 @@
+//! The `local_files` table: one row per discovered Local File and its Synchronization outcome.
+
+use super::time::now_ms;
+use serde::Serialize;
+use sqlx::{FromRow, SqlitePool};
+use std::collections::HashMap;
+
+/// Where a Local File stands in Synchronization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum LocalFileState {
+    /// Waiting to be checked or uploaded (including while a retry is scheduled).
+    Pending,
+    Synchronized,
+    /// The Instance already holds the content as a Document.
+    Duplicate,
+    /// A Failed Synchronization: the outcome was not reached; available for retry.
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFile {
+    pub id: i64,
+    pub watched_folder_id: i64,
+    /// Path inside the Watched Folder, with `/` as separator.
+    pub relative_path: String,
+    pub size: i64,
+    /// Modification time, Unix milliseconds.
+    pub mtime: i64,
+    /// SHA-256 of the current content; `None` until hashed or after the file changed.
+    pub sha256: Option<String>,
+    pub state: LocalFileState,
+    pub linked_document_id: Option<i64>,
+    /// The content this client last uploaded; the same content is never uploaded again.
+    pub last_uploaded_sha256: Option<String>,
+    /// Companion Mode: the Paperless-ngx task id of a forwarded upload.
+    pub task_id: Option<String>,
+    pub failure_reason: Option<String>,
+    pub attempts: i64,
+    /// When a scheduled retry is due, Unix milliseconds.
+    pub next_attempt_at: Option<i64>,
+    /// Unix milliseconds.
+    pub updated_at: i64,
+}
+
+/// Number of Local Files per state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateCounts {
+    pub pending: i64,
+    pub synchronized: i64,
+    pub duplicate: i64,
+    pub failed: i64,
+}
+
+const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, state, \
+     linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
+     next_attempt_at, updated_at";
+
+/// Records a discovered Local File and returns its row.
+///
+/// A new file is inserted as `pending`. A known file whose size or mtime changed loses its hash
+/// and goes back to `pending` (its Linked Document and `last_uploaded_sha256` stay, so it can
+/// become a Document Version). A known, unchanged file is left as it is.
+pub async fn upsert_discovered(
+    pool: &SqlitePool,
+    watched_folder_id: i64,
+    relative_path: &str,
+    size: i64,
+    mtime: i64,
+) -> Result<LocalFile, sqlx::Error> {
+    let changed = sqlx::query_as::<_, LocalFile>(&format!(
+        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET \
+           size = excluded.size, mtime = excluded.mtime, sha256 = NULL, state = 'pending', \
+           failure_reason = NULL, attempts = 0, next_attempt_at = NULL, \
+           updated_at = excluded.updated_at \
+         WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime \
+         RETURNING {COLUMNS}"
+    ))
+    .bind(watched_folder_id)
+    .bind(relative_path)
+    .bind(size)
+    .bind(mtime)
+    .bind(now_ms())
+    .fetch_optional(pool)
+    .await?;
+    match changed {
+        Some(row) => Ok(row),
+        // RETURNING yields no row when the conflict update was skipped: the file is unchanged.
+        None => get_by_path(pool, watched_folder_id, relative_path)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound),
+    }
+}
+
+pub async fn get(pool: &SqlitePool, id: i64) -> Result<Option<LocalFile>, sqlx::Error> {
+    sqlx::query_as::<_, LocalFile>(&format!("SELECT {COLUMNS} FROM local_files WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn get_by_path(
+    pool: &SqlitePool,
+    watched_folder_id: i64,
+    relative_path: &str,
+) -> Result<Option<LocalFile>, sqlx::Error> {
+    sqlx::query_as::<_, LocalFile>(&format!(
+        "SELECT {COLUMNS} FROM local_files WHERE watched_folder_id = ? AND relative_path = ?"
+    ))
+    .bind(watched_folder_id)
+    .bind(relative_path)
+    .fetch_optional(pool)
+    .await
+}
+
+/// The Local Files of one Watched Folder, by path.
+pub async fn list_for_folder(
+    pool: &SqlitePool,
+    watched_folder_id: i64,
+) -> Result<Vec<LocalFile>, sqlx::Error> {
+    sqlx::query_as::<_, LocalFile>(&format!(
+        "SELECT {COLUMNS} FROM local_files WHERE watched_folder_id = ? ORDER BY relative_path"
+    ))
+    .bind(watched_folder_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Stores the hash of the current content.
+pub async fn set_sha256(pool: &SqlitePool, id: i64, sha256: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE local_files SET sha256 = ?, updated_at = ? WHERE id = ?")
+        .bind(sha256)
+        .bind(now_ms())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Pending Local Files whose retry is due at `now` (or that never failed), oldest first.
+pub async fn list_due_pending(
+    pool: &SqlitePool,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<LocalFile>, sqlx::Error> {
+    sqlx::query_as::<_, LocalFile>(&format!(
+        "SELECT {COLUMNS} FROM local_files \
+         WHERE state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) \
+         ORDER BY id LIMIT ?"
+    ))
+    .bind(now)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// The earliest scheduled retry among pending Local Files, if any.
+pub async fn next_retry_at(pool: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT MIN(next_attempt_at) FROM local_files WHERE state = 'pending' AND next_attempt_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// The upload of `uploaded_sha256` reached the Instance. `linked_document_id` is `None` for a
+/// Companion Mode `forwarded` answer, which carries a `task_id` instead.
+pub async fn mark_synchronized(
+    pool: &SqlitePool,
+    id: i64,
+    linked_document_id: Option<i64>,
+    uploaded_sha256: &str,
+    task_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'synchronized', linked_document_id = ?, \
+         last_uploaded_sha256 = ?, task_id = ?, failure_reason = NULL, attempts = 0, \
+         next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(linked_document_id)
+    .bind(uploaded_sha256)
+    .bind(task_id)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The Instance already holds the content as `document_id`. `uploaded_sha256` is set when the
+/// Instance answered `duplicate` to an upload, and `None` when the remote checksum index found it.
+pub async fn mark_duplicate(
+    pool: &SqlitePool,
+    id: i64,
+    document_id: i64,
+    uploaded_sha256: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'duplicate', linked_document_id = ?, \
+         last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), failure_reason = NULL, \
+         attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(document_id)
+    .bind(uploaded_sha256)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A Failed Synchronization with `reason`. It is not retried until the user asks.
+pub async fn mark_failed(pool: &SqlitePool, id: i64, reason: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'failed', failure_reason = ?, attempts = attempts + 1, \
+         next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(reason)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A transient error: the file stays `pending` and is due again at `next_attempt_at`.
+pub async fn schedule_retry(
+    pool: &SqlitePool,
+    id: i64,
+    next_attempt_at: i64,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'pending', failure_reason = ?, attempts = attempts + 1, \
+         next_attempt_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(reason)
+    .bind(next_attempt_at)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// All Failed Synchronizations, most recent first.
+pub async fn list_failed(pool: &SqlitePool) -> Result<Vec<LocalFile>, sqlx::Error> {
+    sqlx::query_as::<_, LocalFile>(&format!(
+        "SELECT {COLUMNS} FROM local_files WHERE state = 'failed' ORDER BY updated_at DESC, id DESC"
+    ))
+    .fetch_all(pool)
+    .await
+}
+
+/// Puts Failed Synchronizations back to `pending` for another try: the given ids, or all when
+/// `ids` is `None`. Returns how many were reset.
+pub async fn retry_failed(pool: &SqlitePool, ids: Option<&[i64]>) -> Result<u64, sqlx::Error> {
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "UPDATE local_files SET state = 'pending', failure_reason = NULL, attempts = 0, \
+         next_attempt_at = NULL, updated_at = ",
+    );
+    query.push_bind(now_ms());
+    query.push(" WHERE state = 'failed'");
+    if let Some(ids) = ids {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        query.push(" AND id IN (");
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+    }
+    Ok(query.build().execute(pool).await?.rows_affected())
+}
+
+/// Number of Local Files per state for each Watched Folder (folders without files are absent).
+pub async fn counts_by_folder(pool: &SqlitePool) -> Result<HashMap<i64, StateCounts>, sqlx::Error> {
+    let rows: Vec<(i64, LocalFileState, i64)> = sqlx::query_as(
+        "SELECT watched_folder_id, state, COUNT(*) FROM local_files GROUP BY watched_folder_id, state",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut counts: HashMap<i64, StateCounts> = HashMap::new();
+    for (folder_id, state, count) in rows {
+        let entry = counts.entry(folder_id).or_default();
+        match state {
+            LocalFileState::Pending => entry.pending = count,
+            LocalFileState::Synchronized => entry.synchronized = count,
+            LocalFileState::Duplicate => entry.duplicate = count,
+            LocalFileState::Failed => entry.failed = count,
+        }
+    }
+    Ok(counts)
+}
+
+/// Forgets one Local File (for example after it was excluded). Returns whether it existed.
+pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM local_files WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Forgets the Synchronization history of every Local File (switch to another Account).
+pub async fn delete_all(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM local_files")
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{folders, test_pool};
+
+    async fn folder(pool: &SqlitePool, path: &str) -> i64 {
+        folders::add_folder(pool, path, None).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_new_file_is_pending() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+
+        let file = upsert_discovered(&pool, folder_id, "a/invoice.pdf", 100, 1_000)
+            .await
+            .unwrap();
+        assert_eq!(file.state, LocalFileState::Pending);
+        assert_eq!(file.relative_path, "a/invoice.pdf");
+        assert_eq!((file.size, file.mtime, file.attempts), (100, 1_000, 0));
+        assert_eq!(file.sha256, None);
+        assert_eq!(get(&pool, file.id).await.unwrap(), Some(file.clone()));
+        assert_eq!(
+            get_by_path(&pool, folder_id, "a/invoice.pdf")
+                .await
+                .unwrap(),
+            Some(file)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_file_keeps_its_state() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+        let file = upsert_discovered(&pool, folder_id, "a.pdf", 100, 1_000)
+            .await
+            .unwrap();
+        set_sha256(&pool, file.id, "aaa").await.unwrap();
+        mark_synchronized(&pool, file.id, Some(7), "aaa", None)
+            .await
+            .unwrap();
+
+        let again = upsert_discovered(&pool, folder_id, "a.pdf", 100, 1_000)
+            .await
+            .unwrap();
+        assert_eq!(again.id, file.id);
+        assert_eq!(again.state, LocalFileState::Synchronized);
+        assert_eq!(again.sha256.as_deref(), Some("aaa"));
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_goes_back_to_pending_and_keeps_its_link() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+        let file = upsert_discovered(&pool, folder_id, "a.pdf", 100, 1_000)
+            .await
+            .unwrap();
+        set_sha256(&pool, file.id, "aaa").await.unwrap();
+        mark_synchronized(&pool, file.id, Some(7), "aaa", None)
+            .await
+            .unwrap();
+
+        let changed = upsert_discovered(&pool, folder_id, "a.pdf", 120, 2_000)
+            .await
+            .unwrap();
+        assert_eq!(changed.id, file.id);
+        assert_eq!(changed.state, LocalFileState::Pending);
+        assert_eq!((changed.size, changed.mtime), (120, 2_000));
+        assert_eq!(changed.sha256, None);
+        assert_eq!(changed.linked_document_id, Some(7));
+        assert_eq!(changed.last_uploaded_sha256.as_deref(), Some("aaa"));
+    }
+
+    #[tokio::test]
+    async fn outcomes_are_recorded() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+        let stored = upsert_discovered(&pool, folder_id, "stored.pdf", 1, 1)
+            .await
+            .unwrap();
+        let forwarded = upsert_discovered(&pool, folder_id, "forwarded.pdf", 1, 1)
+            .await
+            .unwrap();
+        let indexed = upsert_discovered(&pool, folder_id, "indexed.pdf", 1, 1)
+            .await
+            .unwrap();
+        let answered = upsert_discovered(&pool, folder_id, "answered.pdf", 1, 1)
+            .await
+            .unwrap();
+
+        mark_synchronized(&pool, stored.id, Some(1), "s1", None)
+            .await
+            .unwrap();
+        mark_synchronized(&pool, forwarded.id, None, "s2", Some("task-9"))
+            .await
+            .unwrap();
+        mark_duplicate(&pool, indexed.id, 3, None).await.unwrap();
+        mark_duplicate(&pool, answered.id, 4, Some("s4"))
+            .await
+            .unwrap();
+
+        let stored = get(&pool, stored.id).await.unwrap().unwrap();
+        assert_eq!(stored.state, LocalFileState::Synchronized);
+        assert_eq!(stored.linked_document_id, Some(1));
+        assert_eq!(stored.last_uploaded_sha256.as_deref(), Some("s1"));
+
+        let forwarded = get(&pool, forwarded.id).await.unwrap().unwrap();
+        assert_eq!(forwarded.state, LocalFileState::Synchronized);
+        assert_eq!(forwarded.linked_document_id, None);
+        assert_eq!(forwarded.task_id.as_deref(), Some("task-9"));
+
+        let indexed = get(&pool, indexed.id).await.unwrap().unwrap();
+        assert_eq!(indexed.state, LocalFileState::Duplicate);
+        assert_eq!(indexed.linked_document_id, Some(3));
+        assert_eq!(indexed.last_uploaded_sha256, None);
+
+        let answered = get(&pool, answered.id).await.unwrap().unwrap();
+        assert_eq!(answered.last_uploaded_sha256.as_deref(), Some("s4"));
+    }
+
+    #[tokio::test]
+    async fn retries_wait_until_due() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+        let waiting = upsert_discovered(&pool, folder_id, "waiting.pdf", 1, 1)
+            .await
+            .unwrap();
+        let fresh = upsert_discovered(&pool, folder_id, "fresh.pdf", 1, 1)
+            .await
+            .unwrap();
+
+        schedule_retry(&pool, waiting.id, 5_000, "HTTP 503")
+            .await
+            .unwrap();
+        let waiting_row = get(&pool, waiting.id).await.unwrap().unwrap();
+        assert_eq!(waiting_row.state, LocalFileState::Pending);
+        assert_eq!(waiting_row.attempts, 1);
+        assert_eq!(waiting_row.failure_reason.as_deref(), Some("HTTP 503"));
+        assert_eq!(next_retry_at(&pool).await.unwrap(), Some(5_000));
+
+        let due_early: Vec<i64> = list_due_pending(&pool, 4_999, 50)
+            .await
+            .unwrap()
+            .iter()
+            .map(|file| file.id)
+            .collect();
+        assert_eq!(due_early, vec![fresh.id]);
+
+        let due_later: Vec<i64> = list_due_pending(&pool, 5_000, 50)
+            .await
+            .unwrap()
+            .iter()
+            .map(|file| file.id)
+            .collect();
+        assert_eq!(due_later, vec![waiting.id, fresh.id]);
+        assert_eq!(list_due_pending(&pool, 5_000, 1).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_files_are_listed_and_retried() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+        let a = upsert_discovered(&pool, folder_id, "a.docx", 1, 1)
+            .await
+            .unwrap();
+        let b = upsert_discovered(&pool, folder_id, "b.docx", 1, 1)
+            .await
+            .unwrap();
+        mark_failed(&pool, a.id, "encrypted").await.unwrap();
+        mark_failed(&pool, b.id, "unsupported").await.unwrap();
+
+        let failed = list_failed(&pool).await.unwrap();
+        assert_eq!(failed.len(), 2);
+        assert!(failed
+            .iter()
+            .all(|file| file.state == LocalFileState::Failed));
+        assert_eq!(get(&pool, a.id).await.unwrap().unwrap().attempts, 1);
+
+        assert_eq!(retry_failed(&pool, Some(&[a.id])).await.unwrap(), 1);
+        let a = get(&pool, a.id).await.unwrap().unwrap();
+        assert_eq!(a.state, LocalFileState::Pending);
+        assert_eq!((a.attempts, a.failure_reason), (0, None));
+
+        assert_eq!(retry_failed(&pool, Some(&[])).await.unwrap(), 0);
+        assert_eq!(retry_failed(&pool, None).await.unwrap(), 1);
+        assert!(list_failed(&pool).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn counts_are_grouped_by_folder_and_state() {
+        let pool = test_pool().await;
+        let one = folder(&pool, "/one").await;
+        let two = folder(&pool, "/two").await;
+        let a = upsert_discovered(&pool, one, "a.pdf", 1, 1).await.unwrap();
+        let b = upsert_discovered(&pool, one, "b.pdf", 1, 1).await.unwrap();
+        upsert_discovered(&pool, one, "c.pdf", 1, 1).await.unwrap();
+        let d = upsert_discovered(&pool, two, "d.pdf", 1, 1).await.unwrap();
+        mark_synchronized(&pool, a.id, Some(1), "x", None)
+            .await
+            .unwrap();
+        mark_duplicate(&pool, b.id, 2, None).await.unwrap();
+        mark_failed(&pool, d.id, "nope").await.unwrap();
+
+        let counts = counts_by_folder(&pool).await.unwrap();
+        assert_eq!(
+            counts[&one],
+            StateCounts {
+                pending: 1,
+                synchronized: 1,
+                duplicate: 1,
+                failed: 0
+            }
+        );
+        assert_eq!(counts[&two].failed, 1);
+    }
+
+    #[tokio::test]
+    async fn removing_a_folder_deletes_its_files() {
+        let pool = test_pool().await;
+        let keep = folder(&pool, "/keep").await;
+        let drop = folder(&pool, "/drop").await;
+        upsert_discovered(&pool, keep, "a.pdf", 1, 1).await.unwrap();
+        upsert_discovered(&pool, drop, "b.pdf", 1, 1).await.unwrap();
+
+        folders::remove_folder(&pool, drop).await.unwrap();
+        assert!(list_for_folder(&pool, drop).await.unwrap().is_empty());
+        assert_eq!(list_for_folder(&pool, keep).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn files_can_be_forgotten_one_by_one_or_all() {
+        let pool = test_pool().await;
+        let folder_id = folder(&pool, "/scans").await;
+        let a = upsert_discovered(&pool, folder_id, "a.pdf", 1, 1)
+            .await
+            .unwrap();
+        upsert_discovered(&pool, folder_id, "b.pdf", 1, 1)
+            .await
+            .unwrap();
+
+        assert!(delete(&pool, a.id).await.unwrap());
+        assert!(!delete(&pool, a.id).await.unwrap());
+        assert_eq!(delete_all(&pool).await.unwrap(), 1);
+        assert!(list_for_folder(&pool, folder_id).await.unwrap().is_empty());
+    }
+}

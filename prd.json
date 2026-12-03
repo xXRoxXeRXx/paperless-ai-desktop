@@ -114,8 +114,8 @@
         "Tests pass"
       ],
       "priority": 7,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Timestamps (added_at, mtime, next_attempt_at, updated_at) are Unix ms INTEGER; remote_index_synced_at is TEXT (the modifiedFrom value sent to the Instance). account_binding.user_id is TEXT: /api/session reports only `username` (mobile app SessionUser), no numeric id. Document ids are i64 (mobile app Document.id is int). Barcode-split 'store all ids' (US-030) needs an extra column or table later."
     },
     {
       "id": "US-008",

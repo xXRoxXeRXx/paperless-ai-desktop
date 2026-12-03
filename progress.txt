@@ -14,6 +14,7 @@
 - i18n: svelte-i18n with flat snake_case keys in `src/lib/i18n/en.json` (source) and `de.json`, loaded synchronously via `addMessages` (no loading state). Use `$_("key")` in components. A test fails when the key sets differ. German words for glossary terms: `src/lib/i18n/terms.md`; German copy says "du"; English copy writes glossary terms lower case mid-sentence.
 - Stopping a dev server: stop only the PID listening on the port (`Get-NetTCPConnection -LocalPort 1420`); a broad "kill every vite node process" is blocked by the permission check.
 - Database: `db::open(path)` / `db::init(app)` (pool with WAL, foreign keys, 5 s busy timeout) run `sqlx::migrate!("./migrations")`; the pool is `app.manage`d in `lib.rs` setup. Add migrations as `src-tauri/migrations/NNNN_name.sql` (never edit an applied one: sqlx checks checksums). Tests use `crate::db::test_pool()` (one-connection in-memory DB, all migrations) with `#[tokio::test]`. Settings: `db::settings::{get::<T>, set, delete}` store JSON values in `app_settings`. Errors use `thiserror`.
+- DB conventions: timestamps are Unix ms INTEGER (`db::now_ms()`, `db::time::to_ms`), except `sync_state.remote_index_synced_at` (TEXT cursor for `modifiedFrom`). Document ids are i64. Local File paths are stored relative to their Watched Folder with `/`. Single-row tables use `id INTEGER PRIMARY KEY CHECK (id = 1)`. Repos: `db::folders`, `db::local_files` (upsert_discovered resets a changed file to pending but keeps linked_document_id/last_uploaded_sha256; mark_synchronized/mark_duplicate/mark_failed/schedule_retry/retry_failed/list_due_pending/counts_by_folder/delete_all), `db::sync_state`, `db::account_binding`. Row structs derive `Serialize` with camelCase for the frontend.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -77,4 +78,12 @@ Entry format, appended once per iteration:
 - Tests (in-memory): migration creates table + records version 1, idempotent rerun, file DB survives reopen, get/set/replace/delete, type mismatch error.
 - Verified: starting the debug exe created the db in %APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop with migration 1 applied (that file stays there).
 - Not ported from Lymic: corruption detection, backup and salvage in db/init.rs.
+---
+
+## 2026-12-03 – US-007 Tables for Watched Folders, Local Files, sync state and account binding
+- migrations/0002_sync_tables.sql: watched_folders (path UNIQUE, volume_id + relative_path both set or both NULL, exclusion_patterns JSON default '[]', added_at), local_files (FK ON DELETE CASCADE, state CHECK, UNIQUE(watched_folder_id, relative_path), index on (state, next_attempt_at)), sync_state (single row, seeded), account_binding (single row).
+- Repo modules db::folders, db::local_files, db::sync_state, db::account_binding (+ db::time helper) with in-memory tests (30 Rust tests total).
+- Verified on the real app data db: starting the debug exe applied migration 2 to the existing database.
+- Learnings: /api/session gives only `user.username` (no numeric id), so account_binding.user_id is TEXT; Paperless-AI Document ids are ints. sqlx `ON CONFLICT ... DO UPDATE ... WHERE ... RETURNING` returns no row when the WHERE skips the update; fall back to a SELECT.
+- Open: barcode split ("store all documentIds", US-030) needs a column or table when that story lands.
 ---
