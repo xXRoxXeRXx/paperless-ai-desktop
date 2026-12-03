@@ -31,6 +31,7 @@
 - Button classes: .btn-primary/-secondary/-ghost/-danger (ported from the web UI's buttonClass). Modal look: backdrop `animate-backdrop bg-[rgb(10_10_20/0.35)] backdrop-blur-[3px] dark:bg-black/60`, panel `animate-pop rounded-3xl border bg-surface shadow-pop`, footer `border-t bg-surface-2/70` (web UI Modal).
 - File types: `file_types::is_supported(path, office_enabled)` (file name only), `is_excluded_name(name)` (also for folders: leading dot, `~$*`, `*.tmp`, `*.part`, `Thumbs.db`), `has_hidden_attribute(&Metadata)` (Windows attribute; scanner/watcher must check it too). `file_types::office_enabled(pool)` reads the stored `instance.office_documents` setting; `refresh_office_enabled(pool, client)` runs at start (`commands::refresh_at_start` in setup) and after each sign-in.
 - `/api/session` names the user only for a personal API Key (`pai_…`); the global legacy key gives `user: undefined` (Paperless-AI src/server/auth.ts `fromApiKey`). Web UI path for personal keys: "Settings → API keys" / "Einstellungen → API-Schlüssel". Text-link buttons use `.link-button` (app.css).
+- Watched Folders: `watched_folders::{list, add, remove, check_overlap}`; commands list_watched_folders / add_watched_folder (Err = `AddFolderError` serialized `{kind: invalidPath|notFound|notADirectory|unreadable|alreadyWatched|insideWatchedFolder|containsWatchedFolder|database, path, existingPath?, message?}`) / remove_watched_folder. Paths are stored canonical in native form (`C:\Scans`, `\\nas\docs`, `/home/me`). `watched_folders::paths::FolderPath` parses Windows-style and POSIX paths from text on every OS (Windows case-insensitive, `\\?\` stripped). Work for a folder must hold `FolderCancellations::token(folder_id)` (Tauri state) and stop once `is_cancelled()`; removal cancels it.
 
 ---
 
@@ -215,4 +216,14 @@ Entry format, appended once per iteration:
 - Tests: table-driven supported types (office on/off) and excluded names, hidden attribute on Windows via `attrib +h`, office setting from the fake incl. unreachable Instance (7 new, 148 Rust total).
 - Files: src-tauri/src/{file_types.rs,commands.rs,lib.rs}
 - Open: the scanner/watcher stories must also skip excluded and hidden folders (is_excluded_name + has_hidden_attribute on directories).
+---
+
+## 2026-12-03 – US-020 Watched Folders backend: add and remove
+- src-tauri/src/watched_folders/: paths.rs (FolderPath parsed from text, Overlap Same/Inside/Contains; ported from Lymic media/paths.rs but independent of the host OS so both styles are tested everywhere), cancel.rs (FolderCancellations / CancelToken per folder id), mod.rs (list with StateCounts, add: lexical normalise -> metadata dir check -> canonicalize -> overlap check -> insert, unique violation -> alreadyWatched; remove: cancel token, then delete row, local_files go by cascade).
+- Commands list_watched_folders, add_watched_folder(path), remove_watched_folder(id); FolderCancellations managed in lib.rs setup.
+- Lymic refused overlaps with a plain string; here AddFolderError has kinds so the UI (US-021) can translate it. Unlike Lymic, a missing folder is refused (notFound); unavailable/removable folders come with US-026.
+- Gotcha: on Windows `canonicalize` returns `\\?\C:\…`, and a `\\?\` path keeps `..` literally, so metadata/canonicalize run on the lexically normalised path.
+- Tests: 14 new (162 Rust total): table-driven Windows-style and POSIX parse/overlap, overlap refusals, error JSON, temp-dir add (duplicate, child, parent, file, missing, relative, sibling), other spelling of the same folder, counts per state, remove (cascade, token cancelled, other folder untouched, file on disk byte-identical, re-add).
+- Files: src-tauri/src/{lib.rs,commands.rs,watched_folders/mod.rs,watched_folders/paths.rs,watched_folders/cancel.rs}
+- Open: no frontend adapter methods yet (US-021). Nothing produces work yet, so the cancel token has no consumer until the scan/upload stories.
 ---

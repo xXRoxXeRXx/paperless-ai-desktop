@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod db;
 pub mod file_types;
 pub mod instance;
+pub mod watched_folders;
 
 use tauri::Manager;
 
@@ -20,6 +21,7 @@ pub fn run() {
             let credentials: commands::SharedCredentialStore =
                 std::sync::Arc::new(credentials::KeyringStore::default());
             app.manage(credentials);
+            app.manage(watched_folders::cancel::FolderCancellations::default());
             commands::refresh_at_start(app.handle());
             Ok(())
         })
@@ -32,7 +34,10 @@ pub fn run() {
             commands::sign_in_with_code,
             commands::sign_in_with_api_key,
             commands::reset_sync_history,
-            commands::sign_out
+            commands::sign_out,
+            commands::list_watched_folders,
+            commands::add_watched_folder,
+            commands::remove_watched_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

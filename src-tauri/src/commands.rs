@@ -6,6 +6,9 @@ use crate::credentials::CredentialStore;
 use crate::file_types;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
+use crate::watched_folders::{
+    self, cancel::FolderCancellations, AddFolderError, WatchedFolderSummary,
+};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -60,6 +63,36 @@ pub async fn reset_sync_history(app: AppHandle) -> Result<AccountSummary, String
         .await
         .map_err(|error| error.to_string())?;
     Ok(account)
+}
+
+/// Every Watched Folder with its path and the number of Local Files per state.
+#[tauri::command]
+pub async fn list_watched_folders(app: AppHandle) -> Result<Vec<WatchedFolderSummary>, String> {
+    let pool = app.state::<SqlitePool>();
+    watched_folders::list(&pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Adds a folder as a Watched Folder. A folder that equals, lies inside or contains an existing
+/// Watched Folder is refused.
+#[tauri::command]
+pub async fn add_watched_folder(
+    app: AppHandle,
+    path: String,
+) -> Result<WatchedFolderSummary, AddFolderError> {
+    let pool = app.state::<SqlitePool>();
+    watched_folders::add(&pool, &path).await
+}
+
+/// Removes a Watched Folder and forgets its Local Files. Files on disk and Documents stay.
+#[tauri::command]
+pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, String> {
+    let pool = app.state::<SqlitePool>();
+    let cancellations = app.state::<FolderCancellations>();
+    watched_folders::remove(&pool, &cancellations, id)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Signs out (also to cancel signing in to a different Account): revokes the API Key on the

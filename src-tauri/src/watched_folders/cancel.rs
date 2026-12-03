@@ -1,0 +1,75 @@
+//! Cancellation of queued and running work per Watched Folder.
+//!
+//! Work for a Watched Folder (scanning, hashing, uploading) takes a [`CancelToken`] for the folder
+//! and checks it between steps. Removing the folder cancels the token, so work already taken from
+//! the queue stops before it reaches the Instance. Pending `local_files` rows go away with the
+//! folder row (cascade), so nothing is left in the queue either.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Set once the Watched Folder it belongs to was removed.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// One token per Watched Folder id, shared as Tauri state.
+#[derive(Debug, Clone, Default)]
+pub struct FolderCancellations {
+    tokens: Arc<Mutex<HashMap<i64, CancelToken>>>,
+}
+
+impl FolderCancellations {
+    /// The token work for `folder_id` checks. Folder ids are never reused, so a removed folder's
+    /// token stays cancelled for everybody who holds it.
+    pub fn token(&self, folder_id: i64) -> CancelToken {
+        self.lock().entry(folder_id).or_default().clone()
+    }
+
+    /// Cancels all work for `folder_id`.
+    pub fn cancel(&self, folder_id: i64) {
+        let token = self.lock().remove(&folder_id).unwrap_or_default();
+        token.cancel();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, CancelToken>> {
+        // A panic while holding the lock cannot leave the map half-updated.
+        self.tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_reaches_every_holder_of_the_folder_token_only() {
+        let cancellations = FolderCancellations::default();
+        let first = cancellations.token(1);
+        let second = cancellations.token(1);
+        let other = cancellations.token(2);
+
+        cancellations.cancel(1);
+
+        assert!(first.is_cancelled());
+        assert!(second.is_cancelled());
+        assert!(!other.is_cancelled());
+    }
+
+    #[test]
+    fn cancelling_an_unknown_folder_is_harmless() {
+        FolderCancellations::default().cancel(42);
+    }
+}

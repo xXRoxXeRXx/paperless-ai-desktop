@@ -1,0 +1,416 @@
+//! Adding, listing and removing Watched Folders.
+//!
+//! Ported from Lymic's `watched_folders/{registration,removal}.rs`: a folder that equals, lies
+//! inside or contains an existing Watched Folder is refused. Removing a folder forgets it and its
+//! Local Files locally; files on disk and Documents on the Instance are never touched.
+
+pub mod cancel;
+pub mod paths;
+
+use crate::db::folders;
+use crate::db::local_files::{self, StateCounts};
+use cancel::FolderCancellations;
+use paths::{FolderPath, Overlap};
+use serde::Serialize;
+use sqlx::SqlitePool;
+use std::path::Path;
+
+/// A Watched Folder with the number of its Local Files per state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedFolderSummary {
+    pub id: i64,
+    pub path: String,
+    pub counts: StateCounts,
+}
+
+/// Why a folder could not be added. Serialized as `{kind, path, …}` for the frontend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AddFolderError {
+    #[error("'{path}' is not an absolute folder path")]
+    InvalidPath { path: String },
+    #[error("folder '{path}' does not exist")]
+    NotFound { path: String },
+    #[error("'{path}' is not a folder")]
+    NotADirectory { path: String },
+    #[error("folder '{path}' cannot be read: {message}")]
+    Unreadable { path: String, message: String },
+    #[error("folder '{path}' is already a Watched Folder")]
+    AlreadyWatched { path: String },
+    #[error("folder '{path}' lies inside the Watched Folder '{existing_path}'")]
+    InsideWatchedFolder { path: String, existing_path: String },
+    #[error("folder '{path}' contains the Watched Folder '{existing_path}'")]
+    ContainsWatchedFolder { path: String, existing_path: String },
+    #[error("database error: {message}")]
+    Database { message: String },
+}
+
+impl From<sqlx::Error> for AddFolderError {
+    fn from(error: sqlx::Error) -> Self {
+        AddFolderError::Database {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Every Watched Folder with its counts, oldest first.
+pub async fn list(pool: &SqlitePool) -> Result<Vec<WatchedFolderSummary>, sqlx::Error> {
+    let mut counts = local_files::counts_by_folder(pool).await?;
+    Ok(folders::get_folders(pool)
+        .await?
+        .into_iter()
+        .map(|folder| WatchedFolderSummary {
+            counts: counts.remove(&folder.id).unwrap_or_default(),
+            id: folder.id,
+            path: folder.path,
+        })
+        .collect())
+}
+
+/// Adds an existing local folder as a Watched Folder. The path is stored canonical (symlinks
+/// resolved, Windows `\\?\` prefix removed).
+pub async fn add(pool: &SqlitePool, path: &str) -> Result<WatchedFolderSummary, AddFolderError> {
+    let requested = path.to_owned();
+    let candidate = tokio::task::spawn_blocking(move || resolve_folder(&requested))
+        .await
+        .map_err(|error| AddFolderError::Unreadable {
+            path: path.to_owned(),
+            message: error.to_string(),
+        })??;
+
+    let existing: Vec<String> = folders::get_folders(pool)
+        .await?
+        .into_iter()
+        .map(|folder| folder.path)
+        .collect();
+    check_overlap(&candidate, &existing)?;
+
+    let path = candidate.to_string();
+    let id = folders::add_folder(pool, &path, None)
+        .await
+        .map_err(|error| match error {
+            // Added in the meantime by a second call.
+            sqlx::Error::Database(ref db) if db.is_unique_violation() => {
+                AddFolderError::AlreadyWatched { path: path.clone() }
+            }
+            error => error.into(),
+        })?;
+    Ok(WatchedFolderSummary {
+        id,
+        path,
+        counts: StateCounts::default(),
+    })
+}
+
+/// Removes a Watched Folder: cancels its queued and running work, then deletes the folder row and
+/// (by cascade) its `local_files` rows. Returns whether the folder existed.
+pub async fn remove(
+    pool: &SqlitePool,
+    cancellations: &FolderCancellations,
+    id: i64,
+) -> Result<bool, sqlx::Error> {
+    cancellations.cancel(id);
+    folders::remove_folder(pool, id).await
+}
+
+/// Refuses a candidate that equals, lies inside or contains one of the `existing` Watched Folder
+/// paths. Stored paths that do not parse are ignored.
+pub fn check_overlap(candidate: &FolderPath, existing: &[String]) -> Result<(), AddFolderError> {
+    for existing_path in existing {
+        let Some(parsed) = FolderPath::parse(existing_path) else {
+            continue;
+        };
+        let path = candidate.to_string();
+        let existing_path = existing_path.clone();
+        match candidate.overlap_with(&parsed) {
+            None => {}
+            Some(Overlap::Same) => return Err(AddFolderError::AlreadyWatched { path }),
+            Some(Overlap::Inside) => {
+                return Err(AddFolderError::InsideWatchedFolder {
+                    path,
+                    existing_path,
+                })
+            }
+            Some(Overlap::Contains) => {
+                return Err(AddFolderError::ContainsWatchedFolder {
+                    path,
+                    existing_path,
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `path` is an existing folder and returns its canonical form.
+fn resolve_folder(path: &str) -> Result<FolderPath, AddFolderError> {
+    let invalid = || AddFolderError::InvalidPath {
+        path: path.to_owned(),
+    };
+    let lexical = FolderPath::parse(path).ok_or_else(invalid)?;
+    // `.` and `..` are resolved first, as in Lymic (a `\\?\` path would keep them literally).
+    let shown = lexical.to_string();
+    match std::fs::metadata(Path::new(&shown)) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(AddFolderError::NotADirectory { path: shown }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AddFolderError::NotFound { path: shown })
+        }
+        Err(error) => {
+            return Err(AddFolderError::Unreadable {
+                path: shown,
+                message: error.to_string(),
+            })
+        }
+    }
+    let canonical = std::fs::canonicalize(&shown)
+        .ok()
+        .and_then(|canonical| FolderPath::parse(&canonical.to_string_lossy()));
+    Ok(canonical.unwrap_or(lexical))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::local_files::LocalFileState;
+    use crate::db::test_pool;
+    use std::path::PathBuf;
+
+    /// A directory under the system temp dir, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "pad-watched-{name}-{}-{}",
+                std::process::id(),
+                crate::db::now_ms()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            TempDir(std::fs::canonicalize(&path).unwrap())
+        }
+
+        fn dir(&self, relative: &str) -> String {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(&path).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+
+        fn path(&self, relative: &str) -> String {
+            self.0.join(relative).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn parse(path: &str) -> FolderPath {
+        FolderPath::parse(path).unwrap()
+    }
+
+    #[test]
+    fn overlap_refusals_name_both_folders() {
+        let existing = vec![r"C:\Users\me\Scans".to_owned(), "/srv/docs".to_owned()];
+
+        assert_eq!(
+            check_overlap(&parse(r"c:\users\me\scans\"), &existing),
+            Err(AddFolderError::AlreadyWatched {
+                path: r"C:\users\me\scans".into()
+            })
+        );
+        assert_eq!(
+            check_overlap(&parse(r"C:\Users\me\Scans\2026"), &existing),
+            Err(AddFolderError::InsideWatchedFolder {
+                path: r"C:\Users\me\Scans\2026".into(),
+                existing_path: r"C:\Users\me\Scans".into()
+            })
+        );
+        assert_eq!(
+            check_overlap(&parse("C:/Users"), &existing),
+            Err(AddFolderError::ContainsWatchedFolder {
+                path: r"C:\Users".into(),
+                existing_path: r"C:\Users\me\Scans".into()
+            })
+        );
+        assert_eq!(
+            check_overlap(&parse("/srv/docs/inbox"), &existing),
+            Err(AddFolderError::InsideWatchedFolder {
+                path: "/srv/docs/inbox".into(),
+                existing_path: "/srv/docs".into()
+            })
+        );
+        assert_eq!(
+            check_overlap(&parse("/srv"), &existing),
+            Err(AddFolderError::ContainsWatchedFolder {
+                path: "/srv".into(),
+                existing_path: "/srv/docs".into()
+            })
+        );
+        assert_eq!(
+            check_overlap(&parse(r"C:\Users\me\Scans-old"), &existing),
+            Ok(())
+        );
+        assert_eq!(check_overlap(&parse("/srv/docs2"), &existing), Ok(()));
+        assert_eq!(check_overlap(&parse("/SRV/docs"), &existing), Ok(()));
+    }
+
+    #[test]
+    fn errors_serialize_with_kind_and_camel_case_fields() {
+        let error = AddFolderError::InsideWatchedFolder {
+            path: "/a/b".into(),
+            existing_path: "/a".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            serde_json::json!({"kind": "insideWatchedFolder", "path": "/a/b", "existingPath": "/a"})
+        );
+    }
+
+    #[tokio::test]
+    async fn adds_existing_folders_and_refuses_overlaps() {
+        let pool = test_pool().await;
+        let root = TempDir::new("add");
+        let scans = root.dir("Scans");
+        let child = root.dir("Scans/2026");
+        let sibling = root.dir("Scans-Old");
+        let file = root.path("letter.pdf");
+        std::fs::write(&file, b"%PDF").unwrap();
+
+        let added = add(&pool, &scans).await.unwrap();
+        assert_eq!(added.path, parse(&scans).to_string());
+        assert_eq!(added.counts, StateCounts::default());
+
+        assert!(matches!(
+            add(&pool, &scans).await,
+            Err(AddFolderError::AlreadyWatched { .. })
+        ));
+        assert!(matches!(
+            add(&pool, &child).await,
+            Err(AddFolderError::InsideWatchedFolder { existing_path, .. }) if existing_path == added.path
+        ));
+        assert!(matches!(
+            add(&pool, &root.path("")).await,
+            Err(AddFolderError::ContainsWatchedFolder { .. })
+        ));
+        assert!(matches!(
+            add(&pool, &file).await,
+            Err(AddFolderError::NotADirectory { .. })
+        ));
+        assert!(matches!(
+            add(&pool, &root.path("missing")).await,
+            Err(AddFolderError::NotFound { .. })
+        ));
+        assert!(matches!(
+            add(&pool, "relative/Scans").await,
+            Err(AddFolderError::InvalidPath { .. })
+        ));
+
+        add(&pool, &sibling).await.unwrap();
+        let paths: Vec<String> = list(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(paths, vec![added.path, parse(&sibling).to_string()]);
+    }
+
+    #[tokio::test]
+    async fn the_same_folder_written_differently_is_refused() {
+        let pool = test_pool().await;
+        let root = TempDir::new("spelling");
+        let scans = root.dir("Scans");
+        add(&pool, &scans).await.unwrap();
+
+        let dotted = format!("{}/../Scans/.", root.dir("Other"));
+        assert!(matches!(
+            add(&pool, &dotted).await,
+            Err(AddFolderError::AlreadyWatched { .. })
+        ));
+        #[cfg(windows)]
+        assert!(matches!(
+            add(&pool, &scans.to_uppercase()).await,
+            Err(AddFolderError::AlreadyWatched { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn list_reports_counts_per_state() {
+        let pool = test_pool().await;
+        let root = TempDir::new("list");
+        let a = add(&pool, &root.dir("A")).await.unwrap();
+        let b = add(&pool, &root.dir("B")).await.unwrap();
+        let first = local_files::upsert_discovered(&pool, a.id, "one.pdf", 1, 1)
+            .await
+            .unwrap();
+        local_files::upsert_discovered(&pool, a.id, "two.pdf", 1, 1)
+            .await
+            .unwrap();
+        local_files::mark_failed(&pool, first.id, "too large")
+            .await
+            .unwrap();
+
+        let listed = list(&pool).await.unwrap();
+        assert_eq!(listed[0].id, a.id);
+        assert_eq!(
+            listed[0].counts,
+            StateCounts {
+                pending: 1,
+                failed: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(listed[1].id, b.id);
+        assert_eq!(listed[1].counts, StateCounts::default());
+    }
+
+    #[tokio::test]
+    async fn remove_forgets_the_folder_and_its_files_but_leaves_the_disk_alone() {
+        let pool = test_pool().await;
+        let root = TempDir::new("remove");
+        let scans = add(&pool, &root.dir("Scans")).await.unwrap();
+        let other = add(&pool, &root.dir("Other")).await.unwrap();
+        let on_disk = root.path("Scans/letter.pdf");
+        std::fs::write(&on_disk, b"%PDF-1.7 letter").unwrap();
+        let file = local_files::upsert_discovered(&pool, scans.id, "letter.pdf", 15, 1)
+            .await
+            .unwrap();
+        assert_eq!(file.state, LocalFileState::Pending);
+        local_files::upsert_discovered(&pool, other.id, "kept.pdf", 1, 1)
+            .await
+            .unwrap();
+
+        let cancellations = FolderCancellations::default();
+        let running = cancellations.token(scans.id);
+        let other_work = cancellations.token(other.id);
+
+        assert!(remove(&pool, &cancellations, scans.id).await.unwrap());
+
+        assert!(running.is_cancelled());
+        assert!(!other_work.is_cancelled());
+        assert_eq!(local_files::get(&pool, file.id).await.unwrap(), None);
+        assert!(
+            local_files::list_due_pending(&pool, crate::db::now_ms(), 100)
+                .await
+                .unwrap()
+                .iter()
+                .all(|f| f.watched_folder_id == other.id)
+        );
+        let remaining = list(&pool).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].counts.pending, 1);
+        assert_eq!(std::fs::read(&on_disk).unwrap(), b"%PDF-1.7 letter");
+
+        // Removing again is not an error, and the folder can be added back.
+        assert!(!remove(&pool, &cancellations, scans.id).await.unwrap());
+        add(&pool, &root.path("Scans")).await.unwrap();
+    }
+}
