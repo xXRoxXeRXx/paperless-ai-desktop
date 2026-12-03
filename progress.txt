@@ -13,6 +13,7 @@
 - UI verification without a browser tool: Python Playwright is installed (`python script.py`). Start `npm run dev` from D:\ (port 1420), screenshot into the scratchpad and read the PNGs; check `document.fonts` and requests for external hosts.
 - i18n: svelte-i18n with flat snake_case keys in `src/lib/i18n/en.json` (source) and `de.json`, loaded synchronously via `addMessages` (no loading state). Use `$_("key")` in components. A test fails when the key sets differ. German words for glossary terms: `src/lib/i18n/terms.md`; German copy says "du"; English copy writes glossary terms lower case mid-sentence.
 - Stopping a dev server: stop only the PID listening on the port (`Get-NetTCPConnection -LocalPort 1420`); a broad "kill every vite node process" is blocked by the permission check.
+- Database: `db::open(path)` / `db::init(app)` (pool with WAL, foreign keys, 5 s busy timeout) run `sqlx::migrate!("./migrations")`; the pool is `app.manage`d in `lib.rs` setup. Add migrations as `src-tauri/migrations/NNNN_name.sql` (never edit an applied one: sqlx checks checksums). Tests use `crate::db::test_pool()` (one-connection in-memory DB, all migrations) with `#[tokio::test]`. Settings: `db::settings::{get::<T>, set, delete}` store JSON values in `app_settings`. Errors use `thiserror`.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -66,4 +67,14 @@ Entry format, appended once per iteration:
 - Files: package.json, package-lock.json, vitest-setup.ts, src/lib/i18n/{index.ts,en.json,de.json,i18n.test.ts,terms.md}, src/routes/{+layout.svelte,+page.svelte,page.svelte.test.ts}
 - Verified with Playwright: en-US, de-DE and fr-FR browser locales in light and dark; correct language, <html lang>, no console errors.
 - Open: persisted language setting and tray texts are US-038.
+---
+
+## 2026-12-03 – US-006 SQLite database with migrations and app_settings
+- sqlx 0.8 (runtime-tokio, sqlite, macros, migrate) + thiserror; tokio as dev-dependency for tests. build.rs reruns on migrations/ changes.
+- src-tauri/src/db/mod.rs: open/init/migrate/database_path, DbError, test_pool; db file `paperless-ai-desktop.db` in the Tauri app data dir, opened in the setup hook and managed as state.
+- migrations/0001_app_settings.sql: app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL).
+- src-tauri/src/db/settings.rs: typed get/set/delete via serde_json, SettingsError (Decode/Encode/Sqlx).
+- Tests (in-memory): migration creates table + records version 1, idempotent rerun, file DB survives reopen, get/set/replace/delete, type mismatch error.
+- Verified: starting the debug exe created the db in %APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop with migration 1 applied (that file stays there).
+- Not ported from Lymic: corruption detection, backup and salvage in db/init.rs.
 ---

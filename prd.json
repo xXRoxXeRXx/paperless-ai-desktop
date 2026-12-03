@@ -96,8 +96,8 @@
         "Tests pass"
       ],
       "priority": 6,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Verified at startup: the debug build created %APPDATA%/io.github.xxroxxerxx.paperless-ai-desktop/paperless-ai-desktop.db with migration 1 applied. Lymic's corruption repair (backup + salvage) is not ported; add it if a later story asks for it."
     },
     {
       "id": "US-007",
