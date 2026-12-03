@@ -3,7 +3,8 @@
  * Changes from the original:
  * - Accents use the desktop names: blue = web 'ocean', green = web 'emerald', orange = web 'amber'.
  *   The web 'rose' accent is not offered on the desktop.
- * - The chat-only rules (.prose-chat, .typing-caret) are left out.
+ * - The chat-only rules (.prose-chat, .typing-caret, .text-shimmer) and the gradient text
+ *   (.text-gradient) are left out: the desktop app uses solid text colours.
  */
 @import 'tailwindcss';
 @import '@fontsource-variable/geist/wght.css';
@@ -240,13 +241,6 @@
   .kbd {
     @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border bg-surface px-1 font-mono text-[10.5px] font-medium text-muted shadow-xs;
   }
-  /* Accent gradient text, e.g. for the brand and AI highlights */
-  .text-gradient {
-    background: linear-gradient(100deg, var(--accent) 10%, var(--accent-2) 90%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
   /* Soft accent glow used behind heroes (login, empty states) */
   .aurora {
     background:
@@ -330,24 +324,6 @@
   content: '';
   @apply absolute inset-0 rounded-full bg-inherit;
   animation: ping-soft 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-
-/* Shimmer for "thinking" states */
-@keyframes shimmer {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-.text-shimmer {
-  background: linear-gradient(90deg, var(--muted) 30%, var(--text) 50%, var(--muted) 70%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2.2s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

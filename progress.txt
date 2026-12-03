@@ -49,7 +49,7 @@ Entry format, appended once per iteration:
 ---
 
 ## 2026-12-03 – US-004 Port design tokens and fonts from Paperless-AI web UI
-- src/app.css ported from clusterzx/paperless-ai src/web/styles.css (main): all tokens light/dark, dark custom variant, @theme inline mapping, base layer, component classes, animations, reduced motion. Accents renamed blue/green/orange (= ocean/emerald/amber); rose and chat-only .prose-chat/.typing-caret left out.
+- src/app.css ported from clusterzx/paperless-ai src/web/styles.css (main): all tokens light/dark, dark custom variant, @theme inline mapping, base layer, component classes, animations, reduced motion. Accents renamed blue/green/orange (= ocean/emerald/amber); rose, chat-only .prose-chat/.typing-caret/.text-shimmer and gradient text .text-gradient left out (solid text colours only).
 - Geist and Geist Mono via @fontsource-variable (bundled woff2, no network).
 - Dev-only route /dev/tokens (load() throws 404 unless `dev`) with theme/accent switch and swatches for surfaces, text, status, accent, shadows, fonts; `applyAppearance()` helper with a test.
 - Files: src/app.css, package.json, package-lock.json, src/routes/dev/tokens/{+page.ts,+page.svelte,tokens.ts,tokens.test.ts}
