@@ -312,8 +312,8 @@
         "Tests pass"
       ],
       "priority": 19,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "No UI. Windows hidden attribute is a separate helper (has_hidden_attribute) for the scanner/watcher."
     },
     {
       "id": "US-020",

@@ -3,6 +3,7 @@ pub mod binding;
 mod commands;
 pub mod credentials;
 pub mod db;
+pub mod file_types;
 pub mod instance;
 
 use tauri::Manager;
@@ -19,6 +20,7 @@ pub fn run() {
             let credentials: commands::SharedCredentialStore =
                 std::sync::Arc::new(credentials::KeyringStore::default());
             app.manage(credentials);
+            commands::refresh_at_start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -3,6 +3,7 @@
 use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
 use crate::binding::{self, AccountStatus};
 use crate::credentials::CredentialStore;
+use crate::file_types;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use sqlx::SqlitePool;
@@ -125,7 +126,38 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
     };
     let store = app.state::<SharedCredentialStore>().inner().clone();
     let outcome = account::sign_in_with_api_key(&client, store.as_ref(), &url, &api_key).await;
+    refresh_after_sign_in(&app, &client, &outcome).await;
     check_binding(&app, outcome).await
+}
+
+/// After a successful sign-in, re-reads what the Instance allows (FR-11: Office files), with the
+/// client that now holds the new API Key.
+async fn refresh_after_sign_in(
+    app: &AppHandle,
+    client: &HttpInstanceClient,
+    outcome: &SignInOutcome,
+) {
+    if matches!(outcome, SignInOutcome::SignedIn { .. }) {
+        let pool = app.state::<SqlitePool>();
+        file_types::refresh_office_enabled(&pool, client).await;
+    }
+}
+
+/// At start: re-reads what the Instance allows for the stored Account, in the background.
+/// Offline, the values from the last run stay.
+pub fn refresh_at_start(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let store = app.state::<SharedCredentialStore>().inner().clone();
+        let Ok(Some(stored)) = store.load() else {
+            return;
+        };
+        let Ok(client) = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key)) else {
+            return;
+        };
+        let pool = app.state::<SqlitePool>();
+        file_types::refresh_office_enabled(&pool, &client).await;
+    });
 }
 
 /// After a successful sign-in: is the local state the signed-in Account's? Binds it when nothing
@@ -171,6 +203,7 @@ async fn run_sign_in(
     };
     let store = app.state::<SharedCredentialStore>().inner().clone();
     let outcome = account::sign_in(&client, store.as_ref(), &url, device_name, credentials).await;
+    refresh_after_sign_in(app, &client, &outcome).await;
     check_binding(app, outcome).await
 }
 
