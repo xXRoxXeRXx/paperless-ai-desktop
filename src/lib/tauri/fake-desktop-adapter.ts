@@ -1,12 +1,14 @@
 import type {
   Account,
   AccountStatus,
+  AddFolderOutcome,
   ApiKeySignIn,
   CodeSignIn,
   DesktopAdapter,
   InstanceCheck,
   PasswordSignIn,
   SignInOutcome,
+  WatchedFolder,
 } from "./desktop-adapter";
 
 /** A user of the fake Instance. */
@@ -44,6 +46,18 @@ export const LEGACY_API_KEY = "legacy-demo-key";
 export const PASSWORD_LOGIN_DISABLED_MESSAGE =
   "Signing in with a password is switched off – create an API key in Paperless-AI (Settings → API keys) and enter it in the app";
 
+/** The folder the fake folder picker always returns. */
+export const DEMO_PICKED_FOLDER = "/home/anna/Scans";
+
+/** The Watched Folder the browser demo (`npm run dev`) starts with. */
+export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
+  {
+    id: 1,
+    path: "/home/anna/Documents/Paperless",
+    counts: { synchronized: 128, duplicate: 4, failed: 2, pending: 7 },
+  },
+];
+
 /** State the fake starts from; tests override what they need. */
 export interface FakeDesktopState {
   appVersion: string;
@@ -64,6 +78,9 @@ export interface FakeDesktopState {
   passwordLoginDisabled: boolean;
   /** Fixed answers of `checkInstance`, by normalised address. Other addresses follow `demoCheck`. */
   instances: Record<string, InstanceCheck>;
+  watchedFolders: WatchedFolder[];
+  /** What the folder picker returns; `null` acts as if the user cancelled. */
+  pickedFolder: string | null;
   /** Simulated time a backend call takes, so `npm run dev` shows loading states. */
   latencyMs: number;
 }
@@ -83,9 +100,13 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       apiKeys: DEMO_API_KEYS,
       passwordLoginDisabled: false,
       instances: {},
+      watchedFolders: [],
+      pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
       ...initial,
     };
+    // The demo list is shared; the fake changes only its own copy.
+    this.state.watchedFolders = structuredClone(this.state.watchedFolders);
   }
 
   /** Open two-factor tickets: ticket -> user. */
@@ -169,6 +190,40 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return this.signedIn(url, user);
   }
 
+  async pickFolder(_title: string): Promise<string | null> {
+    return this.state.pickedFolder;
+  }
+
+  async listWatchedFolders(): Promise<WatchedFolder[]> {
+    await this.delay();
+    return structuredClone(this.state.watchedFolders);
+  }
+
+  /** Refuses overlaps like the Rust `watched_folders::check_overlap` (paths compared lexically). */
+  async addWatchedFolder(input: string): Promise<AddFolderOutcome> {
+    await this.delay();
+    const path = trimFolderPath(input);
+    for (const existing of this.state.watchedFolders) {
+      const relation = folderRelation(path, existing.path);
+      if (relation === "same") return { kind: "refused", refusal: { kind: "alreadyWatched", path } };
+      if (relation === "inside") {
+        return { kind: "refused", refusal: { kind: "insideWatchedFolder", path, existingPath: existing.path } };
+      }
+      if (relation === "contains") {
+        return { kind: "refused", refusal: { kind: "containsWatchedFolder", path, existingPath: existing.path } };
+      }
+    }
+    const id = Math.max(0, ...this.state.watchedFolders.map((folder) => folder.id)) + 1;
+    const folder: WatchedFolder = { id, path, counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 } };
+    this.state.watchedFolders.push(folder);
+    return { kind: "added", folder: structuredClone(folder) };
+  }
+
+  async removeWatchedFolder(id: number): Promise<void> {
+    await this.delay();
+    this.state.watchedFolders = this.state.watchedFolders.filter((folder) => folder.id !== id);
+  }
+
   /** Lets every open two-factor ticket expire, like the Instance after a few minutes. */
   expireTickets(): void {
     this.#tickets.clear();
@@ -230,6 +285,29 @@ export function demoCheck(url: string): InstanceCheck {
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
   const archiveMode = host.includes("companion") ? "paperless" : "builtin";
   return { kind: "connected", url, archiveMode, encrypted, version: "4.9.0" };
+}
+
+function trimFolderPath(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  return trimmed === "" ? path.slice(0, 1) : trimmed;
+}
+
+/** Windows-style paths compare without case and with either separator, POSIX paths exactly. */
+function folderParts(path: string): string[] {
+  const windows = /^([a-z]:|\\\\)/i.test(path);
+  const parts = path.split(windows ? /[\\/]+/ : /\/+/).filter((part) => part !== "");
+  return windows ? parts.map((part) => part.toLowerCase()) : parts;
+}
+
+function folderRelation(candidate: string, existing: string): "same" | "inside" | "contains" | null {
+  const a = folderParts(candidate);
+  const b = folderParts(existing);
+  const common = a.findIndex((part, index) => part !== b[index]);
+  const shared = common === -1 ? a.length : common;
+  if (shared === a.length && shared === b.length) return "same";
+  if (shared === b.length) return "inside";
+  if (shared === a.length) return "contains";
+  return null;
 }
 
 function hostOf(url: string): string {

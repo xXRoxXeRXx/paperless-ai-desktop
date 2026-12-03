@@ -1,10 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
+const tauri = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.open }));
 
 import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
-import { EXPIRING_CODE, FAKE_PASSWORD, FakeDesktopAdapter, demoCheck, normaliseUrl } from "./fake-desktop-adapter";
+import {
+  DEMO_WATCHED_FOLDERS,
+  EXPIRING_CODE,
+  FAKE_PASSWORD,
+  FakeDesktopAdapter,
+  demoCheck,
+  normaliseUrl,
+} from "./fake-desktop-adapter";
 
 describe("FakeDesktopAdapter", () => {
   it("returns a development version by default", async () => {
@@ -69,8 +77,81 @@ describe("FakeDesktopAdapter", () => {
   });
 });
 
+describe("FakeDesktopAdapter Watched Folders", () => {
+  it("adds, refuses overlaps like the Rust side, and removes", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.listWatchedFolders()).resolves.toEqual([]);
+    const added = await fake.addWatchedFolder("/home/anna/Scans/");
+    expect(added).toEqual({
+      kind: "added",
+      folder: { id: 1, path: "/home/anna/Scans", counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 } },
+    });
+    await expect(fake.addWatchedFolder("/home/anna/Scans")).resolves.toMatchObject({
+      refusal: { kind: "alreadyWatched" },
+    });
+    await expect(fake.addWatchedFolder("/home/anna/Scans/2026")).resolves.toMatchObject({
+      refusal: { kind: "insideWatchedFolder", existingPath: "/home/anna/Scans" },
+    });
+    await expect(fake.addWatchedFolder("/home")).resolves.toMatchObject({
+      refusal: { kind: "containsWatchedFolder", existingPath: "/home/anna/Scans" },
+    });
+    await expect(fake.addWatchedFolder("/home/anna/Scans-2026")).resolves.toMatchObject({ kind: "added" });
+    await expect(fake.addWatchedFolder("/home/anna/scans")).resolves.toMatchObject({ kind: "added" });
+    await fake.removeWatchedFolder(1);
+    expect((await fake.listWatchedFolders()).map((folder) => folder.id)).toEqual([2, 3]);
+  });
+
+  it("compares Windows-style paths without case and with either separator", async () => {
+    const fake = new FakeDesktopAdapter();
+    await fake.addWatchedFolder("C:\\Users\\Anna\\Scans");
+    await expect(fake.addWatchedFolder("c:/users/anna/scans/2026")).resolves.toMatchObject({
+      refusal: { kind: "insideWatchedFolder" },
+    });
+  });
+
+  it("does not change the shared demo folders", async () => {
+    const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
+    await fake.removeWatchedFolder(DEMO_WATCHED_FOLDERS[0].id);
+    expect(DEMO_WATCHED_FOLDERS).toHaveLength(1);
+  });
+});
+
 describe("TauriDesktopAdapter", () => {
-  beforeEach(() => tauri.invoke.mockReset());
+  beforeEach(() => {
+    tauri.invoke.mockReset();
+    tauri.open.mockReset();
+  });
+
+  it("opens the native folder picker for one folder", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.open.mockResolvedValue("C:\\Scans");
+    await expect(adapter.pickFolder("Choose")).resolves.toBe("C:\\Scans");
+    expect(tauri.open).toHaveBeenCalledWith({ directory: true, multiple: false, title: "Choose" });
+    tauri.open.mockResolvedValue(null);
+    await expect(adapter.pickFolder("Choose")).resolves.toBeNull();
+  });
+
+  it("manages Watched Folders through their commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    const folder = { id: 3, path: "/scans", counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 } };
+    tauri.invoke.mockResolvedValue([folder]);
+    await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders");
+
+    tauri.invoke.mockResolvedValue(folder);
+    await expect(adapter.addWatchedFolder("/scans")).resolves.toEqual({ kind: "added", folder });
+    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { path: "/scans" });
+
+    const refusal = { kind: "containsWatchedFolder", path: "/", existingPath: "/scans" };
+    tauri.invoke.mockRejectedValue(refusal);
+    await expect(adapter.addWatchedFolder("/")).resolves.toEqual({ kind: "refused", refusal });
+    tauri.invoke.mockRejectedValue("ipc broke");
+    await expect(adapter.addWatchedFolder("/")).rejects.toBe("ipc broke");
+
+    tauri.invoke.mockResolvedValue(true);
+    await adapter.removeWatchedFolder(3);
+    expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { id: 3 });
+  });
 
   it("reads the version through the get_app_version command", async () => {
     tauri.invoke.mockResolvedValue("0.1.0");

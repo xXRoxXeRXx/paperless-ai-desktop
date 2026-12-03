@@ -2,16 +2,24 @@
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LogOut from "lucide-svelte/icons/log-out";
   import { _ } from "svelte-i18n";
+  import WatchedFoldersSection from "../folders/WatchedFoldersSection.svelte";
+  import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
   import type { Account } from "../tauri/desktop-adapter";
 
   let {
     account,
+    folders,
     signingOut = false,
     onSignOut,
-  }: { account: Account; signingOut?: boolean; onSignOut?: () => void } = $props();
+  }: {
+    account: Account;
+    folders: WatchedFoldersController;
+    signingOut?: boolean;
+    onSignOut?: () => void;
+  } = $props();
 </script>
 
-<!-- The main window. For now its header: the signed-in Account and its Instance. -->
+<!-- The main window: the signed-in Account and its Instance, then the Watched Folders. -->
 <main class="min-h-screen bg-canvas px-6 py-8" data-testid="app-root">
   <div class="mx-auto w-full max-w-[720px]">
     <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
@@ -36,5 +44,6 @@
         {$_("main_sign_out")}
       </button>
     </header>
+    <WatchedFoldersSection controller={folders} />
   </div>
 </main>

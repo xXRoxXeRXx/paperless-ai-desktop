@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FakeDesktopAdapter } from "./fake-desktop-adapter";
+import { open } from "@tauri-apps/plugin-dialog";
+import { DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
 
 /** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
 export type ArchiveMode = "builtin" | "paperless";
@@ -72,6 +73,37 @@ export interface ApiKeySignIn {
   apiKey: string;
 }
 
+/** Number of Local Files per state (Rust `StateCounts`). */
+export interface StateCounts {
+  pending: number;
+  synchronized: number;
+  duplicate: number;
+  failed: number;
+}
+
+/** A Watched Folder with its counts (Rust `WatchedFolderSummary`). */
+export interface WatchedFolder {
+  id: number;
+  /** The canonical absolute path, in the form of the OS (`C:\Scans`, `/home/me/Scans`). */
+  path: string;
+  counts: StateCounts;
+}
+
+/** Why a folder could not be added (Rust `AddFolderError`). */
+export type AddFolderRefusal =
+  | { kind: "invalidPath"; path: string }
+  | { kind: "notFound"; path: string }
+  | { kind: "notADirectory"; path: string }
+  | { kind: "unreadable"; path: string; message: string }
+  | { kind: "alreadyWatched"; path: string }
+  | { kind: "insideWatchedFolder"; path: string; existingPath: string }
+  | { kind: "containsWatchedFolder"; path: string; existingPath: string }
+  | { kind: "database"; message: string };
+
+export type AddFolderOutcome =
+  | { kind: "added"; folder: WatchedFolder }
+  | { kind: "refused"; refusal: AddFolderRefusal };
+
 /**
  * The only way the frontend reaches the backend. Screens and controllers depend on this
  * interface, so they run in a plain browser (`npm run dev`) and in tests with the fake.
@@ -98,6 +130,14 @@ export interface DesktopAdapter {
   resetSyncHistory(): Promise<Account>;
   /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
   signOut(): Promise<void>;
+  /** Opens the native folder picker; `null` when the user cancels. */
+  pickFolder(title: string): Promise<string | null>;
+  /** Every Watched Folder with the number of its Local Files per state, oldest first. */
+  listWatchedFolders(): Promise<WatchedFolder[]>;
+  /** Adds a Watched Folder; refused when it equals, lies inside or contains an existing one. */
+  addWatchedFolder(path: string): Promise<AddFolderOutcome>;
+  /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
+  removeWatchedFolder(id: number): Promise<void>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -137,6 +177,33 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("sign_in_with_api_key", { ...request });
   }
+
+  async pickFolder(title: string): Promise<string | null> {
+    const selected = await open({ directory: true, multiple: false, title });
+    return typeof selected === "string" ? selected : null;
+  }
+
+  listWatchedFolders(): Promise<WatchedFolder[]> {
+    return invoke<WatchedFolder[]>("list_watched_folders");
+  }
+
+  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
+    try {
+      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { path }) };
+    } catch (error) {
+      // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
+      if (isAddFolderRefusal(error)) return { kind: "refused", refusal: error };
+      throw error;
+    }
+  }
+
+  async removeWatchedFolder(id: number): Promise<void> {
+    await invoke<boolean>("remove_watched_folder", { id });
+  }
+}
+
+function isAddFolderRefusal(value: unknown): value is AddFolderRefusal {
+  return typeof value === "object" && value !== null && typeof (value as { kind?: unknown }).kind === "string";
 }
 
 /** True when the page runs inside the Tauri webview rather than a plain browser. */
@@ -147,7 +214,7 @@ export function isTauriRuntime(target: object | undefined = globalThis.window): 
 /** Picks the Tauri adapter inside the app and the in-memory fake everywhere else. */
 export function createDesktopAdapter(target: object | undefined = globalThis.window): DesktopAdapter {
   // In a browser the fake answers with a short delay, so loading states are visible.
-  return isTauriRuntime(target) ? new TauriDesktopAdapter() : new FakeDesktopAdapter({ latencyMs: 400 });
+  return isTauriRuntime(target) ? new TauriDesktopAdapter() : new FakeDesktopAdapter({ latencyMs: 400, watchedFolders: DEMO_WATCHED_FOLDERS });
 }
 
 /** The adapter chosen once at startup. */

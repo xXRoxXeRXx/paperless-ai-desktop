@@ -15,6 +15,7 @@ pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 /// Starts the Tauri application.
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
             app.manage(pool);
