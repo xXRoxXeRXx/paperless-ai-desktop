@@ -1,0 +1,114 @@
+/// Why a call to the Instance failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InstanceError {
+    /// The Instance could not be reached (DNS, connection, TLS, timeout).
+    #[error("the Instance cannot be reached: {0}")]
+    Network(String),
+    /// 401: wrong credentials, an expired two-factor ticket, or a revoked API Key. `code` is the
+    /// Instance's error code, e.g. `ticket_expired` or `second_factor`.
+    #[error("not authorised{}", detail(.code, .message))]
+    Unauthorized {
+        code: Option<String>,
+        message: Option<String>,
+    },
+    /// 403: missing scope, disabled Account, or `password_login_disabled`.
+    #[error("forbidden{}", detail(.code, .message))]
+    Forbidden {
+        code: Option<String>,
+        message: Option<String>,
+    },
+    /// 404, e.g. the Linked Document was deleted.
+    #[error("not found")]
+    NotFound,
+    /// 409 `not_supported_by_backend`: the archive mode does not offer this, e.g. Document Versions
+    /// in Companion Mode (#1082).
+    #[error("not supported by this archive: {0}")]
+    NotSupported(String),
+    /// 415: the Instance does not accept this kind of file.
+    #[error("unsupported file: {reason}")]
+    UnsupportedFile { reason: String },
+    /// 429, with the `Retry-After` header when the Instance sent one.
+    #[error("rate limited")]
+    RateLimited { retry_after_secs: Option<u64> },
+    /// 5xx.
+    #[error("server error {status}")]
+    Server { status: u16 },
+    /// The Instance runs a Paperless-AI version older than the minimum.
+    #[error("Paperless-AI {found} is too old")]
+    VersionTooOld { found: String },
+    /// Any other answer the client cannot use.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl InstanceError {
+    /// Whether trying the same call again later can succeed without the user doing anything.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            InstanceError::Network(_)
+                | InstanceError::RateLimited { .. }
+                | InstanceError::Server { .. }
+        )
+    }
+
+    /// The Instance's error code, for 401 and 403.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            InstanceError::Unauthorized { code, .. } | InstanceError::Forbidden { code, .. } => {
+                code.as_deref()
+            }
+            _ => None,
+        }
+    }
+}
+
+fn detail(code: &Option<String>, message: &Option<String>) -> String {
+    match (code, message) {
+        (_, Some(message)) => format!(": {message}"),
+        (Some(code), None) => format!(" ({code})"),
+        (None, None) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_network_rate_limit_and_server_errors_are_transient() {
+        assert!(InstanceError::Network("down".into()).is_transient());
+        assert!(InstanceError::RateLimited {
+            retry_after_secs: Some(5)
+        }
+        .is_transient());
+        assert!(InstanceError::Server { status: 503 }.is_transient());
+        assert!(!InstanceError::NotFound.is_transient());
+        assert!(!InstanceError::UnsupportedFile { reason: "x".into() }.is_transient());
+        assert!(!InstanceError::Unauthorized {
+            code: None,
+            message: None
+        }
+        .is_transient());
+    }
+
+    #[test]
+    fn messages_show_the_server_message_or_code() {
+        let forbidden = InstanceError::Forbidden {
+            code: Some("password_login_disabled".into()),
+            message: Some("Signing in with a password is switched off".into()),
+        };
+        assert_eq!(
+            forbidden.to_string(),
+            "forbidden: Signing in with a password is switched off"
+        );
+        assert_eq!(forbidden.code(), Some("password_login_disabled"));
+
+        let expired = InstanceError::Unauthorized {
+            code: Some("ticket_expired".into()),
+            message: None,
+        };
+        assert_eq!(expired.to_string(), "not authorised (ticket_expired)");
+        assert_eq!(InstanceError::NotFound.code(), None);
+    }
+}

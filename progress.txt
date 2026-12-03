@@ -16,6 +16,8 @@
 - Database: `db::open(path)` / `db::init(app)` (pool with WAL, foreign keys, 5 s busy timeout) run `sqlx::migrate!("./migrations")`; the pool is `app.manage`d in `lib.rs` setup. Add migrations as `src-tauri/migrations/NNNN_name.sql` (never edit an applied one: sqlx checks checksums). Tests use `crate::db::test_pool()` (one-connection in-memory DB, all migrations) with `#[tokio::test]`. Settings: `db::settings::{get::<T>, set, delete}` store JSON values in `app_settings`. Errors use `thiserror`.
 - DB conventions: timestamps are Unix ms INTEGER (`db::now_ms()`, `db::time::to_ms`), except `sync_state.remote_index_synced_at` (TEXT cursor for `modifiedFrom`). Document ids are i64. Local File paths are stored relative to their Watched Folder with `/`. Single-row tables use `id INTEGER PRIMARY KEY CHECK (id = 1)`. Repos: `db::folders`, `db::remote_checksums` (upsert_many/delete_not_in/find_document_by_sha256/clear), `db::local_files` (upsert_discovered resets a changed file to pending but keeps linked_document_id/last_uploaded_sha256; mark_synchronized/mark_duplicate/mark_failed/schedule_retry/retry_failed/list_due_pending/counts_by_folder/delete_all), `db::sync_state`, `db::account_binding`. Row structs derive `Serialize` with camelCase for the frontend.
 - Large id lists in SQL: bind one JSON array and use `json_each(?)` instead of one placeholder per id (SQLite caps bound parameters).
+- Instance API: `instance::InstanceClient` (async_trait, dyn-safe: use `Arc<dyn InstanceClient>`), types in `instance::types` deserialize the Paperless-AI JSON directly (camelCase; DocumentRow keeps snake `original_sha256`). `instance::FakeInstance::builtin()/companion()` starts signed in as `anna` / `correct horse`; builders with_two_factor/with_office_documents/with_page_size/signed_out; `add_document(sha)`, `delete_document`, `now()` (a modifiedFrom value), `fail_next(CallKind, err)`, `calls()`, `call_count(kind)`. `InstanceError::is_transient()` = Network/RateLimited/Server.
+- Paperless-AI source for API shapes: shallow-clone clusterzx/paperless-ai into the scratchpad; `src/shared/api.ts` (types), `src/server/routes/{documents,archive,appToken,system}.ts`.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -95,4 +97,16 @@ Entry format, appended once per iteration:
 - Tests: upsert insert/replace, empty upsert, delete_not_in incl. empty list and > parameter limit, lookup by either column, lowest id on several matches, clear, EXPLAIN QUERY PLAN uses both indexes (38 Rust tests total).
 - Files: src-tauri/migrations/0003_remote_checksums.sql, src-tauri/src/db/{mod.rs,remote_checksums.rs}
 - Open: filling the index from the Instance is US-028; the Account reset in US-018 should call clear().
+---
+
+## 2026-12-03 – US-009 InstanceClient trait, error type and FakeInstance
+- src-tauri/src/instance/: `InstanceClient` trait (async-trait, Send + Sync) with get_session, sign_in(username, password, device_name, code), sign_in_ticket, sign_out, upload(path, filename, idempotency_key), upload_version(document_id, path, filename, comment), list_documents(cursor, modified_from), list_document_ids.
+- types.rs: SessionInfo/SessionUser/ArchiveInfo/ArchiveMode (builtin|paperless), SignInResult (Token|TwoFactor), UploadResult/UploadStatus, DocumentRow, DocumentPage; serde shapes checked against Paperless-AI src/shared/api.ts with JSON tests.
+- error.rs: InstanceError with Network, Unauthorized{code,message}, Forbidden{code,message}, NotFound, NotSupported (409 not_supported_by_backend), UnsupportedFile{reason}, RateLimited{retry_after_secs}, Server{status}, VersionTooOld{found}, Other; is_transient(), code().
+- fake.rs: FakeInstance in memory. Built-in: stored/duplicate with ids, checksums, Idempotency-Key replay, versions. Companion: forwarded + task id, new Document per upload with null checksums, no idempotency, upload_version -> NotSupported (the real Instance answers 409 there). Office files -> UnsupportedFile unless officeDocuments. Logical clock gives ISO `modified`; keyset paging by id. Error injection per CallKind, call log.
+- Deps: async-trait 0.1, sha2 0.10 (also needed for US-013 hashing).
+- 65 Rust tests total.
+- Correction to US-007: `/api/session` → `user` has a numeric `id` (plus username, displayName); account_binding.user_id (TEXT) can store it as a string.
+- Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/lib.rs, src-tauri/src/instance/{mod.rs,types.rs,error.rs,fake.rs}
+- Open: the reqwest implementation is US-010; the minimum-version check (VersionTooOld) belongs to the connect story.
 ---

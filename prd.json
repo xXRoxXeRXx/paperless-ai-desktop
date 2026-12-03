@@ -146,8 +146,8 @@
         "Tests pass"
       ],
       "priority": 9,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "InstanceError has two extras beyond the list: Unauthorized/Forbidden carry {code, message} (ticket_expired, second_factor, password_login_disabled), and NotSupported for 409 not_supported_by_backend (Companion Mode Document Versions)."
     },
     {
       "id": "US-010",
