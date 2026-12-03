@@ -48,8 +48,8 @@
         "Typecheck passes"
       ],
       "priority": 3,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Workflow not yet run on GitHub: the branch is local only. Check the first CI run after pushing."
     },
     {
       "id": "US-004",

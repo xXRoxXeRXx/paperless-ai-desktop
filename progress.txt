@@ -7,6 +7,7 @@
 - `#lib` / `#lib/*` are package.json subpath imports for `src/lib`. jest-dom matchers are loaded globally via `vitest-setup.ts`.
 - Rust lib crate is `paperless_ai_desktop_lib`; run cargo inside `src-tauri/`. Use `cargo clippy --all-targets -- -D warnings` so tests are linted too.
 - Desktop adapter: add each backend call to the `DesktopAdapter` interface in `src/lib/tauri/desktop-adapter.ts`, implement it in `TauriDesktopAdapter` (invoke a snake_case Rust command) and in `FakeDesktopAdapter` (state in `fake-desktop-adapter.ts`, overridable via the constructor). Screens import the `desktopAdapter` singleton; tests construct a fake or mock `@tauri-apps/api/core`. Rust commands live in `src-tauri/src/commands.rs` and are registered in `lib.rs` `generate_handler!`.
+- `tauri::generate_context!` panics at compile time when `build/` (frontendDist) is missing: run `npm run build` once before any cargo command on a fresh checkout (CI does this).
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -35,4 +36,11 @@ Entry format, appended once per iteration:
 - Rust command `get_app_version` returns `CARGO_PKG_VERSION`; test also checks it matches tauri.conf.json `version`.
 - Files: src/lib/tauri/{desktop-adapter.ts,fake-desktop-adapter.ts,desktop-adapter.test.ts}, src-tauri/src/{commands.rs,lib.rs}
 - Learnings: Lymic has no in-memory fake (its tests mock the Tauri modules), so the fake is new here. Keep package.json, Cargo.toml and tauri.conf.json versions in sync; a Rust test guards the last two.
+---
+
+## 2026-12-03 – US-003 CI workflow for checks on three OSes
+- .github/workflows/ci.yml: push + pull_request, matrix windows/macos/ubuntu-latest; npm ci, npm run check, npm test, npm run build, cargo fmt --check, cargo clippy --all-targets --locked -D warnings, cargo test --locked. Linux installs libgtk-3, webkit2gtk-4.1, libappindicator3, librsvg2, patchelf. Swatinem/rust-cache for src-tauri.
+- Files: .github/workflows/ci.yml
+- Learnings: the frontend build step is required before cargo (see Codebase Patterns). Steps taken from Lymic's release.yml check section.
+- Open: workflow not observed on GitHub yet (branch not pushed); check the first run.
 ---
