@@ -8,6 +8,9 @@
 - Rust lib crate is `paperless_ai_desktop_lib`; run cargo inside `src-tauri/`. Use `cargo clippy --all-targets -- -D warnings` so tests are linted too.
 - Desktop adapter: add each backend call to the `DesktopAdapter` interface in `src/lib/tauri/desktop-adapter.ts`, implement it in `TauriDesktopAdapter` (invoke a snake_case Rust command) and in `FakeDesktopAdapter` (state in `fake-desktop-adapter.ts`, overridable via the constructor). Screens import the `desktopAdapter` singleton; tests construct a fake or mock `@tauri-apps/api/core`. Rust commands live in `src-tauri/src/commands.rs` and are registered in `lib.rs` `generate_handler!`.
 - `tauri::generate_context!` panics at compile time when `build/` (frontendDist) is missing: run `npm run build` once before any cargo command on a fresh checkout (CI does this).
+- SvelteKit 3 renamed `$app/environment` to `$app/env` (exports `browser`, `dev`, `building`).
+- Theme and accent are data attributes on <html>: `data-theme="dark"` (absent = light) and `data-accent="blue|green|orange"` (absent = iris). Tailwind colour utilities from the tokens: bg-canvas, bg-sheet, bg-surface(-2/-3), border-border(-strong), text-fg, text-muted, text-faint, *-accent(-strong/-soft/-text/-2), text-on-accent, *-danger/-warn/-info/-success(-soft); shadows shadow-xs/-card/-pop; fonts font-sans (Geist) / font-mono (Geist Mono). Component classes: .input .label .hint .kbd .status-dot.
+- UI verification without a browser tool: Python Playwright is installed (`python script.py`). Start `npm run dev` from D:\ (port 1420), screenshot into the scratchpad and read the PNGs; check `document.fonts` and requests for external hosts.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -43,4 +46,12 @@ Entry format, appended once per iteration:
 - Files: .github/workflows/ci.yml
 - Learnings: the frontend build step is required before cargo (see Codebase Patterns). Steps taken from Lymic's release.yml check section.
 - Open: workflow not observed on GitHub yet (branch not pushed); check the first run.
+---
+
+## 2026-12-03 – US-004 Port design tokens and fonts from Paperless-AI web UI
+- src/app.css ported from clusterzx/paperless-ai src/web/styles.css (main): all tokens light/dark, dark custom variant, @theme inline mapping, base layer, component classes, animations, reduced motion. Accents renamed blue/green/orange (= ocean/emerald/amber); rose and chat-only .prose-chat/.typing-caret left out.
+- Geist and Geist Mono via @fontsource-variable (bundled woff2, no network).
+- Dev-only route /dev/tokens (load() throws 404 unless `dev`) with theme/accent switch and swatches for surfaces, text, status, accent, shadows, fonts; `applyAppearance()` helper with a test.
+- Files: src/app.css, package.json, package-lock.json, src/routes/dev/tokens/{+page.ts,+page.svelte,tokens.ts,tokens.test.ts}
+- Verified with Playwright: light/dark x iris/blue/green/orange show the expected token values, Geist loads locally, no external requests, no console errors; production preview answers 404 for /dev/tokens.
 ---

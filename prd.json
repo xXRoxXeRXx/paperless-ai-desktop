@@ -64,8 +64,8 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 4,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Accent names map to the web UI: blue=ocean, green=emerald, orange=amber (values ported 1:1); web 'rose' not ported. Verified with Playwright on /dev/tokens: light and dark x 4 accents, Geist loaded locally, no external requests. No translated copy on this dev-only page (i18n comes in US-005), so DE/EN check does not apply."
     },
     {
       "id": "US-005",
