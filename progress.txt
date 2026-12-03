@@ -1,0 +1,17 @@
+# Ralph progress log
+
+## Codebase Patterns
+<!-- Reusable learnings for every later story. Keep this section short and current; edit entries rather than appending duplicates. -->
+
+---
+
+<!--
+Entry format, appended once per iteration:
+
+## <date> – <story id> <story title>
+- What was implemented
+- Files changed
+- Learnings for later stories (gotchas, patterns, commands)
+- Open points (e.g. UI verification pending)
+---
+-->
