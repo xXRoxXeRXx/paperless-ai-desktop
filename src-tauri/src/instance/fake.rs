@@ -110,6 +110,8 @@ struct State {
     user: SessionUser,
     two_factor_code: Option<String>,
     password_login_disabled: bool,
+    /// The API Key in use is the global legacy key: valid, but `/api/session` names no user.
+    legacy_api_key: bool,
     api_key: Option<String>,
     issued: i64,
     tickets: Vec<String>,
@@ -142,6 +144,7 @@ impl FakeInstance {
                 },
                 two_factor_code: None,
                 password_login_disabled: false,
+                legacy_api_key: false,
                 api_key: Some("pai_fake_0".to_owned()),
                 issued: 0,
                 tickets: Vec::new(),
@@ -183,6 +186,12 @@ impl FakeInstance {
     /// The Instance refuses signing in with a password (`password_login_disabled`).
     pub fn with_password_login_disabled(mut self) -> Self {
         self.state_mut().password_login_disabled = true;
+        self
+    }
+
+    /// The API Key in use is the global legacy key, which belongs to no user.
+    pub fn with_legacy_api_key(mut self) -> Self {
+        self.state_mut().legacy_api_key = true;
         self
     }
 
@@ -382,7 +391,11 @@ impl InstanceClient for FakeInstance {
         let state = self.begin(Call::GetSession)?;
         Ok(SessionInfo {
             version: state.version.clone(),
-            user: state.api_key.as_ref().map(|_| state.user.clone()),
+            user: state
+                .api_key
+                .as_ref()
+                .filter(|_| !state.legacy_api_key)
+                .map(|_| state.user.clone()),
             archive: Some(ArchiveInfo {
                 mode: state.mode,
                 office_documents: state.office_documents,

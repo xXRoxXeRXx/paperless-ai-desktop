@@ -39,5 +39,12 @@
   "signin_error_refused": "Diese Adresse kann nicht zum Anmelden verwendet werden. Prüfe sie erneut.",
   "signin_error_keyring_unavailable": "Der API-Schlüssel konnte nicht im Schlüsselbund des Systems gespeichert werden.",
   "signin_error_other": "Die Anmeldung ist fehlgeschlagen. Versuche es erneut.",
-  "main_signed_in_as": "Angemeldet als"
+  "main_signed_in_as": "Angemeldet als",
+  "signin_use_api_key": "API-Schlüssel verwenden",
+  "signin_api_key_heading": "Mit API-Schlüssel anmelden",
+  "signin_api_key_hint": "Erstelle in Paperless-AI unter Einstellungen → API-Schlüssel einen persönlichen API-Schlüssel und füge ihn hier ein.",
+  "signin_api_key": "API-Schlüssel",
+  "signin_use_password": "Stattdessen mit Passwort anmelden",
+  "signin_error_invalid_key": "Dieser API-Schlüssel ist nicht gültig",
+  "signin_error_not_personal_key": "Das ist der globale API-Schlüssel. Erstelle in Paperless-AI unter Einstellungen → API-Schlüssel einen persönlichen API-Schlüssel."
 }

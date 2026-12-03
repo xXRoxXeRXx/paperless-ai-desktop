@@ -26,7 +26,8 @@ pub fn run() {
             commands::default_device_name,
             commands::get_account,
             commands::sign_in,
-            commands::sign_in_with_code
+            commands::sign_in_with_code,
+            commands::sign_in_with_api_key
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

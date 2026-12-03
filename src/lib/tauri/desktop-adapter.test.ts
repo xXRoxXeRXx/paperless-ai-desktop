@@ -87,6 +87,12 @@ describe("TauriDesktopAdapter", () => {
     });
   });
 
+  it("signs in with an API key through the sign_in_with_api_key command", async () => {
+    tauri.invoke.mockResolvedValue({ kind: "failed", reason: "invalidKey", message: null });
+    await new TauriDesktopAdapter().signInWithApiKey({ url: "https://x", apiKey: "pai_k" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
+  });
+
   it("reads the Account and the device name", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.invoke.mockResolvedValue(null);

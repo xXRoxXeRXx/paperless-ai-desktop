@@ -12,6 +12,7 @@
   let { controller, signIn }: { controller: ConnectController; signIn: SignInController } = $props();
 
   let codeInput = $state<HTMLInputElement | null>(null);
+  let apiKeyInput = $state<HTMLInputElement | null>(null);
 
   // A code step or a request in flight belongs to the address that was checked.
   const checkedUrl = $derived(controller.instance?.url ?? null);
@@ -26,6 +27,7 @@
 
   $effect(() => {
     if (signIn.step === "code") codeInput?.focus();
+    else if (signIn.step === "apiKey") apiKeyInput?.focus();
   });
 
   function submitAddress(event: SubmitEvent) {
@@ -36,7 +38,9 @@
   function submitSignIn(event: SubmitEvent) {
     event.preventDefault();
     if (signIn.step === "code") void signIn.submitCode();
-    else if (controller.instance) void signIn.submitPassword(controller.instance.url);
+    else if (!controller.instance) return;
+    else if (signIn.step === "apiKey") void signIn.submitApiKey(controller.instance.url);
+    else void signIn.submitPassword(controller.instance.url);
   }
 </script>
 
@@ -139,6 +143,22 @@
             />
             <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
           </div>
+        {:else if signIn.step === "apiKey"}
+          <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_key_heading")}</legend>
+          <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_key_hint")}</p>
+          <div>
+            <label class="label" for="api-key">{$_("signin_api_key")}</label>
+            <input
+              id="api-key"
+              class="input font-mono"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              bind:this={apiKeyInput}
+              bind:value={signIn.apiKey}
+            />
+          </div>
         {:else}
           <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_code_heading")}</legend>
           <p class="mb-4 text-[0.9rem] text-muted">{$_("signin_code_hint")}</p>
@@ -162,7 +182,14 @@
             {@const message = signIn.message}
             <div class="alert alert-danger" role="alert" data-testid="sign-in-message">
               <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <div class="min-w-0 flex-1 font-medium text-fg">{"text" in message ? message.text : $_(message.key)}</div>
+              <div class="min-w-0 flex-1">
+                <div class="font-medium text-fg">{"text" in message ? message.text : $_(message.key)}</div>
+                {#if signIn.offersApiKey}
+                  <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={() => signIn.useApiKey()}>
+                    {$_("signin_use_api_key")}
+                  </button>
+                {/if}
+              </div>
             </div>
           {/if}
         </div>
@@ -179,6 +206,21 @@
           {#if !controller.canSignIn}
             <p class="hint text-center">{$_("signin_check_first")}</p>
           {/if}
+          <p class="text-center">
+            <button class="link-button" type="button" onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
+          </p>
+        {:else if signIn.step === "apiKey"}
+          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitApiKey}>
+            {#if signIn.busy}
+              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+              {$_("signin_signing_in")}
+            {:else}
+              {$_("signin_submit")}
+            {/if}
+          </button>
+          <p class="text-center">
+            <button class="link-button" type="button" onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
+          </p>
         {:else}
           <div class="flex gap-2">
             <button class="btn btn-secondary" type="button" onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>

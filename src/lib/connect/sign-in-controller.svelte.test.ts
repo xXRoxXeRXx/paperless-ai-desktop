@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Account, DesktopAdapter, SignInOutcome } from "../tauri/desktop-adapter";
-import { FAKE_PASSWORD, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
+import {
+  FAKE_PASSWORD,
+  FakeDesktopAdapter,
+  LEGACY_API_KEY,
+  PASSWORD_LOGIN_DISABLED_MESSAGE,
+} from "../tauri/fake-desktop-adapter";
 import { SignInController } from "./sign-in-controller.svelte";
 
 const URL = "https://paperless.example.com";
@@ -170,5 +175,61 @@ describe("SignInController", () => {
 
     expect(controller.busy).toBe(false);
     expect(signedIn).not.toHaveBeenCalled();
+  });
+
+  it("offers the API key when password sign-in is switched off", async () => {
+    const { controller } = setup(new FakeDesktopAdapter({ passwordLoginDisabled: true }));
+    expect(controller.offersApiKey).toBe(false);
+    fill(controller, "anna", FAKE_PASSWORD);
+    await controller.submitPassword(URL);
+
+    expect(controller.message).toEqual({ text: PASSWORD_LOGIN_DISABLED_MESSAGE });
+    expect(controller.offersApiKey).toBe(true);
+
+    controller.useApiKey();
+    expect(controller.step).toBe("apiKey");
+    expect(controller.password).toBe("");
+    expect(controller.message).toBeNull();
+    expect(controller.offersApiKey).toBe(false);
+  });
+
+  it("signs in with a pasted API key", async () => {
+    const { fake, controller, signedIn } = setup();
+    controller.useApiKey();
+    expect(controller.canSubmitApiKey).toBe(false);
+    controller.apiKey = "  pai_demo_bob ";
+    expect(controller.canSubmitApiKey).toBe(true);
+
+    await controller.submitApiKey(URL);
+
+    expect(signedIn).toHaveBeenCalledWith({ instanceUrl: URL, userId: "2", displayName: "bob" });
+    expect(fake.state.account?.userId).toBe("2");
+    expect(controller.apiKey).toBe("");
+  });
+
+  it("says when the API key is not valid and clears it", async () => {
+    const { controller, signedIn } = setup();
+    controller.useApiKey();
+    controller.apiKey = "pai_wrong";
+    await controller.submitApiKey(URL);
+    expect(controller.message).toEqual({ key: "signin_error_invalid_key" });
+    expect(controller.apiKey).toBe("");
+    expect(controller.step).toBe("apiKey");
+
+    controller.apiKey = LEGACY_API_KEY;
+    await controller.submitApiKey(URL);
+    expect(controller.message).toEqual({ key: "signin_error_not_personal_key" });
+    expect(signedIn).not.toHaveBeenCalled();
+  });
+
+  it("goes back from the API key to the password", () => {
+    const { controller } = setup();
+    controller.useApiKey();
+    controller.apiKey = "pai_x";
+    controller.cancel();
+    expect(controller.step).toBe("apiKey");
+    controller.usePassword();
+    expect(controller.step).toBe("password");
+    expect(controller.apiKey).toBe("");
   });
 });

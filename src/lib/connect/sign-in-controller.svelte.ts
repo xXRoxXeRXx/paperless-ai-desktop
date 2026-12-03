@@ -1,7 +1,10 @@
 import type { Account, DesktopAdapter, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
 
-/** `password`: username, password and device name. `code`: the two-factor code. */
-export type SignInStep = "password" | "code";
+/**
+ * `password`: username, password and device name. `code`: the two-factor code. `apiKey`: a
+ * pasted personal API Key, for Instances with password sign-in switched off.
+ */
+export type SignInStep = "password" | "code" | "apiKey";
 
 /** The device name the Instance accepts at most. */
 export const DEVICE_NAME_MAX_LENGTH = 60;
@@ -27,6 +30,8 @@ const FAILURE_KEYS: Record<SignInFailure, string> = {
   rateLimited: "signin_error_rate_limited",
   unreachable: "signin_error_unreachable",
   refused: "signin_error_refused",
+  invalidKey: "signin_error_invalid_key",
+  notPersonalKey: "signin_error_not_personal_key",
   keyringUnavailable: "signin_error_keyring_unavailable",
   other: "signin_error_other",
 };
@@ -41,6 +46,7 @@ export class SignInController {
   password = $state("");
   deviceName = $state("");
   code = $state("");
+  apiKey = $state("");
   busy = $state(false);
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
 
@@ -73,6 +79,15 @@ export class SignInController {
 
   get canSubmitCode(): boolean {
     return !this.busy && this.code.trim() !== "";
+  }
+
+  get canSubmitApiKey(): boolean {
+    return !this.busy && this.apiKey.trim() !== "";
+  }
+
+  /** The Instance refuses password sign-in: offer the API Key instead. */
+  get offersApiKey(): boolean {
+    return this.step === "password" && this.failure?.reason === "passwordLoginDisabled";
   }
 
   get message(): SignInMessage | null {
@@ -112,13 +127,32 @@ export class SignInController {
     if (outcome) this.#apply(outcome);
   }
 
-  /** Leaves the code step; the user enters the password again. */
+  /** Signs in with the pasted API Key at `url`; the key is checked before it is saved. */
+  async submitApiKey(url: string): Promise<void> {
+    if (!this.canSubmitApiKey) return;
+    const outcome = await this.#run(() => this.#adapter.signInWithApiKey({ url, apiKey: this.apiKey }));
+    if (outcome) this.#apply(outcome);
+  }
+
+  /** Switches to pasting an API Key. */
+  useApiKey(): void {
+    this.backToPassword();
+    this.step = "apiKey";
+  }
+
+  /** Switches from the API Key back to username and password. */
+  usePassword(): void {
+    this.backToPassword();
+  }
+
+  /** Leaves the code or API Key step; the user enters the password again. */
   backToPassword(): void {
     this.#request += 1;
     this.busy = false;
     this.step = "password";
     this.password = "";
     this.code = "";
+    this.apiKey = "";
     this.#ticket = null;
     this.failure = null;
   }
@@ -153,6 +187,7 @@ export class SignInController {
       case "signedIn":
         this.password = "";
         this.code = "";
+        this.apiKey = "";
         this.#ticket = null;
         this.#onSignedIn(outcome.account);
         return;
@@ -168,6 +203,8 @@ export class SignInController {
           this.code = "";
         } else if (outcome.reason === "wrongCredentials") {
           this.password = "";
+        } else if (outcome.reason === "invalidKey" || outcome.reason === "notPersonalKey") {
+          this.apiKey = "";
         }
         this.failure = { reason: outcome.reason, message: outcome.message };
     }

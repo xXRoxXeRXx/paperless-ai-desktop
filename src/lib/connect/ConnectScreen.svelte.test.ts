@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import type { InstanceCheck } from "../tauri/desktop-adapter";
-import { FAKE_PASSWORD, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
+import { FAKE_PASSWORD, FakeDesktopAdapter, PASSWORD_LOGIN_DISABLED_MESSAGE } from "../tauri/fake-desktop-adapter";
 import ConnectScreen from "./ConnectScreen.svelte";
 import { ConnectController } from "./connect-controller.svelte";
 import { SignInController } from "./sign-in-controller.svelte";
@@ -148,6 +148,39 @@ describe("ConnectScreen", () => {
     await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: "paperless.example.org" } });
 
     expect(screen.queryByLabelText(en.signin_code)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(en.signin_password)).toBeInTheDocument();
+  });
+
+  it("offers an API key when password sign-in is switched off", async () => {
+    const { signedIn } = setup();
+    await checkAddress("sso.example.com");
+    await enterCredentials("anna", FAKE_PASSWORD);
+
+    const message = await screen.findByTestId("sign-in-message");
+    expect(message).toHaveTextContent(PASSWORD_LOGIN_DISABLED_MESSAGE);
+    await fireEvent.click(within(message).getByRole("button", { name: en.signin_use_api_key }));
+
+    const key = screen.getByLabelText(en.signin_api_key);
+    expect(key).toHaveFocus();
+    expect(screen.getByText(en.signin_api_key_heading)).toBeInTheDocument();
+    expect(screen.queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+
+    await fireEvent.input(key, { target: { value: "pai_nope" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    expect(await screen.findByTestId("sign-in-message")).toHaveTextContent(en.signin_error_invalid_key);
+
+    await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_anna" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledWith(expect.objectContaining({ displayName: "Anna" })));
+  });
+
+  it("reaches the API key from the link under the form and back", async () => {
+    setup();
+    await checkAddress("paperless.example.com");
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_use_api_key }));
+    expect(screen.getByLabelText(en.signin_api_key)).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_use_password }));
     expect(screen.getByLabelText(en.signin_password)).toBeInTheDocument();
   });
 

@@ -72,18 +72,40 @@ pub async fn sign_in_with_code(
     run_sign_in(&app, &url, &device_name, credentials).await
 }
 
+/// Signs in with an API Key the user pasted, after checking it with an authenticated request.
+#[tauri::command]
+pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) -> SignInOutcome {
+    let url = match allowed_url(&url).await {
+        Ok(url) => url,
+        Err(outcome) => return outcome,
+    };
+    let Ok(client) = HttpInstanceClient::new(&url, Some(api_key.trim().to_owned())) else {
+        return SignInOutcome::failed(SignInFailure::Refused);
+    };
+    let store = app.state::<SharedCredentialStore>().inner().clone();
+    account::sign_in_with_api_key(&client, store.as_ref(), &url, &api_key).await
+}
+
+/// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
+/// password or API Key is sent where the policy forbids it.
+async fn allowed_url(url: &str) -> Result<String, SignInOutcome> {
+    let url = normalise_url(url);
+    match check_url(&url).await {
+        Ok(UrlPolicy::Allowed { .. }) => Ok(url),
+        _ => Err(SignInOutcome::failed(SignInFailure::Refused)),
+    }
+}
+
 async fn run_sign_in(
     app: &AppHandle,
     url: &str,
     device_name: &str,
     credentials: Credentials<'_>,
 ) -> SignInOutcome {
-    // The address was checked on the connect screen; apply the HTTP policy again anyway, so the
-    // password is never sent where the policy forbids it.
-    let url = normalise_url(url);
-    if !matches!(check_url(&url).await, Ok(UrlPolicy::Allowed { .. })) {
-        return SignInOutcome::failed(SignInFailure::Refused);
-    }
+    let url = match allowed_url(url).await {
+        Ok(url) => url,
+        Err(outcome) => return outcome,
+    };
     let Ok(client) = HttpInstanceClient::new(&url, None) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };

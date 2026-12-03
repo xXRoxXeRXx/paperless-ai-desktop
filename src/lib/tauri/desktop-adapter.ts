@@ -31,6 +31,8 @@ export type SignInFailure =
   | "rateLimited"
   | "unreachable"
   | "refused"
+  | "invalidKey"
+  | "notPersonalKey"
   | "keyringUnavailable"
   | "other";
 
@@ -56,6 +58,12 @@ export interface CodeSignIn {
   deviceName: string;
 }
 
+export interface ApiKeySignIn {
+  url: string;
+  /** A personal API Key, created in Paperless-AI under Settings → API keys. */
+  apiKey: string;
+}
+
 /**
  * The only way the frontend reaches the backend. Screens and controllers depend on this
  * interface, so they run in a plain browser (`npm run dev`) and in tests with the fake.
@@ -73,6 +81,8 @@ export interface DesktopAdapter {
   signIn(request: PasswordSignIn): Promise<SignInOutcome>;
   /** The second step for Accounts with two-factor authentication. */
   signInWithCode(request: CodeSignIn): Promise<SignInOutcome>;
+  /** Signs in with a pasted API Key, after checking it with an authenticated request. */
+  signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -99,6 +109,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   signInWithCode(request: CodeSignIn): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("sign_in_with_code", { ...request });
+  }
+
+  signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in_with_api_key", { ...request });
   }
 }
 

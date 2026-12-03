@@ -91,6 +91,10 @@ pub enum SignInFailure {
     Unreachable,
     /// The address is not allowed by the HTTP policy, or is not a valid address.
     Refused,
+    /// The pasted API Key is not accepted by the Instance (401).
+    InvalidKey,
+    /// The pasted key is the global legacy key, which belongs to no user.
+    NotPersonalKey,
     /// The API Key was issued but could not be saved in the OS keyring.
     KeyringUnavailable,
     /// Anything else.
@@ -163,9 +167,48 @@ pub async fn sign_in(
     match answer {
         Ok(SignInResult::TwoFactor { ticket }) => SignInOutcome::TwoFactor { ticket },
         Ok(SignInResult::Token { token, user, .. }) => {
-            save(client, store, instance_url, token, user).await
+            save(client, store, instance_url, token, user, true).await
         }
         Err(error) => failure(error, matches!(credentials, Credentials::Ticket { .. })),
+    }
+}
+
+/// Signs in with an API Key the user pasted. `client` must send `api_key`. The key is checked
+/// with an authenticated request (the Document ids) before it is saved; `/api/session` then names
+/// its user.
+pub async fn sign_in_with_api_key(
+    client: &dyn InstanceClient,
+    store: &dyn CredentialStore,
+    instance_url: &str,
+    api_key: &str,
+) -> SignInOutcome {
+    if api_key.trim().is_empty() {
+        return SignInOutcome::failed(SignInFailure::InvalidKey);
+    }
+    if let Err(error) = client.list_document_ids().await {
+        return match error {
+            InstanceError::Unauthorized { .. } => SignInOutcome::failed(SignInFailure::InvalidKey),
+            error => failure(error, false),
+        };
+    }
+    match client.get_session().await {
+        Ok(session) => match session.user {
+            Some(user) => {
+                // The user's own key: never revoke it, even when it cannot be saved.
+                save(
+                    client,
+                    store,
+                    instance_url,
+                    api_key.trim().to_owned(),
+                    user,
+                    false,
+                )
+                .await
+            }
+            None => SignInOutcome::failed(SignInFailure::NotPersonalKey),
+        },
+        Err(InstanceError::Unauthorized { .. }) => SignInOutcome::failed(SignInFailure::InvalidKey),
+        Err(error) => failure(error, false),
     }
 }
 
@@ -175,6 +218,7 @@ async fn save(
     instance_url: &str,
     api_key: String,
     user: SessionUser,
+    revoke_on_failure: bool,
 ) -> SignInOutcome {
     let display_name = user
         .display_name
@@ -191,8 +235,11 @@ async fn save(
             account: AccountSummary::from(&account),
         },
         Err(error) => {
-            // A key nobody can use again should not stay valid: revoke it, best effort.
-            let _ = client.sign_out().await;
+            // A key the app issued and nobody can use again should not stay valid: revoke it,
+            // best effort.
+            if revoke_on_failure {
+                let _ = client.sign_out().await;
+            }
             SignInOutcome::Failed {
                 reason: SignInFailure::KeyringUnavailable,
                 message: Some(error.to_string()),
@@ -487,13 +534,104 @@ mod tests {
                 username: "bob".into(),
                 display_name,
             };
-            let outcome = save(&fake, &store, URL, "k".into(), user).await;
+            let outcome = save(&fake, &store, URL, "k".into(), user, true).await;
             let SignInOutcome::SignedIn { account } = outcome else {
                 panic!("expected success");
             };
             assert_eq!(account.display_name, "bob");
             assert_eq!(account.user_id, "7");
         }
+    }
+
+    #[tokio::test]
+    async fn a_pasted_key_is_checked_and_saved() {
+        let fake = FakeInstance::companion();
+        let store = MemoryStore::default();
+
+        let outcome = sign_in_with_api_key(&fake, &store, URL, "  pai_pasted  ").await;
+
+        assert_eq!(
+            outcome,
+            SignInOutcome::SignedIn {
+                account: AccountSummary {
+                    instance_url: URL.into(),
+                    user_id: "1".into(),
+                    display_name: "Anna".into()
+                }
+            }
+        );
+        assert_eq!(store.load().unwrap().unwrap().api_key, "pai_pasted");
+        assert_eq!(fake.call_count(CallKind::ListDocumentIds), 1);
+        assert_eq!(fake.call_count(CallKind::SignIn), 0);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_key_is_not_saved() {
+        let fake = FakeInstance::builtin().signed_out();
+        let store = MemoryStore::default();
+        assert_eq!(
+            sign_in_with_api_key(&fake, &store, URL, "pai_wrong").await,
+            SignInOutcome::failed(SignInFailure::InvalidKey)
+        );
+        assert_eq!(
+            sign_in_with_api_key(&fake, &store, URL, "   ").await,
+            SignInOutcome::failed(SignInFailure::InvalidKey)
+        );
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_legacy_key_is_refused() {
+        let fake = FakeInstance::builtin().with_legacy_api_key();
+        let store = MemoryStore::default();
+        assert_eq!(
+            sign_in_with_api_key(&fake, &store, URL, "global-key").await,
+            SignInOutcome::failed(SignInFailure::NotPersonalKey)
+        );
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn key_check_failures_are_reported() {
+        let fake = FakeInstance::builtin();
+        let store = MemoryStore::default();
+        fake.fail_next(
+            CallKind::ListDocumentIds,
+            InstanceError::Network("down".into()),
+        );
+        assert_eq!(
+            sign_in_with_api_key(&fake, &store, URL, "pai_x").await,
+            SignInOutcome::failed(SignInFailure::Unreachable)
+        );
+        fake.fail_next(
+            CallKind::ListDocumentIds,
+            InstanceError::Forbidden {
+                code: Some("missing_scope".into()),
+                message: Some("This API key lacks the read permission".into()),
+            },
+        );
+        assert_eq!(
+            sign_in_with_api_key(&fake, &store, URL, "pai_x").await,
+            SignInOutcome::Failed {
+                reason: SignInFailure::Forbidden,
+                message: Some("This API key lacks the read permission".into())
+            }
+        );
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_pasted_key_that_cannot_be_saved_is_not_revoked() {
+        let fake = FakeInstance::builtin();
+        let outcome = sign_in_with_api_key(&fake, &BrokenStore, URL, "pai_x").await;
+        assert!(matches!(
+            outcome,
+            SignInOutcome::Failed {
+                reason: SignInFailure::KeyringUnavailable,
+                ..
+            }
+        ));
+        assert_eq!(fake.call_count(CallKind::SignOut), 0);
     }
 
     #[test]
@@ -512,6 +650,10 @@ mod tests {
             })
             .unwrap(),
             json!({ "kind": "failed", "reason": "ticketExpired", "message": null })
+        );
+        assert_eq!(
+            serde_json::to_value(SignInFailure::NotPersonalKey).unwrap(),
+            json!("notPersonalKey")
         );
         assert_eq!(
             serde_json::to_value(SignInOutcome::SignedIn {

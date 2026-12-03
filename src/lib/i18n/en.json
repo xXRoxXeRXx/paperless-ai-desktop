@@ -39,5 +39,12 @@
   "signin_error_refused": "This address cannot be used for signing in. Check it again.",
   "signin_error_keyring_unavailable": "The API key could not be saved in the system keychain.",
   "signin_error_other": "Signing in failed. Try again.",
-  "main_signed_in_as": "Signed in as"
+  "main_signed_in_as": "Signed in as",
+  "signin_use_api_key": "Use an API key",
+  "signin_api_key_heading": "Sign in with an API key",
+  "signin_api_key_hint": "Create a personal API key in Paperless-AI under Settings → API keys and paste it here.",
+  "signin_api_key": "API key",
+  "signin_use_password": "Sign in with a password instead",
+  "signin_error_invalid_key": "This API key is not valid",
+  "signin_error_not_personal_key": "This is the global API key. Create a personal API key in Paperless-AI under Settings → API keys."
 }

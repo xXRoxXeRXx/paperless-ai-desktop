@@ -1,5 +1,6 @@
 import type {
   Account,
+  ApiKeySignIn,
   CodeSignIn,
   DesktopAdapter,
   InstanceCheck,
@@ -32,6 +33,16 @@ export const DEMO_USERS: FakeUser[] = [
 /** In the code step, this code makes the fake answer `ticketExpired`. */
 export const EXPIRING_CODE = "000000";
 
+/** Personal API Keys of the demo users: key -> user id. */
+export const DEMO_API_KEYS: Record<string, number> = { pai_demo_anna: 1, pai_demo_bob: 2 };
+
+/** A key the fake treats as the global legacy key: valid, but it belongs to no user. */
+export const LEGACY_API_KEY = "legacy-demo-key";
+
+/** The Instance's answer when password sign-in is switched off (routes/appToken.ts). */
+export const PASSWORD_LOGIN_DISABLED_MESSAGE =
+  "Signing in with a password is switched off – create an API key in Paperless-AI (Settings → API keys) and enter it in the app";
+
 /** State the fake starts from; tests override what they need. */
 export interface FakeDesktopState {
   appVersion: string;
@@ -39,6 +50,13 @@ export interface FakeDesktopState {
   /** The Account "in the keyring". */
   account: Account | null;
   users: FakeUser[];
+  /** Valid personal API Keys: key -> user id. */
+  apiKeys: Record<string, number>;
+  /**
+   * Whether the Instance refuses password sign-in. In the browser, an address whose host contains
+   * `sso` behaves like this as well.
+   */
+  passwordLoginDisabled: boolean;
   /** Fixed answers of `checkInstance`, by normalised address. Other addresses follow `demoCheck`. */
   instances: Record<string, InstanceCheck>;
   /** Simulated time a backend call takes, so `npm run dev` shows loading states. */
@@ -55,6 +73,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       deviceName: "Paperless-AI Desktop (fake-pc)",
       account: null,
       users: DEMO_USERS,
+      apiKeys: DEMO_API_KEYS,
+      passwordLoginDisabled: false,
       instances: {},
       latencyMs: 0,
       ...initial,
@@ -88,6 +108,9 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   async signIn({ url, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
     await this.delay();
     this.deviceNames.push(deviceName);
+    if (this.state.passwordLoginDisabled || hostOf(url).includes("sso")) {
+      return { kind: "failed", reason: "passwordLoginDisabled", message: PASSWORD_LOGIN_DISABLED_MESSAGE };
+    }
     const user = this.state.users.find((candidate) => candidate.username === username.trim());
     if (!user || user.password !== password) {
       return { kind: "failed", reason: "wrongCredentials", message: "Invalid username or password" };
@@ -112,6 +135,15 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       return { kind: "failed", reason: "wrongCode", message: "Wrong code" };
     }
     this.#tickets.delete(ticket);
+    return this.signedIn(url, user);
+  }
+
+  async signInWithApiKey({ url, apiKey }: ApiKeySignIn): Promise<SignInOutcome> {
+    await this.delay();
+    const key = apiKey.trim();
+    if (key === LEGACY_API_KEY) return { kind: "failed", reason: "notPersonalKey", message: null };
+    const user = this.state.users.find((candidate) => candidate.id === this.state.apiKeys[key]);
+    if (!user) return { kind: "failed", reason: "invalidKey", message: null };
     return this.signedIn(url, user);
   }
 
@@ -165,6 +197,14 @@ export function demoCheck(url: string): InstanceCheck {
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
   const archiveMode = host.includes("companion") ? "paperless" : "builtin";
   return { kind: "connected", url, archiveMode, encrypted, version: "4.9.0" };
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(normaliseUrl(url)).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 function looksLocal(host: string): boolean {
