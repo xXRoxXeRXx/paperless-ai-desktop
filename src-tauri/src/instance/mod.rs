@@ -3,6 +3,7 @@
 //! The sync engine depends only on this trait (FR-30). Tests use [`FakeInstance`]; the app uses the
 //! HTTP implementation. Only the Instance's `/api/*` is used, never Paperless-ngx (ADR-0001).
 
+pub mod address;
 mod error;
 pub mod fake;
 pub mod http;

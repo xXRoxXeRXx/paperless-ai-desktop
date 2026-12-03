@@ -141,3 +141,13 @@ Entry format, appended once per iteration:
 - Tests (5 new, 100 Rust total): paging over 3 pages (620 Documents, exactly 3 requests, first page without cursor/modifiedFrom), modifiedFrom + cursor sent and encoded, null checksums, ids, 401 on ids.
 - Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/instance/http.rs
 ---
+
+## 2026-12-03 – US-013 Instance URL normalisation and HTTP policy
+- src-tauri/src/instance/address.rs: normalise_url (trim, https:// when no scheme, strip trailing slashes; keeps a path), http_allowed(host, resolved_ips), decide(url, resolved_ips) -> Result<UrlPolicy{Allowed{encrypted}|Refused}, InvalidUrl>, async check_url(url) resolving http hosts with tokio::net::lookup_host (failure = no addresses).
+- Policy: IP literal -> its class (loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, ::1, fc00::/7, fe80::/10, IPv4-mapped v6). Name that resolves -> every address must be local. Name that does not resolve -> localhost, *.localhost, single-label, *.local, *.lan, *.home.arpa. CGNAT 100.64/10 (e.g. Tailscale) is refused.
+- InvalidUrl: unparsable, no host, scheme not http/https, user:password in the URL.
+- Table-driven tests: URL forms, every address class with boundaries, names, resolved combos, decide(), invalid URLs, real resolution of localhost (108 Rust tests).
+- Deps: tokio (net) and url as normal dependencies.
+- Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/instance/{mod.rs,address.rs}
+- Open: the connect screen (UI copy "Use https:// for addresses outside your home network", "Not encrypted" note) uses this later.
+---

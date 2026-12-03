@@ -211,8 +211,8 @@
         "Tests pass"
       ],
       "priority": 13,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Rule chosen: an IP literal is judged by its class; a name that resolves must resolve only to local addresses (split-horizon names pass, a *.local name resolving to a public IP is refused); the name rules decide only when the name does not resolve. Also *.localhost and IPv4-mapped IPv6. URLs with user:password, or schemes other than http/https, are InvalidUrl."
     },
     {
       "id": "US-014",
