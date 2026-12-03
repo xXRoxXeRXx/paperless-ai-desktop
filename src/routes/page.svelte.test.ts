@@ -9,13 +9,13 @@ describe("app shell", () => {
   it("renders the root element with English copy", async () => {
     await locale.set("en");
     render(Page);
+    expect(await screen.findByText(en.home_tagline)).toBeInTheDocument();
     expect(screen.getByTestId("app-root")).toBeInTheDocument();
-    expect(screen.getByText(en.home_tagline)).toBeInTheDocument();
   });
 
   it("renders German copy", async () => {
     await locale.set("de");
     render(Page);
-    expect(screen.getByText(de.home_tagline)).toBeInTheDocument();
+    expect(await screen.findByText(de.home_tagline)).toBeInTheDocument();
   });
 });

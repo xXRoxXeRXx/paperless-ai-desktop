@@ -1,0 +1,175 @@
+import type { Account, DesktopAdapter, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+
+/** `password`: username, password and device name. `code`: the two-factor code. */
+export type SignInStep = "password" | "code";
+
+/** The device name the Instance accepts at most. */
+export const DEVICE_NAME_MAX_LENGTH = 60;
+
+/** A message under the sign-in form: the Instance's own text, or an i18n key. */
+export type SignInMessage = { text: string } | { key: string };
+
+/** Failures where the Instance's own message says best what went wrong. */
+const SERVER_TEXT: ReadonlySet<SignInFailure> = new Set([
+  "wrongCredentials",
+  "wrongCode",
+  "passwordLoginDisabled",
+  "forbidden",
+]);
+
+/** The i18n key of the message shown for each failure without a server text. */
+const FAILURE_KEYS: Record<SignInFailure, string> = {
+  wrongCredentials: "signin_error_wrong_credentials",
+  wrongCode: "signin_error_wrong_code",
+  ticketExpired: "signin_error_ticket_expired",
+  passwordLoginDisabled: "signin_error_password_login_disabled",
+  forbidden: "signin_error_forbidden",
+  rateLimited: "signin_error_rate_limited",
+  unreachable: "signin_error_unreachable",
+  refused: "signin_error_refused",
+  keyringUnavailable: "signin_error_keyring_unavailable",
+  other: "signin_error_other",
+};
+
+/**
+ * The sign-in form's logic: the password step, the two-factor code step, and what happens on
+ * each answer. The password is kept only until the request is answered.
+ */
+export class SignInController {
+  step = $state<SignInStep>("password");
+  username = $state("");
+  password = $state("");
+  deviceName = $state("");
+  code = $state("");
+  busy = $state(false);
+  failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
+
+  readonly #adapter: DesktopAdapter;
+  readonly #onSignedIn: (account: Account) => void;
+  #ticket: string | null = null;
+  #url: string | null = null;
+  /** Bumped on every request and reset; an answer for an older request is ignored. */
+  #request = 0;
+
+  constructor(adapter: DesktopAdapter, onSignedIn: (account: Account) => void = () => {}) {
+    this.#adapter = adapter;
+    this.#onSignedIn = onSignedIn;
+  }
+
+  /** Prefills the device name with `Paperless-AI Desktop (<host name>)`. */
+  async load(): Promise<void> {
+    if (this.deviceName !== "") return;
+    try {
+      const name = await this.#adapter.getDefaultDeviceName();
+      if (this.deviceName === "") this.deviceName = name;
+    } catch {
+      // The user can still type a device name.
+    }
+  }
+
+  get canSubmitPassword(): boolean {
+    return !this.busy && this.username.trim() !== "" && this.password !== "";
+  }
+
+  get canSubmitCode(): boolean {
+    return !this.busy && this.code.trim() !== "";
+  }
+
+  get message(): SignInMessage | null {
+    const failure = this.failure;
+    if (!failure) return null;
+    if (failure.message && SERVER_TEXT.has(failure.reason)) return { text: failure.message };
+    return { key: FAILURE_KEYS[failure.reason] };
+  }
+
+  setDeviceName(value: string): void {
+    this.deviceName = value.slice(0, DEVICE_NAME_MAX_LENGTH);
+  }
+
+  /** Sends username and password to the Instance at `url` (the checked, normalised address). */
+  async submitPassword(url: string): Promise<void> {
+    if (!this.canSubmitPassword) return;
+    this.#url = url;
+    const outcome = await this.#run(() =>
+      this.#adapter.signIn({
+        url,
+        username: this.username,
+        password: this.password,
+        deviceName: this.deviceName,
+      }),
+    );
+    if (outcome) this.#apply(outcome);
+  }
+
+  /** Sends the two-factor code with the ticket from the password step. */
+  async submitCode(): Promise<void> {
+    if (!this.canSubmitCode || this.#ticket === null || this.#url === null) return;
+    const ticket = this.#ticket;
+    const url = this.#url;
+    const outcome = await this.#run(() =>
+      this.#adapter.signInWithCode({ url, ticket, code: this.code, deviceName: this.deviceName }),
+    );
+    if (outcome) this.#apply(outcome);
+  }
+
+  /** Leaves the code step; the user enters the password again. */
+  backToPassword(): void {
+    this.#request += 1;
+    this.busy = false;
+    this.step = "password";
+    this.password = "";
+    this.code = "";
+    this.#ticket = null;
+    this.failure = null;
+  }
+
+  /**
+   * The checked address changed or was discarded: drop any answer still on its way and leave the
+   * code step, whose ticket belongs to the old address.
+   */
+  cancel(): void {
+    this.#request += 1;
+    this.busy = false;
+    if (this.step === "code") this.backToPassword();
+  }
+
+  async #run(call: () => Promise<SignInOutcome>): Promise<SignInOutcome | null> {
+    const request = ++this.#request;
+    this.busy = true;
+    this.failure = null;
+    let outcome: SignInOutcome;
+    try {
+      outcome = await call();
+    } catch {
+      outcome = { kind: "failed", reason: "other", message: null };
+    }
+    if (request !== this.#request) return null;
+    this.busy = false;
+    return outcome;
+  }
+
+  #apply(outcome: SignInOutcome): void {
+    switch (outcome.kind) {
+      case "signedIn":
+        this.password = "";
+        this.code = "";
+        this.#ticket = null;
+        this.#onSignedIn(outcome.account);
+        return;
+      case "twoFactor":
+        this.#ticket = outcome.ticket;
+        this.code = "";
+        this.step = "code";
+        return;
+      case "failed":
+        if (outcome.reason === "ticketExpired") {
+          this.backToPassword();
+        } else if (outcome.reason === "wrongCode") {
+          this.code = "";
+        } else if (outcome.reason === "wrongCredentials") {
+          this.password = "";
+        }
+        this.failure = { reason: outcome.reason, message: outcome.message };
+    }
+  }
+}

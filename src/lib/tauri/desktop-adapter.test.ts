@@ -4,7 +4,7 @@ const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 
 import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
-import { FakeDesktopAdapter, demoCheck, normaliseUrl } from "./fake-desktop-adapter";
+import { EXPIRING_CODE, FAKE_PASSWORD, FakeDesktopAdapter, demoCheck, normaliseUrl } from "./fake-desktop-adapter";
 
 describe("FakeDesktopAdapter", () => {
   it("returns a development version by default", async () => {
@@ -24,6 +24,25 @@ describe("FakeDesktopAdapter", () => {
     expect(normaliseUrl("  paperless.example.com/ ")).toBe("https://paperless.example.com");
     expect(normaliseUrl("http://nas:8080//")).toBe("http://nas:8080");
     expect(normaliseUrl("https://host/paperless/")).toBe("https://host/paperless");
+  });
+
+  it("signs in demo users, with a code for bob", async () => {
+    const fake = new FakeDesktopAdapter();
+    const base = { url: "paperless.example.com/", deviceName: "pc" };
+    await expect(fake.signIn({ ...base, username: "anna", password: "nope" })).resolves.toMatchObject({
+      kind: "failed", reason: "wrongCredentials",
+    });
+    const step = await fake.signIn({ ...base, username: "bob", password: FAKE_PASSWORD });
+    expect(step.kind).toBe("twoFactor");
+    const ticket = step.kind === "twoFactor" ? step.ticket : "";
+    await expect(fake.signInWithCode({ ...base, ticket, code: EXPIRING_CODE })).resolves.toMatchObject({
+      reason: "ticketExpired",
+    });
+    expect(fake.state.account).toBeNull();
+    await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
+      kind: "signedIn", account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+    });
+    await expect(fake.getAccount()).resolves.toMatchObject({ displayName: "Anna" });
   });
 
   it("has a demo answer for every outcome", () => {
@@ -53,6 +72,29 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue({ kind: "notFound" });
     await expect(new TauriDesktopAdapter().checkInstance("nas.local")).resolves.toEqual({ kind: "notFound" });
     expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local" });
+  });
+
+  it("signs in through the sign_in and sign_in_with_code commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ kind: "twoFactor", ticket: "t-1" });
+    await adapter.signIn({ url: "https://x", username: "anna", password: "pw", deviceName: "pc" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in", {
+      url: "https://x", username: "anna", password: "pw", deviceName: "pc",
+    });
+    await adapter.signInWithCode({ url: "https://x", ticket: "t-1", code: "123456", deviceName: "pc" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_code", {
+      url: "https://x", ticket: "t-1", code: "123456", deviceName: "pc",
+    });
+  });
+
+  it("reads the Account and the device name", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue(null);
+    await expect(adapter.getAccount()).resolves.toBeNull();
+    expect(tauri.invoke).toHaveBeenCalledWith("get_account");
+    tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");
+    await expect(adapter.getDefaultDeviceName()).resolves.toBe("Paperless-AI Desktop (pc)");
+    expect(tauri.invoke).toHaveBeenCalledWith("default_device_name");
   });
 });
 

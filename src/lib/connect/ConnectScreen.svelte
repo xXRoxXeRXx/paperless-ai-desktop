@@ -4,20 +4,29 @@
   import CircleX from "lucide-svelte/icons/circle-x";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LockOpen from "lucide-svelte/icons/lock-open";
+  import { untrack } from "svelte";
   import { _ } from "svelte-i18n";
-  import type { ConnectController, ConnectedInstance } from "./connect-controller.svelte";
+  import type { ConnectController } from "./connect-controller.svelte";
+  import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
 
-  let {
-    controller,
-    onSignIn,
-  }: {
-    controller: ConnectController;
-    /** Called with the checked Instance and the credentials. */
-    onSignIn?: (instance: ConnectedInstance, username: string, password: string) => void;
-  } = $props();
+  let { controller, signIn }: { controller: ConnectController; signIn: SignInController } = $props();
 
-  let username = $state("");
-  let password = $state("");
+  let codeInput = $state<HTMLInputElement | null>(null);
+
+  // A code step or a request in flight belongs to the address that was checked.
+  const checkedUrl = $derived(controller.instance?.url ?? null);
+  let previousUrl: string | null = null;
+  $effect(() => {
+    const url = checkedUrl;
+    untrack(() => {
+      if (url !== previousUrl) signIn.cancel();
+      previousUrl = url;
+    });
+  });
+
+  $effect(() => {
+    if (signIn.step === "code") codeInput?.focus();
+  });
 
   function submitAddress(event: SubmitEvent) {
     event.preventDefault();
@@ -26,7 +35,8 @@
 
   function submitSignIn(event: SubmitEvent) {
     event.preventDefault();
-    if (controller.instance) onSignIn?.(controller.instance, username, password);
+    if (signIn.step === "code") void signIn.submitCode();
+    else if (controller.instance) void signIn.submitPassword(controller.instance.url);
   }
 </script>
 
@@ -102,20 +112,85 @@
       </div>
     </form>
 
-    <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn}>
+    <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn} novalidate>
       <fieldset class="space-y-4" disabled={!controller.canSignIn} data-testid="sign-in-form">
-        <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
-        <div>
-          <label class="label" for="username">{$_("signin_username")}</label>
-          <input id="username" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" bind:value={username} />
+        {#if signIn.step === "password"}
+          <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
+          <div>
+            <label class="label" for="username">{$_("signin_username")}</label>
+            <input id="username" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" bind:value={signIn.username} />
+          </div>
+          <div>
+            <label class="label" for="password">{$_("signin_password")}</label>
+            <input id="password" class="input" type="password" autocomplete="current-password" bind:value={signIn.password} />
+          </div>
+          <div>
+            <label class="label" for="device-name">{$_("signin_device_name")}</label>
+            <input
+              id="device-name"
+              class="input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength={DEVICE_NAME_MAX_LENGTH}
+              aria-describedby="device-name-hint"
+              value={signIn.deviceName}
+              oninput={(event) => signIn.setDeviceName(event.currentTarget.value)}
+            />
+            <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
+          </div>
+        {:else}
+          <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_code_heading")}</legend>
+          <p class="mb-4 text-[0.9rem] text-muted">{$_("signin_code_hint")}</p>
+          <div>
+            <label class="label" for="two-factor-code">{$_("signin_code")}</label>
+            <input
+              id="two-factor-code"
+              class="input font-mono tracking-[0.2em]"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              spellcheck="false"
+              bind:this={codeInput}
+              bind:value={signIn.code}
+            />
+          </div>
+        {/if}
+
+        <div aria-live="polite">
+          {#if signIn.message}
+            {@const message = signIn.message}
+            <div class="alert alert-danger" role="alert" data-testid="sign-in-message">
+              <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <div class="min-w-0 flex-1 font-medium text-fg">{"text" in message ? message.text : $_(message.key)}</div>
+            </div>
+          {/if}
         </div>
-        <div>
-          <label class="label" for="password">{$_("signin_password")}</label>
-          <input id="password" class="input" type="password" autocomplete="current-password" bind:value={password} />
-        </div>
-        <button class="btn btn-primary w-full" type="submit">{$_("signin_submit")}</button>
-        {#if !controller.canSignIn}
-          <p class="hint text-center">{$_("signin_check_first")}</p>
+
+        {#if signIn.step === "password"}
+          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitPassword}>
+            {#if signIn.busy}
+              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+              {$_("signin_signing_in")}
+            {:else}
+              {$_("signin_submit")}
+            {/if}
+          </button>
+          {#if !controller.canSignIn}
+            <p class="hint text-center">{$_("signin_check_first")}</p>
+          {/if}
+        {:else}
+          <div class="flex gap-2">
+            <button class="btn btn-secondary" type="button" onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
+            <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmitCode}>
+              {#if signIn.busy}
+                <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                {$_("signin_signing_in")}
+              {:else}
+                {$_("signin_code_submit")}
+              {/if}
+            </button>
+          </div>
         {/if}
       </fieldset>
     </form>

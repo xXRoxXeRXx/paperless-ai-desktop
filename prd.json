@@ -263,8 +263,8 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 16,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Verified in the browser with the fake adapter (en/de, light/dark): wrong password, 2FA wrong code, expired ticket, success -> main window. Not yet run in the Tauri window against a real Instance."
     },
     {
       "id": "US-017",

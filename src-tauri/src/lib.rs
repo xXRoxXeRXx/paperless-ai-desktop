@@ -1,3 +1,4 @@
+pub mod account;
 mod commands;
 pub mod credentials;
 pub mod db;
@@ -14,11 +15,18 @@ pub fn run() {
         .setup(|app| {
             let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
             app.manage(pool);
+            let credentials: commands::SharedCredentialStore =
+                std::sync::Arc::new(credentials::KeyringStore::default());
+            app.manage(credentials);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
-            commands::check_instance
+            commands::check_instance,
+            commands::default_device_name,
+            commands::get_account,
+            commands::sign_in,
+            commands::sign_in_with_code
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

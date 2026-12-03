@@ -12,6 +12,50 @@ export type InstanceCheck =
   | { kind: "httpRefused" }
   | { kind: "notFound" };
 
+/** The signed-in Account (Rust `AccountSummary`). */
+export interface Account {
+  instanceUrl: string;
+  /** The user's id on the Instance, as text. */
+  userId: string;
+  /** The display name, or the username when the Account has none. */
+  displayName: string;
+}
+
+/** Why a sign-in step failed (Rust `SignInFailure`). */
+export type SignInFailure =
+  | "wrongCredentials"
+  | "wrongCode"
+  | "ticketExpired"
+  | "passwordLoginDisabled"
+  | "forbidden"
+  | "rateLimited"
+  | "unreachable"
+  | "refused"
+  | "keyringUnavailable"
+  | "other";
+
+/** The answer of one sign-in step (Rust `SignInOutcome`). */
+export type SignInOutcome =
+  | { kind: "signedIn"; account: Account }
+  | { kind: "twoFactor"; ticket: string }
+  | { kind: "failed"; reason: SignInFailure; message: string | null };
+
+export interface PasswordSignIn {
+  /** The normalised Instance address from `checkInstance`. */
+  url: string;
+  username: string;
+  password: string;
+  deviceName: string;
+}
+
+export interface CodeSignIn {
+  url: string;
+  /** The ticket from the `twoFactor` answer. */
+  ticket: string;
+  code: string;
+  deviceName: string;
+}
+
 /**
  * The only way the frontend reaches the backend. Screens and controllers depend on this
  * interface, so they run in a plain browser (`npm run dev`) and in tests with the fake.
@@ -21,6 +65,14 @@ export interface DesktopAdapter {
   getAppVersion(): Promise<string>;
   /** Normalises an address the user typed and checks whether the app can work with it. */
   checkInstance(url: string): Promise<InstanceCheck>;
+  /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
+  getDefaultDeviceName(): Promise<string>;
+  /** The Account in the OS keyring, or `null` when nobody is signed in. */
+  getAccount(): Promise<Account | null>;
+  /** Signs in with username and password; saves the issued API Key on success. */
+  signIn(request: PasswordSignIn): Promise<SignInOutcome>;
+  /** The second step for Accounts with two-factor authentication. */
+  signInWithCode(request: CodeSignIn): Promise<SignInOutcome>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -31,6 +83,22 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   checkInstance(url: string): Promise<InstanceCheck> {
     return invoke<InstanceCheck>("check_instance", { url });
+  }
+
+  getDefaultDeviceName(): Promise<string> {
+    return invoke<string>("default_device_name");
+  }
+
+  getAccount(): Promise<Account | null> {
+    return invoke<Account | null>("get_account");
+  }
+
+  signIn(request: PasswordSignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in", { ...request });
+  }
+
+  signInWithCode(request: CodeSignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in_with_code", { ...request });
   }
 }
 

@@ -76,10 +76,9 @@ describe("ConnectController", () => {
 
   it("ignores the answer for an address that was edited meanwhile", async () => {
     let answer!: (check: InstanceCheck) => void;
-    const adapter: DesktopAdapter = {
-      getAppVersion: async () => "0",
-      checkInstance: () => new Promise((resolve) => (answer = resolve)),
-    };
+    const adapter: DesktopAdapter = Object.assign(new FakeDesktopAdapter(), {
+      checkInstance: () => new Promise<InstanceCheck>((resolve) => (answer = resolve)),
+    });
     const controller = new ConnectController(adapter);
     controller.setUrl("paperless.example");
     const pending = controller.check();
@@ -93,12 +92,11 @@ describe("ConnectController", () => {
   });
 
   it("treats a failing backend call as no Paperless-AI found", async () => {
-    const adapter: DesktopAdapter = {
-      getAppVersion: async () => "0",
-      checkInstance: async () => {
+    const adapter: DesktopAdapter = Object.assign(new FakeDesktopAdapter(), {
+      checkInstance: async (): Promise<InstanceCheck> => {
         throw new Error("backend unavailable");
       },
-    };
+    });
     const controller = new ConnectController(adapter);
     controller.setUrl("paperless.example");
     await controller.check();
