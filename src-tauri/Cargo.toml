@@ -22,6 +22,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait = "0.1"
+keyring = "2.3"
 tauri = { version = "2", features = [] }
 # rustls with the platform verifier: certificates from the OS trust store (private CAs at home).
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "multipart", "query", "stream", "http2", "charset", "system-proxy"] }

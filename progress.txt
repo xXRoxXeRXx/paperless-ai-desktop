@@ -18,6 +18,7 @@
 - Large id lists in SQL: bind one JSON array and use `json_each(?)` instead of one placeholder per id (SQLite caps bound parameters).
 - Instance API: `instance::InstanceClient` (async_trait, dyn-safe: use `Arc<dyn InstanceClient>`), types in `instance::types` deserialize the Paperless-AI JSON directly (camelCase; DocumentRow keeps snake `original_sha256`). `instance::FakeInstance::builtin()/companion()` starts signed in as `anna` / `correct horse`; builders with_two_factor/with_office_documents/with_page_size/signed_out; `add_document(sha)`, `delete_document`, `now()` (a modifiedFrom value), `fail_next(CallKind, err)`, `calls()`, `call_count(kind)`. `InstanceError::is_transient()` = Network/RateLimited/Server.
 - HTTP client: `instance::HttpInstanceClient::new(base_url, api_key)` (reqwest 0.13, rustls + platform verifier via feature `rustls`, aws-lc-rs builds on Windows). Requests go through `request()` (adds sensitive x-api-key) and `send`/`send_json`, which map statuses in `map_status` (error body `{error, code}`). Sign-in stores the new key on the client, sign-out clears it. All eight trait methods are implemented (no stubs left). Tests: wiremock 0.6 `MockServer` + `ResponseTemplate`; a dropped MockServer keeps listening (pooled), so for "unreachable" bind and drop a `std::net::TcpListener` to get a closed port.
+- Credentials: `credentials::{CredentialStore, KeyringStore, MemoryStore, StoredAccount}` (keyring 2.3 like Lymic). `cargo test -- --ignored` runs a round trip against the real OS keyring under service `paperless-ai-desktop-test`.
 - Paperless-AI source for API shapes: shallow-clone clusterzx/paperless-ai into the scratchpad; `src/shared/api.ts` (types), `src/server/routes/{documents,archive,appToken,system}.ts`.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
@@ -150,4 +151,12 @@ Entry format, appended once per iteration:
 - Deps: tokio (net) and url as normal dependencies.
 - Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/instance/{mod.rs,address.rs}
 - Open: the connect screen (UI copy "Use https:// for addresses outside your home network", "Not encrypted" note) uses this later.
+---
+
+## 2026-12-03 – US-014 Credential store in the OS keyring
+- src-tauri/src/credentials.rs: StoredAccount {instance_url, api_key, user_id (text), display_name} with redacted Debug; trait CredentialStore (load -> Option, save, delete idempotent); KeyringStore (keyring 2.3, service paperless-ai-desktop, entry account, JSON; NoEntry -> None / Ok); MemoryStore keeps the same JSON (with_raw/raw for tests). Unreadable JSON -> CredentialError::Corrupt.
+- No password field exists; a test checks the stored JSON has exactly the four keys.
+- Tests: 8 with MemoryStore + 1 ignored real-keyring round trip, run once on Windows (Credential Manager): passes.
+- Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/{lib.rs,credentials.rs}
+- Open: Linux/macOS keyring not exercised locally (CI runs only the fake tests).
 ---
