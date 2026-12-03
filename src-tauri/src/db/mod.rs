@@ -3,6 +3,7 @@
 pub mod account_binding;
 pub mod folders;
 pub mod local_files;
+pub mod remote_checksums;
 pub mod settings;
 pub mod sync_state;
 mod time;
