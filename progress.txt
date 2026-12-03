@@ -94,5 +94,5 @@ Entry format, appended once per iteration:
 - db::remote_checksums: RemoteChecksum struct, upsert_many (one transaction), delete_not_in(ids) via json_each (works for 40,000 ids), find_document_by_sha256 matching either column (lowest id wins), clear().
 - Tests: upsert insert/replace, empty upsert, delete_not_in incl. empty list and > parameter limit, lookup by either column, lowest id on several matches, clear, EXPLAIN QUERY PLAN uses both indexes (38 Rust tests total).
 - Files: src-tauri/migrations/0003_remote_checksums.sql, src-tauri/src/db/{mod.rs,remote_checksums.rs}
-- Open: filling the index from the Instance is US-014; the account reset (US-011 area) should call clear().
+- Open: filling the index from the Instance is US-028; the Account reset in US-018 should call clear().
 ---
