@@ -254,6 +254,15 @@ pub fn check_version(version: &str) -> Result<(), InstanceError> {
     }
 }
 
+/// Documents per page of `GET /api/documents`, the most the Instance allows.
+const PAGE_SIZE: &str = "250";
+
+/// The answer of `GET /api/documents/ids`.
+#[derive(Deserialize)]
+struct IdsAnswer {
+    ids: Vec<i64>,
+}
+
 /// The answer of the upload endpoints.
 #[derive(Deserialize)]
 struct UploadAnswer {
@@ -274,10 +283,6 @@ async fn file_part(path: &Path, filename: &str) -> Result<Part, InstanceError> {
         InstanceError::Other(format!("cannot read {}: {error}", path.display()))
     })?;
     Ok(part.file_name(filename.to_owned()))
-}
-
-fn not_yet(what: &str) -> InstanceError {
-    InstanceError::Other(format!("{what} is not implemented in the HTTP client yet"))
 }
 
 #[async_trait]
@@ -366,23 +371,33 @@ impl InstanceClient for HttpInstanceClient {
 
     async fn list_documents(
         &self,
-        _cursor: Option<&str>,
-        _modified_from: Option<&str>,
+        cursor: Option<&str>,
+        modified_from: Option<&str>,
     ) -> Result<DocumentPage, InstanceError> {
-        Err(not_yet("list_documents"))
+        let mut query: Vec<(&str, &str)> = vec![("limit", PAGE_SIZE), ("count", "false")];
+        if let Some(cursor) = cursor {
+            query.push(("cursor", cursor));
+        }
+        if let Some(modified_from) = modified_from {
+            query.push(("modifiedFrom", modified_from));
+        }
+        send_json(self.request(Method::GET, "/api/documents")?.query(&query)).await
     }
 
     async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError> {
-        Err(not_yet("list_document_ids"))
+        let answer: IdsAnswer = send_json(self.request(Method::GET, "/api/documents/ids")?).await?;
+        Ok(answer.ids)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instance::{ArchiveMode, UploadStatus};
+    use crate::instance::{ArchiveMode, DocumentRow, UploadStatus};
     use serde_json::json;
-    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::matchers::{
+        body_json, header, method, path, query_param, query_param_is_missing,
+    };
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     const KEY: &str = "pai_secret_key";
@@ -1075,5 +1090,158 @@ mod tests {
             .upload_version(41, &file.path, "letter.pdf", "c")
             .await;
         assert_eq!(result, Err(InstanceError::NotFound));
+    }
+
+    fn page(ids: std::ops::RangeInclusive<i64>, next: Option<&str>) -> ResponseTemplate {
+        let results: Vec<_> = ids
+            .map(|id| {
+                json!({
+                    "id": id, "title": format!("Document {id}"), "sha256": format!("sha-{id}"),
+                    "original_sha256": format!("orig-{id}"), "archive_sha256": null,
+                    "modified": "2026-12-01T10:00:00.000Z"
+                })
+            })
+            .collect();
+        ResponseTemplate::new(200)
+            .set_body_json(json!({ "count": null, "results": results, "nextCursor": next }))
+    }
+
+    #[tokio::test]
+    async fn list_documents_pages_through_three_pages() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/documents"))
+            .and(query_param("limit", "250"))
+            .and(query_param("count", "false"))
+            .and(query_param_is_missing("cursor"))
+            .and(query_param_is_missing("modifiedFrom"))
+            .and(header("x-api-key", KEY))
+            .respond_with(page(1..=250, Some("c-250")))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/documents"))
+            .and(query_param("cursor", "c-250"))
+            .respond_with(page(251..=500, Some("c-500")))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/documents"))
+            .and(query_param("cursor", "c-500"))
+            .respond_with(page(501..=620, None))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client(&server, Some(KEY)).await;
+        let mut rows = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = client
+                .list_documents(cursor.as_deref(), None)
+                .await
+                .unwrap();
+            rows.extend(page.results);
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(rows.len(), 620);
+        assert_eq!(
+            rows[0],
+            DocumentRow {
+                id: 1,
+                sha256: Some("sha-1".into()),
+                original_sha256: Some("orig-1".into()),
+                modified: "2026-12-01T10:00:00.000Z".into()
+            }
+        );
+        assert_eq!(rows.last().unwrap().id, 620);
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn list_documents_sends_modified_from() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/documents"))
+            .and(query_param("modifiedFrom", "2026-12-01T10:00:00.000+01:00"))
+            .and(query_param("cursor", "c-1"))
+            .respond_with(page(7..=7, None))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let page = client(&server, Some(KEY))
+            .await
+            .list_documents(Some("c-1"), Some("2026-12-01T10:00:00.000+01:00"))
+            .await
+            .unwrap();
+        assert_eq!(page.results.len(), 1);
+        assert_eq!(page.next_cursor, None);
+        // `+` must be percent-encoded, or the server would read it as a space.
+        let request = server.received_requests().await.unwrap().remove(0);
+        assert!(
+            request.url.query().unwrap().contains("%2B01%3A00"),
+            "{}",
+            request.url
+        );
+    }
+
+    #[tokio::test]
+    async fn list_documents_reads_null_checksums() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/documents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{ "id": 3, "sha256": null, "original_sha256": null, "modified": "2026-12-01T10:00:00.000Z" }],
+                "nextCursor": null
+            })))
+            .mount(&server)
+            .await;
+        let page = client(&server, Some(KEY))
+            .await
+            .list_documents(None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.results[0].sha256, None);
+        assert_eq!(page.results[0].original_sha256, None);
+    }
+
+    #[tokio::test]
+    async fn list_document_ids_reads_the_ids() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/documents/ids"))
+            .and(header("x-api-key", KEY))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ids": [1, 2, 5, 9] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client(&server, Some(KEY))
+                .await
+                .list_document_ids()
+                .await
+                .unwrap(),
+            vec![1, 2, 5, 9]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_document_ids_with_a_revoked_key_is_unauthorized() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/documents/ids"))
+            .respond_with(
+                ResponseTemplate::new(401).set_body_json(json!({ "error": "Invalid API key" })),
+            )
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client(&server, Some(KEY)).await.list_document_ids().await,
+            Err(InstanceError::Unauthorized { .. })
+        ));
     }
 }
