@@ -1,9 +1,12 @@
+mod commands;
+
 /// The product name shown in window titles and installers.
 pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 
 /// Starts the Tauri application.
 pub fn run() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![commands::get_app_version])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");
 }

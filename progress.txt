@@ -6,6 +6,7 @@
 - Toolchain mirrors Lymic: SvelteKit 3 (adapter passed to `sveltekit({ adapter })` in vite.config.js, no svelte.config.js), Vite 8, Vitest 4, Svelte 5, Tailwind 4 via `@tailwindcss/vite`, TypeScript 6.
 - `#lib` / `#lib/*` are package.json subpath imports for `src/lib`. jest-dom matchers are loaded globally via `vitest-setup.ts`.
 - Rust lib crate is `paperless_ai_desktop_lib`; run cargo inside `src-tauri/`. Use `cargo clippy --all-targets -- -D warnings` so tests are linted too.
+- Desktop adapter: add each backend call to the `DesktopAdapter` interface in `src/lib/tauri/desktop-adapter.ts`, implement it in `TauriDesktopAdapter` (invoke a snake_case Rust command) and in `FakeDesktopAdapter` (state in `fake-desktop-adapter.ts`, overridable via the constructor). Screens import the `desktopAdapter` singleton; tests construct a fake or mock `@tauri-apps/api/core`. Rust commands live in `src-tauri/src/commands.rs` and are registered in `lib.rs` `generate_handler!`.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -27,4 +28,11 @@ Entry format, appended once per iteration:
 - Files: package.json, package-lock.json, vite.config.js, vitest-setup.ts, tsconfig.json, .gitignore, src/app.{html,css,d.ts}, src/lib/index.ts, src/routes/*, src-tauri/{Cargo.toml,Cargo.lock,build.rs,tauri.conf.json,.gitignore,capabilities/,icons/,src/}
 - Learnings: see Codebase Patterns (drive-letter gotcha with Vitest on Windows).
 - Open: `npm run tauri dev` window not opened in this iteration (not an acceptance criterion in prd.json).
+---
+
+## 2026-12-03 – US-002 Desktop adapter interface with fake
+- `DesktopAdapter` interface with `getAppVersion()`, `TauriDesktopAdapter` (invoke `get_app_version`), in-memory `FakeDesktopAdapter`, `createDesktopAdapter()` choosing by `window.__TAURI_INTERNALS__`, and a `desktopAdapter` singleton picked at startup.
+- Rust command `get_app_version` returns `CARGO_PKG_VERSION`; test also checks it matches tauri.conf.json `version`.
+- Files: src/lib/tauri/{desktop-adapter.ts,fake-desktop-adapter.ts,desktop-adapter.test.ts}, src-tauri/src/{commands.rs,lib.rs}
+- Learnings: Lymic has no in-memory fake (its tests mock the Tauri modules), so the fake is new here. Keep package.json, Cargo.toml and tauri.conf.json versions in sync; a Rust test guards the last two.
 ---
