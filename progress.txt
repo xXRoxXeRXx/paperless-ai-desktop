@@ -4,13 +4,15 @@
 <!-- Reusable learnings for every later story. Keep this section short and current; edit entries rather than appending duplicates. -->
 - Windows: run npm/vitest from a path with an UPPERCASE drive letter (`D:\Development\...`, e.g. via the PowerShell tool). From `d:\...` Vitest loads itself twice and every suite fails with "Cannot read properties of undefined (reading 'config')" / "failed to find the current suite".
 - Toolchain mirrors Lymic: SvelteKit 3 (adapter passed to `sveltekit({ adapter })` in vite.config.js, no svelte.config.js), Vite 8, Vitest 4, Svelte 5, Tailwind 4 via `@tailwindcss/vite`, TypeScript 6.
-- `#lib` / `#lib/*` are package.json subpath imports for `src/lib`. jest-dom matchers are loaded globally via `vitest-setup.ts`.
+- SvelteKit 3 removed `$lib` (error `module_removed_lib`): import from `src/lib` via the package.json subpath imports `#lib/...` with the file extension, e.g. `#lib/i18n/index.ts`. `vitest-setup.ts` loads jest-dom matchers, the i18n setup and a global `afterEach(cleanup)` (Vitest runs without globals, so Testing Library does not clean up on its own).
 - Rust lib crate is `paperless_ai_desktop_lib`; run cargo inside `src-tauri/`. Use `cargo clippy --all-targets -- -D warnings` so tests are linted too.
 - Desktop adapter: add each backend call to the `DesktopAdapter` interface in `src/lib/tauri/desktop-adapter.ts`, implement it in `TauriDesktopAdapter` (invoke a snake_case Rust command) and in `FakeDesktopAdapter` (state in `fake-desktop-adapter.ts`, overridable via the constructor). Screens import the `desktopAdapter` singleton; tests construct a fake or mock `@tauri-apps/api/core`. Rust commands live in `src-tauri/src/commands.rs` and are registered in `lib.rs` `generate_handler!`.
 - `tauri::generate_context!` panics at compile time when `build/` (frontendDist) is missing: run `npm run build` once before any cargo command on a fresh checkout (CI does this).
 - SvelteKit 3 renamed `$app/environment` to `$app/env` (exports `browser`, `dev`, `building`).
 - Theme and accent are data attributes on <html>: `data-theme="dark"` (absent = light) and `data-accent="blue|green|orange"` (absent = iris). Tailwind colour utilities from the tokens: bg-canvas, bg-sheet, bg-surface(-2/-3), border-border(-strong), text-fg, text-muted, text-faint, *-accent(-strong/-soft/-text/-2), text-on-accent, *-danger/-warn/-info/-success(-soft); shadows shadow-xs/-card/-pop; fonts font-sans (Geist) / font-mono (Geist Mono). Component classes: .input .label .hint .kbd .status-dot.
 - UI verification without a browser tool: Python Playwright is installed (`python script.py`). Start `npm run dev` from D:\ (port 1420), screenshot into the scratchpad and read the PNGs; check `document.fonts` and requests for external hosts.
+- i18n: svelte-i18n with flat snake_case keys in `src/lib/i18n/en.json` (source) and `de.json`, loaded synchronously via `addMessages` (no loading state). Use `$_("key")` in components. A test fails when the key sets differ. German words for glossary terms: `src/lib/i18n/terms.md`; German copy says "du"; English copy writes glossary terms lower case mid-sentence.
+- Stopping a dev server: stop only the PID listening on the port (`Get-NetTCPConnection -LocalPort 1420`); a broad "kill every vite node process" is blocked by the permission check.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
 ---
@@ -54,4 +56,14 @@ Entry format, appended once per iteration:
 - Dev-only route /dev/tokens (load() throws 404 unless `dev`) with theme/accent switch and swatches for surfaces, text, status, accent, shadows, fonts; `applyAppearance()` helper with a test.
 - Files: src/app.css, package.json, package-lock.json, src/routes/dev/tokens/{+page.ts,+page.svelte,tokens.ts,tokens.test.ts}
 - Verified with Playwright: light/dark x iris/blue/green/orange show the expected token values, Geist loads locally, no external requests, no console errors; production preview answers 404 for /dev/tokens.
+---
+
+## 2026-12-03 – US-005 i18n setup with German and English
+- svelte-i18n 4 (esbuild override ^0.25.0 as in Lymic, clears the audit warning); src/lib/i18n/index.ts registers en/de, initial locale from the navigator language (de* -> de, otherwise en), fallback en, keeps <html lang> in sync. `resolveLocale()` is the pure helper.
+- Home page now shows app name and a tagline from the locale files (the only visible copy so far; /dev/tokens shows identifiers only).
+- Tests: key parity both directions + no empty strings, resolveLocale, translation switch, page renders EN and DE. Checked that removing a German key makes the parity test fail.
+- src/lib/i18n/terms.md: German UI word for every GLOSSARY.md term, taken from the Paperless-AI mobile app's app_de.arb where it exists (Instanz, Integriertes Archiv, Companion-Modus, Konto, API-Schlüssel, Bibliothek, Verarbeitungsstatus), plus capitalisation rules.
+- Files: package.json, package-lock.json, vitest-setup.ts, src/lib/i18n/{index.ts,en.json,de.json,i18n.test.ts,terms.md}, src/routes/{+layout.svelte,+page.svelte,page.svelte.test.ts}
+- Verified with Playwright: en-US, de-DE and fr-FR browser locales in light and dark; correct language, <html lang>, no console errors.
+- Open: persisted language setting and tray texts are US-038.
 ---

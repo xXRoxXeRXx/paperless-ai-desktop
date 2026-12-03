@@ -80,8 +80,8 @@
         "Tests pass"
       ],
       "priority": 5,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Initial locale from navigator language (de* -> de, else en). The persisted language setting (System/Deutsch/English) and the tray locale follow in US-038. German words follow the Paperless-AI mobile app's app_de.arb where it has them; copy uses 'du'. Verified with Playwright: en-US, de-DE, fr-FR (-> en) in light and dark."
     },
     {
       "id": "US-006",
