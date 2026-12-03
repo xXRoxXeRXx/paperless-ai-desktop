@@ -11,6 +11,7 @@ import WatchedFoldersSection from "./WatchedFoldersSection.svelte";
 const paperless: WatchedFolder = {
   id: 1,
   path: "/home/anna/Documents/Paperless",
+  exclusionPatterns: [],
   counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
 };
 
@@ -136,5 +137,46 @@ describe("WatchedFoldersSection", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(de.companion_warning_title);
     expect(within(dialog).getByRole("button", { name: de.companion_warning_confirm })).toBeInTheDocument();
+  });
+
+  it("edits the Exclusion Patterns of a folder", async () => {
+    await locale.set("en");
+    const { fake } = setup();
+    await screen.findByTestId("watched-folder");
+    const toggle = screen.getByRole("button", { name: "Exclusions (0)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    const editor = screen.getByTestId("exclusions-editor");
+    expect(editor).toHaveTextContent(en.exclusions_none);
+    expect(editor).toHaveTextContent("**/tmp/**");
+    expect(editor).toHaveTextContent("*.draft.pdf");
+
+    const input = within(editor).getByLabelText(en.exclusions_input_label);
+    await fireEvent.input(input, { target: { value: "*.draft.pdf" } });
+    await fireEvent.click(within(editor).getByRole("button", { name: en.exclusions_add }));
+    await waitFor(() => expect(screen.getAllByTestId("exclusion-pattern")).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "Exclusions (1)" })).toBeInTheDocument();
+    await waitFor(() => expect(input).toHaveValue(""));
+
+    await fireEvent.input(input, { target: { value: "../outside" } });
+    await fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByTestId("exclusions-problem")).toHaveTextContent(
+      "“../outside” must be relative to the watched folder",
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: "Remove pattern *.draft.pdf" }));
+    await waitFor(() => expect(screen.queryAllByTestId("exclusion-pattern")).toHaveLength(0));
+    expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual([]);
+  });
+
+  it("edits Exclusion Patterns in German", async () => {
+    await locale.set("de");
+    setup();
+    await screen.findByTestId("watched-folder");
+    await fireEvent.click(screen.getByRole("button", { name: "Ausschlüsse (0)" }));
+    expect(screen.getByTestId("exclusions-editor")).toHaveTextContent(de.exclusions_title);
+    expect(screen.getByRole("button", { name: de.exclusions_add })).toBeDisabled();
   });
 });

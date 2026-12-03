@@ -86,8 +86,22 @@ export interface WatchedFolder {
   id: number;
   /** The canonical absolute path, in the form of the OS (`C:\Scans`, `/home/me/Scans`). */
   path: string;
+  /** Glob patterns relative to the folder, as stored (normalised). */
+  exclusionPatterns: string[];
   counts: StateCounts;
 }
+
+/** Why Exclusion Patterns were not saved (Rust `ExclusionError`). */
+export type ExclusionRefusal =
+  | { kind: "notRelative"; pattern: string }
+  | { kind: "negation"; pattern: string }
+  | { kind: "invalidGlob"; pattern: string; message: string }
+  | { kind: "folderNotFound" }
+  | { kind: "database"; message: string };
+
+export type ExclusionOutcome =
+  | { kind: "saved"; patterns: string[] }
+  | { kind: "refused"; refusal: ExclusionRefusal };
 
 /** Why a folder could not be added (Rust `AddFolderError`). */
 export type AddFolderRefusal =
@@ -138,6 +152,11 @@ export interface DesktopAdapter {
   addWatchedFolder(path: string): Promise<AddFolderOutcome>;
   /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
   removeWatchedFolder(id: number): Promise<void>;
+  /**
+   * Replaces the Exclusion Patterns of a Watched Folder. Local Files that become excluded are
+   * forgotten locally (their Documents stay on the Instance) and the folder is scanned again.
+   */
+  setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome>;
   /**
    * Whether adding a Watched Folder must first warn that files already in the archive are added
    * again: only in Companion Mode, until the user chose "Don't show again".
@@ -199,13 +218,22 @@ export class TauriDesktopAdapter implements DesktopAdapter {
       return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { path }) };
     } catch (error) {
       // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
-      if (isAddFolderRefusal(error)) return { kind: "refused", refusal: error };
+      if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
       throw error;
     }
   }
 
   async removeWatchedFolder(id: number): Promise<void> {
     await invoke<boolean>("remove_watched_folder", { id });
+  }
+
+  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
+    try {
+      return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { folderId, patterns }) };
+    } catch (error) {
+      if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
+      throw error;
+    }
   }
 
   companionWarningNeeded(): Promise<boolean> {
@@ -217,7 +245,8 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   }
 }
 
-function isAddFolderRefusal(value: unknown): value is AddFolderRefusal {
+/** A serialized Rust error enum: an object with a `kind`. */
+function hasKind(value: unknown): value is { kind: string } {
   return typeof value === "object" && value !== null && typeof (value as { kind?: unknown }).kind === "string";
 }
 

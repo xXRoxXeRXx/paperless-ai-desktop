@@ -7,7 +7,8 @@ use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use crate::instance_settings;
 use crate::watched_folders::{
-    self, cancel::FolderCancellations, AddFolderError, WatchedFolderSummary,
+    self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
+    AddFolderError, WatchedFolderSummary,
 };
 use sqlx::SqlitePool;
 use std::sync::Arc;
@@ -82,7 +83,22 @@ pub async fn add_watched_folder(
     path: String,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
     let pool = app.state::<SqlitePool>();
-    watched_folders::add(&pool, &path).await
+    let folder = watched_folders::add(&pool, &path).await?;
+    app.state::<ScanRequests>().request(folder.id);
+    Ok(folder)
+}
+
+/// Replaces the Exclusion Patterns of a Watched Folder, forgets Local Files that are now excluded
+/// (their Documents stay) and scans the folder again. Returns the patterns as stored.
+#[tauri::command]
+pub async fn set_exclusion_patterns(
+    app: AppHandle,
+    folder_id: i64,
+    patterns: Vec<String>,
+) -> Result<Vec<String>, ExclusionError> {
+    let pool = app.state::<SqlitePool>();
+    let scans = app.state::<ScanRequests>();
+    watched_folders::set_exclusion_patterns(&pool, &scans, folder_id, patterns).await
 }
 
 /// Removes a Watched Folder and forgets its Local Files. Files on disk and Documents stay.

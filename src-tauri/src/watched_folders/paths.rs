@@ -103,6 +103,16 @@ impl FolderPath {
         }
     }
 
+    /// The path of `self` inside `folder`, `/`-separated with the original spelling (`""` for the
+    /// folder itself); `None` when `self` is not inside `folder`.
+    pub fn relative_to(&self, folder: &FolderPath) -> Option<String> {
+        match self.overlap_with(folder)? {
+            Overlap::Same => Some(String::new()),
+            Overlap::Inside => Some(self.parts[folder.parts.len()..].join("/")),
+            Overlap::Contains => None,
+        }
+    }
+
     fn key(&self, text: &str) -> String {
         match self.style {
             PathStyle::Windows => text.to_lowercase(),
@@ -256,6 +266,35 @@ mod tests {
                 overlap(candidate, existing),
                 expected,
                 "{candidate} vs {existing}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_paths_inside_a_folder() {
+        let cases = [
+            (
+                r"C:\Scans\2026\Jan\a.pdf",
+                r"C:\Scans",
+                Some("2026/Jan/a.pdf"),
+            ),
+            (r"c:\scans\Tmp\b.PDF", r"C:\Scans", Some("Tmp/b.PDF")),
+            ("C:/Scans/x.pdf", r"C:\Scans", Some("x.pdf")),
+            (r"C:\Scans", r"C:\Scans", Some("")),
+            (r"C:\Other\x.pdf", r"C:\Scans", None),
+            (r"C:\", r"C:\Scans", None),
+            (
+                "/home/me/Scans/tmp/a.pdf",
+                "/home/me/Scans",
+                Some("tmp/a.pdf"),
+            ),
+            ("/home/me/scans/a.pdf", "/home/me/Scans", None),
+        ];
+        for (file, folder, expected) in cases {
+            assert_eq!(
+                parse(file).relative_to(&parse(folder)).as_deref(),
+                expected,
+                "{file} in {folder}"
             );
         }
     }

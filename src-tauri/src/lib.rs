@@ -24,6 +24,7 @@ pub fn run() {
                 std::sync::Arc::new(credentials::KeyringStore::default());
             app.manage(credentials);
             app.manage(watched_folders::cancel::FolderCancellations::default());
+            app.manage(watched_folders::scan_requests::ScanRequests::default());
             commands::refresh_at_start(app.handle());
             Ok(())
         })
@@ -40,6 +41,7 @@ pub fn run() {
             commands::list_watched_folders,
             commands::add_watched_folder,
             commands::remove_watched_folder,
+            commands::set_exclusion_patterns,
             commands::companion_warning_needed,
             commands::dismiss_companion_warning
         ])

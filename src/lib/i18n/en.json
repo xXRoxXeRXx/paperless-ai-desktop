@@ -84,5 +84,18 @@
   "companion_warning_hint": "To prevent this, set this option in Paperless-ngx:",
   "companion_warning_dont_show": "Don't show again",
   "companion_warning_confirm": "Add anyway",
-  "companion_warning_cancel": "Cancel"
+  "companion_warning_cancel": "Cancel",
+  "exclusions_toggle": "Exclusions ({count})",
+  "exclusions_title": "Exclusion patterns",
+  "exclusions_none": "No exclusion patterns. Every supported file in this folder is synchronized.",
+  "exclusions_input_label": "New pattern",
+  "exclusions_add": "Add",
+  "exclusions_hint": "Examples: **/tmp/** leaves out every tmp folder, *.draft.pdf leaves out drafts. Hidden and temporary files are always left out. Files you exclude stay in Paperless-AI.",
+  "exclusions_remove_label": "Remove pattern {pattern}",
+  "exclusions_refused_not_relative": "“{pattern}” must be relative to the watched folder, for example Archive/2020.",
+  "exclusions_refused_negation": "“{pattern}”: patterns starting with ! are not supported.",
+  "exclusions_refused_invalid_glob": "“{pattern}” is not a valid pattern.",
+  "exclusions_refused_folder_not_found": "This watched folder no longer exists.",
+  "exclusions_refused_database": "The patterns could not be saved: {message}",
+  "exclusions_save_failed": "The patterns could not be saved. Try again."
 }

@@ -6,6 +6,7 @@ import { WatchedFoldersController } from "./watched-folders-controller.svelte";
 const paperless: WatchedFolder = {
   id: 1,
   path: "/home/anna/Documents/Paperless",
+  exclusionPatterns: [],
   counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
 };
 
@@ -165,5 +166,107 @@ describe("WatchedFoldersController", () => {
     await controller.add("title");
     await controller.confirmCompanionWarning(false);
     expect(controller.problem).toMatchObject({ refusal: { kind: "alreadyWatched" } });
+  });
+
+  describe("Exclusion Patterns editor", () => {
+    it("opens for one folder at a time and closes again", async () => {
+      const { controller } = setup();
+      await controller.load();
+      controller.toggleExclusions(1);
+      expect(controller.editingPatternsOf).toBe(1);
+      controller.patternDraft = "x";
+      controller.toggleExclusions(1);
+      expect(controller.editingPatternsOf).toBeNull();
+      expect(controller.patternDraft).toBe("");
+    });
+
+    it("adds and removes patterns, saving each change", async () => {
+      const { fake, controller } = setup();
+      const save = vi.spyOn(fake, "setExclusionPatterns");
+      await controller.load();
+      controller.toggleExclusions(1);
+
+      controller.patternDraft = " **/tmp/** ";
+      await controller.addPattern();
+      controller.patternDraft = "*.draft.pdf";
+      await controller.addPattern();
+
+      expect(save).toHaveBeenLastCalledWith(1, ["**/tmp/**", "*.draft.pdf"]);
+      expect(controller.folders[0].exclusionPatterns).toEqual(["**/tmp/**", "*.draft.pdf"]);
+      expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["**/tmp/**", "*.draft.pdf"]);
+      expect(controller.patternDraft).toBe("");
+
+      await controller.removePattern("**/tmp/**");
+      expect(save).toHaveBeenLastCalledWith(1, ["*.draft.pdf"]);
+      expect(controller.folders[0].exclusionPatterns).toEqual(["*.draft.pdf"]);
+      expect(controller.savingPatterns).toBe(false);
+    });
+
+    it("ignores an empty draft", async () => {
+      const { fake, controller } = setup();
+      const save = vi.spyOn(fake, "setExclusionPatterns");
+      await controller.load();
+      controller.toggleExclusions(1);
+      controller.patternDraft = "   ";
+      await controller.addPattern();
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it("keeps a refused draft and shows why", async () => {
+      const { controller } = setup();
+      await controller.load();
+      controller.toggleExclusions(1);
+      controller.patternDraft = "/etc/**";
+      await controller.addPattern();
+      expect(controller.patternProblem).toEqual({ kind: "refused", refusal: { kind: "notRelative", pattern: "/etc/**" } });
+      expect(controller.patternDraft).toBe("/etc/**");
+      expect(controller.folders[0].exclusionPatterns).toEqual([]);
+
+      controller.patternDraft = "tmp";
+      await controller.addPattern();
+      expect(controller.patternProblem).toBeNull();
+    });
+
+    it("reports a save that fails unexpectedly", async () => {
+      const { fake, controller } = setup();
+      fake.setExclusionPatterns = vi.fn().mockRejectedValue(new Error("ipc"));
+      await controller.load();
+      controller.toggleExclusions(1);
+      controller.patternDraft = "tmp";
+      await controller.addPattern();
+      expect(controller.patternProblem).toEqual({ kind: "saveFailed" });
+      expect(controller.patternDraft).toBe("tmp");
+    });
+
+    it("is free for the next pattern while the counts reload", async () => {
+      const { fake, controller } = setup();
+      await controller.load();
+      controller.toggleExclusions(1);
+      const waiting: (() => void)[] = [];
+      const list = fake.listWatchedFolders.bind(fake);
+      fake.listWatchedFolders = () => new Promise((resolve) => waiting.push(() => resolve(list())));
+
+      controller.patternDraft = "tmp";
+      const first = controller.addPattern();
+      await vi.waitFor(() => expect(controller.patternDraft).toBe(""));
+      expect(controller.savingPatterns).toBe(false);
+
+      controller.patternDraft = "*.draft.pdf";
+      const second = controller.addPattern();
+      await vi.waitFor(() => expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["tmp", "*.draft.pdf"]));
+      waiting.forEach((release) => release());
+      await Promise.all([first, second]);
+      expect(controller.folders[0].exclusionPatterns).toEqual(["tmp", "*.draft.pdf"]);
+    });
+
+    it("reloads the counts after saving", async () => {
+      const { fake, controller } = setup();
+      await controller.load();
+      controller.toggleExclusions(1);
+      fake.state.watchedFolders[0].counts = { ...paperless.counts, pending: 0 };
+      controller.patternDraft = "tmp";
+      await controller.addPattern();
+      expect(controller.folders[0].counts.pending).toBe(0);
+    });
   });
 });

@@ -309,6 +309,21 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
     Ok(result.rows_affected() > 0)
 }
 
+/// Forgets several Local Files at once (for example after they became excluded).
+pub async fn delete_many(pool: &SqlitePool, ids: &[i64]) -> Result<u64, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let json = serde_json::to_string(ids).expect("a list of ids serializes");
+    Ok(
+        sqlx::query("DELETE FROM local_files WHERE id IN (SELECT value FROM json_each(?))")
+            .bind(json)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+    )
+}
+
 /// Forgets the Synchronization history of every Local File (switch to another Account).
 pub async fn delete_all(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query("DELETE FROM local_files")

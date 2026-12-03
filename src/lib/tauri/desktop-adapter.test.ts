@@ -84,7 +84,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     const added = await fake.addWatchedFolder("/home/anna/Scans/");
     expect(added).toEqual({
       kind: "added",
-      folder: { id: 1, path: "/home/anna/Scans", counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 } },
+      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 } },
     });
     await expect(fake.addWatchedFolder("/home/anna/Scans")).resolves.toMatchObject({
       refusal: { kind: "alreadyWatched" },
@@ -124,6 +124,22 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     await expect(builtin.companionWarningNeeded()).resolves.toBe(false);
   });
 
+  it("normalises and refuses Exclusion Patterns like the Rust side", async () => {
+    const fake = new FakeDesktopAdapter();
+    const { folder } = (await fake.addWatchedFolder("/scans")) as { folder: { id: number } };
+    await expect(
+      fake.setExclusionPatterns(folder.id, [" **/tmp/** ", "", "./Archive\\2020/", "*.draft.pdf", "*.DRAFT.pdf"]),
+    ).resolves.toEqual({ kind: "saved", patterns: ["**/tmp/**", "Archive/2020", "*.draft.pdf"] });
+    for (const [pattern, kind] of [["/etc/*", "notRelative"], ["C:/x", "notRelative"], ["../x", "notRelative"],
+      ["!x", "negation"], ["[a", "invalidGlob"], ["{a,b", "invalidGlob"]]) {
+      await expect(fake.setExclusionPatterns(folder.id, [pattern])).resolves.toMatchObject({ refusal: { kind } });
+    }
+    expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["**/tmp/**", "Archive/2020", "*.draft.pdf"]);
+    await expect(fake.setExclusionPatterns(99, [])).resolves.toEqual({
+      kind: "refused", refusal: { kind: "folderNotFound" },
+    });
+  });
+
   it("does not change the shared demo folders", async () => {
     const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
     await fake.removeWatchedFolder(DEMO_WATCHED_FOLDERS[0].id);
@@ -148,7 +164,7 @@ describe("TauriDesktopAdapter", () => {
 
   it("manages Watched Folders through their commands", async () => {
     const adapter = new TauriDesktopAdapter();
-    const folder = { id: 3, path: "/scans", counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 } };
+    const folder = { id: 3, path: "/scans", exclusionPatterns: [], counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 } };
     tauri.invoke.mockResolvedValue([folder]);
     await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
     expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders");
@@ -166,6 +182,16 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(true);
     await adapter.removeWatchedFolder(3);
     expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { id: 3 });
+
+    tauri.invoke.mockResolvedValue(["**/tmp/**"]);
+    await expect(adapter.setExclusionPatterns(3, [" **/tmp/** "])).resolves.toEqual({
+      kind: "saved", patterns: ["**/tmp/**"],
+    });
+    expect(tauri.invoke).toHaveBeenCalledWith("set_exclusion_patterns", { folderId: 3, patterns: [" **/tmp/** "] });
+    tauri.invoke.mockRejectedValue({ kind: "negation", pattern: "!x" });
+    await expect(adapter.setExclusionPatterns(3, ["!x"])).resolves.toEqual({
+      kind: "refused", refusal: { kind: "negation", pattern: "!x" },
+    });
 
     tauri.invoke.mockResolvedValue(true);
     await expect(adapter.companionWarningNeeded()).resolves.toBe(true);

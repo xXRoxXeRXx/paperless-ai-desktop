@@ -1,16 +1,20 @@
-//! Adding, listing and removing Watched Folders.
+//! Adding, listing and removing Watched Folders, and setting their Exclusion Patterns.
 //!
 //! Ported from Lymic's `watched_folders/{registration,removal}.rs`: a folder that equals, lies
 //! inside or contains an existing Watched Folder is refused. Removing a folder forgets it and its
 //! Local Files locally; files on disk and Documents on the Instance are never touched.
 
 pub mod cancel;
+pub mod exclusions;
 pub mod paths;
+pub mod scan_requests;
 
 use crate::db::folders;
 use crate::db::local_files::{self, StateCounts};
 use cancel::FolderCancellations;
+use exclusions::{ExclusionError, ExclusionMatcher};
 use paths::{FolderPath, Overlap};
+use scan_requests::ScanRequests;
 use serde::Serialize;
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -21,6 +25,7 @@ use std::path::Path;
 pub struct WatchedFolderSummary {
     pub id: i64,
     pub path: String,
+    pub exclusion_patterns: Vec<String>,
     pub counts: StateCounts,
 }
 
@@ -68,6 +73,7 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<WatchedFolderSummary>, sqlx::
             counts: counts.remove(&folder.id).unwrap_or_default(),
             id: folder.id,
             path: folder.path,
+            exclusion_patterns: folder.exclusion_patterns,
         })
         .collect())
 }
@@ -103,6 +109,7 @@ pub async fn add(pool: &SqlitePool, path: &str) -> Result<WatchedFolderSummary, 
     Ok(WatchedFolderSummary {
         id,
         path,
+        exclusion_patterns: Vec::new(),
         counts: StateCounts::default(),
     })
 }
@@ -116,6 +123,31 @@ pub async fn remove(
 ) -> Result<bool, sqlx::Error> {
     cancellations.cancel(id);
     folders::remove_folder(pool, id).await
+}
+
+/// Replaces the Exclusion Patterns of a Watched Folder and returns them as stored (normalised).
+/// Local Files that are now excluded are forgotten locally (their Documents stay on the Instance),
+/// and the folder is scanned again so that files no longer excluded are found.
+pub async fn set_exclusion_patterns(
+    pool: &SqlitePool,
+    scans: &ScanRequests,
+    id: i64,
+    patterns: Vec<String>,
+) -> Result<Vec<String>, ExclusionError> {
+    let patterns = exclusions::normalize_patterns(patterns)?;
+    if !folders::update_exclusion_patterns(pool, id, &patterns).await? {
+        return Err(ExclusionError::FolderNotFound);
+    }
+    let matcher = ExclusionMatcher::new(&patterns);
+    let excluded: Vec<i64> = local_files::list_for_folder(pool, id)
+        .await?
+        .into_iter()
+        .filter(|file| matcher.is_excluded(&file.relative_path))
+        .map(|file| file.id)
+        .collect();
+    local_files::delete_many(pool, &excluded).await?;
+    scans.request(id);
+    Ok(patterns)
 }
 
 /// Refuses a candidate that equals, lies inside or contains one of the `existing` Watched Folder
@@ -370,6 +402,104 @@ mod tests {
         );
         assert_eq!(listed[1].id, b.id);
         assert_eq!(listed[1].counts, StateCounts::default());
+    }
+
+    #[tokio::test]
+    async fn exclusion_patterns_forget_excluded_files_and_request_a_scan() {
+        let pool = test_pool().await;
+        let root = TempDir::new("exclusions");
+        let scans_folder = add(&pool, &root.dir("Scans")).await.unwrap();
+        let other = add(&pool, &root.dir("Other")).await.unwrap();
+        for path in [
+            "letter.pdf",
+            "tmp/a.pdf",
+            "2026/tmp/b.pdf",
+            "offer.draft.pdf",
+        ] {
+            local_files::upsert_discovered(&pool, scans_folder.id, path, 1, 1)
+                .await
+                .unwrap();
+        }
+        let synchronized =
+            local_files::upsert_discovered(&pool, scans_folder.id, "done.draft.pdf", 1, 1)
+                .await
+                .unwrap();
+        local_files::mark_synchronized(&pool, synchronized.id, Some(42), "abc", None)
+            .await
+            .unwrap();
+        local_files::upsert_discovered(&pool, other.id, "tmp/kept.pdf", 1, 1)
+            .await
+            .unwrap();
+        let scans = ScanRequests::default();
+
+        let stored = set_exclusion_patterns(
+            &pool,
+            &scans,
+            scans_folder.id,
+            vec![" **/tmp/** ".into(), "*.draft.pdf".into(), "".into()],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stored, vec!["**/tmp/**", "*.draft.pdf"]);
+        let remaining: Vec<String> = local_files::list_for_folder(&pool, scans_folder.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|file| file.relative_path)
+            .collect();
+        assert_eq!(remaining, vec!["letter.pdf"]);
+        assert_eq!(
+            local_files::list_for_folder(&pool, other.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(scans.take(), vec![scans_folder.id]);
+        let listed = list(&pool).await.unwrap();
+        assert_eq!(listed[0].exclusion_patterns, stored);
+        assert!(listed[1].exclusion_patterns.is_empty());
+
+        // Removing the patterns keeps the list empty and asks for a scan to find the files again.
+        assert!(
+            set_exclusion_patterns(&pool, &scans, scans_folder.id, vec![])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(scans.take(), vec![scans_folder.id]);
+    }
+
+    #[tokio::test]
+    async fn invalid_patterns_and_unknown_folders_change_nothing() {
+        let pool = test_pool().await;
+        let root = TempDir::new("bad-patterns");
+        let folder = add(&pool, &root.dir("Scans")).await.unwrap();
+        let scans = ScanRequests::default();
+        set_exclusion_patterns(&pool, &scans, folder.id, vec!["*.tmp.pdf".into()])
+            .await
+            .unwrap();
+        scans.take();
+
+        let error = set_exclusion_patterns(&pool, &scans, folder.id, vec!["/etc/**".into()])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ExclusionError::NotRelative {
+                pattern: "/etc/**".into()
+            }
+        );
+        assert_eq!(
+            list(&pool).await.unwrap()[0].exclusion_patterns,
+            vec!["*.tmp.pdf"]
+        );
+        assert_eq!(
+            set_exclusion_patterns(&pool, &scans, 999, vec![]).await,
+            Err(ExclusionError::FolderNotFound)
+        );
+        assert!(scans.take().is_empty());
     }
 
     #[tokio::test]

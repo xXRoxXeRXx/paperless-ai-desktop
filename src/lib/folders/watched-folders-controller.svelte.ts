@@ -1,4 +1,4 @@
-import type { AddFolderRefusal, DesktopAdapter, WatchedFolder } from "../tauri/desktop-adapter";
+import type { AddFolderRefusal, DesktopAdapter, ExclusionRefusal, WatchedFolder } from "../tauri/desktop-adapter";
 
 /** What went wrong last: a refused folder (shown with its reason) or a call that failed. */
 export type FolderProblem =
@@ -7,9 +7,12 @@ export type FolderProblem =
   | { kind: "addFailed" }
   | { kind: "removeFailed" };
 
+/** Why the Exclusion Patterns were not saved. */
+export type PatternProblem = { kind: "refused"; refusal: ExclusionRefusal } | { kind: "saveFailed" };
+
 /**
  * The Watched Folders section of the main window: the list with counts, adding through the native
- * folder picker, and removing after the user confirmed.
+ * folder picker, removing after the user confirmed, and the Exclusion Patterns editor of one folder.
  */
 export class WatchedFoldersController {
   folders = $state<WatchedFolder[]>([]);
@@ -22,6 +25,12 @@ export class WatchedFoldersController {
   removalCandidate = $state<WatchedFolder | null>(null);
   removing = $state(false);
   problem = $state<FolderProblem | null>(null);
+  /** The folder whose Exclusion Patterns editor is open. */
+  editingPatternsOf = $state<number | null>(null);
+  /** The pattern typed into the editor. */
+  patternDraft = $state("");
+  savingPatterns = $state(false);
+  patternProblem = $state<PatternProblem | null>(null);
 
   readonly #adapter: DesktopAdapter;
 
@@ -116,6 +125,60 @@ export class WatchedFoldersController {
     } finally {
       this.removing = false;
     }
+  }
+
+  /** Opens the Exclusion Patterns editor of a folder, or closes it when it is open. */
+  toggleExclusions(folderId: number): void {
+    this.editingPatternsOf = this.editingPatternsOf === folderId ? null : folderId;
+    this.patternDraft = "";
+    this.patternProblem = null;
+  }
+
+  /** Adds the typed pattern to the open folder; the draft is kept when it is refused. */
+  async addPattern(): Promise<void> {
+    const folder = this.#editedFolder();
+    const draft = this.patternDraft.trim();
+    if (!folder || draft === "") return;
+    await this.#savePatterns(folder.id, [...folder.exclusionPatterns, draft], () => (this.patternDraft = ""));
+  }
+
+  async removePattern(pattern: string): Promise<void> {
+    const folder = this.#editedFolder();
+    if (!folder) return;
+    await this.#savePatterns(
+      folder.id,
+      folder.exclusionPatterns.filter((candidate) => candidate !== pattern),
+    );
+  }
+
+  #editedFolder(): WatchedFolder | undefined {
+    return this.folders.find((folder) => folder.id === this.editingPatternsOf);
+  }
+
+  /** Saves `patterns`; `onSaved` runs before the counts are reloaded, so the editor is free again. */
+  async #savePatterns(folderId: number, patterns: string[], onSaved?: () => void): Promise<void> {
+    if (this.savingPatterns) return;
+    this.savingPatterns = true;
+    this.patternProblem = null;
+    let saved = false;
+    try {
+      const outcome = await this.#adapter.setExclusionPatterns(folderId, patterns);
+      if (outcome.kind === "refused") {
+        this.patternProblem = { kind: "refused", refusal: outcome.refusal };
+        return;
+      }
+      this.folders = this.folders.map((folder) =>
+        folder.id === folderId ? { ...folder, exclusionPatterns: outcome.patterns } : folder,
+      );
+      onSaved?.();
+      saved = true;
+    } catch {
+      this.patternProblem = { kind: "saveFailed" };
+    } finally {
+      this.savingPatterns = false;
+    }
+    // Excluded Local Files were forgotten: the counts changed.
+    if (saved) await this.load();
   }
 
   dismissProblem(): void {

@@ -4,13 +4,15 @@
   import FolderPlus from "lucide-svelte/icons/folder-plus";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import Trash2 from "lucide-svelte/icons/trash-2";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
+  import Plus from "lucide-svelte/icons/plus";
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
-  import type { AddFolderRefusal, StateCounts } from "../tauri/desktop-adapter";
+  import type { AddFolderRefusal, ExclusionRefusal, StateCounts } from "../tauri/desktop-adapter";
   import CompanionWarningDialog from "./CompanionWarningDialog.svelte";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
-  import type { FolderProblem, WatchedFoldersController } from "./watched-folders-controller.svelte";
+  import type { FolderProblem, PatternProblem, WatchedFoldersController } from "./watched-folders-controller.svelte";
 
   let { controller }: { controller: WatchedFoldersController } = $props();
 
@@ -35,6 +37,19 @@
     containsWatchedFolder: "folders_refused_contains",
     database: "folders_refused_database",
   };
+
+  const PATTERN_REFUSAL_KEYS: Record<ExclusionRefusal["kind"], string> = {
+    notRelative: "exclusions_refused_not_relative",
+    negation: "exclusions_refused_negation",
+    invalidGlob: "exclusions_refused_invalid_glob",
+    folderNotFound: "exclusions_refused_folder_not_found",
+    database: "exclusions_refused_database",
+  };
+
+  function patternProblemText(problem: PatternProblem): string {
+    if (problem.kind === "saveFailed") return $_("exclusions_save_failed");
+    return $_(PATTERN_REFUSAL_KEYS[problem.refusal.kind], { values: { ...problem.refusal } });
+  }
 
   function problemText(problem: FolderProblem): string {
     switch (problem.kind) {
@@ -110,6 +125,89 @@
                 </div>
               {/each}
             </dl>
+            <button
+              class="link-button mt-2 inline-flex items-center gap-1"
+              type="button"
+              aria-expanded={controller.editingPatternsOf === folder.id}
+              aria-controls="exclusions-{folder.id}"
+              onclick={() => controller.toggleExclusions(folder.id)}
+            >
+              {$_("exclusions_toggle", { values: { count: folder.exclusionPatterns.length } })}
+              <ChevronDown
+                class="size-3.5 transition-transform {controller.editingPatternsOf === folder.id ? 'rotate-180' : ''}"
+                aria-hidden="true"
+              />
+            </button>
+            {#if controller.editingPatternsOf === folder.id}
+              <div
+                id="exclusions-{folder.id}"
+                class="mt-3 rounded-lg border border-border bg-surface-2/60 p-3"
+                data-testid="exclusions-editor"
+              >
+                <h3 class="text-[0.8rem] font-semibold text-fg">{$_("exclusions_title")}</h3>
+                {#if folder.exclusionPatterns.length === 0}
+                  <p class="mt-1 text-[0.8rem] text-muted" data-testid="exclusions-none">{$_("exclusions_none")}</p>
+                {:else}
+                  <ul class="mt-2 flex flex-wrap gap-1.5">
+                    {#each folder.exclusionPatterns as pattern (pattern)}
+                      <li
+                        class="inline-flex items-center gap-1 rounded-md border border-border bg-surface py-0.5 pr-0.5 pl-2 font-mono text-[0.78rem] text-fg"
+                        data-testid="exclusion-pattern"
+                      >
+                        {pattern}
+                        <button
+                          class="rounded p-0.5 text-muted hover:bg-surface-3/70 hover:text-fg disabled:opacity-50"
+                          type="button"
+                          disabled={controller.savingPatterns}
+                          aria-label={$_("exclusions_remove_label", { values: { pattern } })}
+                          onclick={() => controller.removePattern(pattern)}
+                        >
+                          <X class="size-3.5" aria-hidden="true" />
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                <form
+                  class="mt-3 flex gap-2"
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    void controller.addPattern();
+                  }}
+                >
+                  <label class="sr-only" for="exclusion-input-{folder.id}">{$_("exclusions_input_label")}</label>
+                  <input
+                    id="exclusion-input-{folder.id}"
+                    class="input h-9 flex-1 font-mono text-[0.8rem]"
+                    type="text"
+                    placeholder="*.draft.pdf"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-describedby="exclusion-hint-{folder.id}"
+                    bind:value={controller.patternDraft}
+                  />
+                  <button
+                    class="btn btn-secondary h-9"
+                    type="submit"
+                    disabled={controller.savingPatterns || controller.patternDraft.trim() === ""}
+                  >
+                    {#if controller.savingPatterns}
+                      <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                    {:else}
+                      <Plus class="size-4" aria-hidden="true" />
+                    {/if}
+                    {$_("exclusions_add")}
+                  </button>
+                </form>
+                {#if controller.patternProblem}
+                  <p class="mt-2 text-[0.8rem] font-medium text-danger" role="alert" data-testid="exclusions-problem">
+                    {patternProblemText(controller.patternProblem)}
+                  </p>
+                {/if}
+                <p class="hint" id="exclusion-hint-{folder.id}">{$_("exclusions_hint")}</p>
+              </div>
+            {/if}
           </div>
           <button
             class="btn btn-ghost shrink-0"

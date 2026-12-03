@@ -6,6 +6,8 @@ import type {
   ApiKeySignIn,
   CodeSignIn,
   DesktopAdapter,
+  ExclusionOutcome,
+  ExclusionRefusal,
   InstanceCheck,
   PasswordSignIn,
   SignInOutcome,
@@ -55,6 +57,7 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
   {
     id: 1,
     path: "/home/anna/Documents/Paperless",
+    exclusionPatterns: ["**/tmp/**"],
     counts: { synchronized: 128, duplicate: 4, failed: 2, pending: 7 },
   },
 ];
@@ -224,7 +227,12 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       }
     }
     const id = Math.max(0, ...this.state.watchedFolders.map((folder) => folder.id)) + 1;
-    const folder: WatchedFolder = { id, path, counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 } };
+    const folder: WatchedFolder = {
+      id,
+      path,
+      exclusionPatterns: [],
+      counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 },
+    };
     this.state.watchedFolders.push(folder);
     return { kind: "added", folder: structuredClone(folder) };
   }
@@ -232,6 +240,23 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   async removeWatchedFolder(id: number): Promise<void> {
     await this.delay();
     this.state.watchedFolders = this.state.watchedFolders.filter((folder) => folder.id !== id);
+  }
+
+  /** Normalises and refuses like the Rust `exclusions::normalize_patterns` (simplified). */
+  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
+    await this.delay();
+    const folder = this.state.watchedFolders.find((candidate) => candidate.id === folderId);
+    if (!folder) return { kind: "refused", refusal: { kind: "folderNotFound" } };
+    const normalised: string[] = [];
+    for (const raw of patterns) {
+      const pattern = raw.trim().replaceAll("\\", "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+      if (pattern === "") continue;
+      const refusal = patternRefusal(pattern);
+      if (refusal) return { kind: "refused", refusal };
+      if (!normalised.some((existing) => existing.toLowerCase() === pattern.toLowerCase())) normalised.push(pattern);
+    }
+    folder.exclusionPatterns = normalised;
+    return { kind: "saved", patterns: [...normalised] };
   }
 
   async companionWarningNeeded(): Promise<boolean> {
@@ -305,6 +330,18 @@ export function demoCheck(url: string): InstanceCheck {
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
   const archiveMode = host.includes("companion") ? "paperless" : "builtin";
   return { kind: "connected", url, archiveMode, encrypted, version: "4.9.0" };
+}
+
+function patternRefusal(pattern: string): ExclusionRefusal | null {
+  if (pattern.startsWith("/") || /^[a-z]:/i.test(pattern) || pattern.split("/").includes("..")) {
+    return { kind: "notRelative", pattern };
+  }
+  if (pattern.startsWith("!")) return { kind: "negation", pattern };
+  const unbalanced = (open: string, close: string) => pattern.split(open).length !== pattern.split(close).length;
+  if (unbalanced("[", "]") || unbalanced("{", "}")) {
+    return { kind: "invalidGlob", pattern, message: "unclosed character class or alternation" };
+  }
+  return null;
 }
 
 function trimFolderPath(path: string): string {

@@ -84,5 +84,18 @@
   "companion_warning_hint": "Um das zu verhindern, setze diese Option in Paperless-ngx:",
   "companion_warning_dont_show": "Nicht mehr anzeigen",
   "companion_warning_confirm": "Trotzdem hinzufügen",
-  "companion_warning_cancel": "Abbrechen"
+  "companion_warning_cancel": "Abbrechen",
+  "exclusions_toggle": "Ausschlüsse ({count})",
+  "exclusions_title": "Ausschlussmuster",
+  "exclusions_none": "Keine Ausschlussmuster. Jede unterstützte Datei in diesem Ordner wird synchronisiert.",
+  "exclusions_input_label": "Neues Muster",
+  "exclusions_add": "Hinzufügen",
+  "exclusions_hint": "Beispiele: **/tmp/** lässt jeden tmp-Ordner aus, *.draft.pdf lässt Entwürfe aus. Versteckte und temporäre Dateien werden immer ausgelassen. Ausgeschlossene Dateien bleiben in Paperless-AI.",
+  "exclusions_remove_label": "Muster {pattern} entfernen",
+  "exclusions_refused_not_relative": "„{pattern}“ muss relativ zum überwachten Ordner sein, zum Beispiel Archiv/2020.",
+  "exclusions_refused_negation": "„{pattern}“: Muster, die mit ! beginnen, werden nicht unterstützt.",
+  "exclusions_refused_invalid_glob": "„{pattern}“ ist kein gültiges Muster.",
+  "exclusions_refused_folder_not_found": "Dieser überwachte Ordner existiert nicht mehr.",
+  "exclusions_refused_database": "Die Muster konnten nicht gespeichert werden: {message}",
+  "exclusions_save_failed": "Die Muster konnten nicht gespeichert werden. Versuche es noch einmal."
 }
