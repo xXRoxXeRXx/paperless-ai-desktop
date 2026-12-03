@@ -12,6 +12,7 @@ use super::{
 };
 use async_trait::async_trait;
 use reqwest::header::{HeaderValue, RETRY_AFTER};
+use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -209,9 +210,12 @@ fn map_status(status: StatusCode, body: ErrorBody, retry_after_secs: Option<u64>
         StatusCode::CONFLICT if code.as_deref() == Some("not_supported_by_backend") => {
             InstanceError::NotSupported(error.unwrap_or_default())
         }
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => InstanceError::UnsupportedFile {
-            reason: error.unwrap_or_else(|| status.to_string()),
-        },
+        // A file the Instance will never take: unsupported type, or larger than its upload limit.
+        StatusCode::UNSUPPORTED_MEDIA_TYPE | StatusCode::PAYLOAD_TOO_LARGE => {
+            InstanceError::UnsupportedFile {
+                reason: error.unwrap_or_else(|| status.to_string()),
+            }
+        }
         StatusCode::TOO_MANY_REQUESTS => InstanceError::RateLimited { retry_after_secs },
         status if status.is_server_error() => InstanceError::Server {
             status: status.as_u16(),
@@ -248,6 +252,28 @@ pub fn check_version(version: &str) -> Result<(), InstanceError> {
             found: version.to_owned(),
         }),
     }
+}
+
+/// The answer of the upload endpoints.
+#[derive(Deserialize)]
+struct UploadAnswer {
+    results: Vec<UploadResult>,
+}
+
+fn first_result(answer: UploadAnswer) -> Result<UploadResult, InstanceError> {
+    answer.results.into_iter().next().ok_or_else(|| {
+        InstanceError::Other("the Instance answered the upload without a result".into())
+    })
+}
+
+/// The file at `path` as a multipart part named `filename`, streamed from disk with its length.
+/// A non-ASCII name is sent as raw UTF-8 in `filename="…"`, which @fastify/busboy (the Instance's
+/// multipart parser) decodes as UTF-8.
+async fn file_part(path: &Path, filename: &str) -> Result<Part, InstanceError> {
+    let part = Part::file(path).await.map_err(|error| {
+        InstanceError::Other(format!("cannot read {}: {error}", path.display()))
+    })?;
+    Ok(part.file_name(filename.to_owned()))
 }
 
 fn not_yet(what: &str) -> InstanceError {
@@ -305,21 +331,37 @@ impl InstanceClient for HttpInstanceClient {
 
     async fn upload(
         &self,
-        _path: &Path,
-        _filename: &str,
-        _idempotency_key: &str,
+        path: &Path,
+        filename: &str,
+        idempotency_key: &str,
     ) -> Result<UploadResult, InstanceError> {
-        Err(not_yet("upload"))
+        // Only the file: the Instance picks the default Library and its AI fills in the metadata.
+        let form = Form::new().part("file", file_part(path, filename).await?);
+        let request = self
+            .request(Method::POST, "/api/documents/upload")?
+            .header("Idempotency-Key", idempotency_key)
+            .multipart(form);
+        first_result(send_json(request).await?)
     }
 
     async fn upload_version(
         &self,
-        _document_id: i64,
-        _path: &Path,
-        _filename: &str,
-        _comment: &str,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
     ) -> Result<UploadResult, InstanceError> {
-        Err(not_yet("upload_version"))
+        // The comment goes first so the Instance has it before the file streams in.
+        let form = Form::new()
+            .text("comment", comment.to_owned())
+            .part("file", file_part(path, filename).await?);
+        let request = self
+            .request(
+                Method::POST,
+                &format!("/api/documents/{document_id}/versions"),
+            )?
+            .multipart(form);
+        first_result(send_json(request).await?)
     }
 
     async fn list_documents(
@@ -338,7 +380,7 @@ impl InstanceClient for HttpInstanceClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instance::ArchiveMode;
+    use crate::instance::{ArchiveMode, UploadStatus};
     use serde_json::json;
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -752,5 +794,286 @@ mod tests {
             .await
             .unwrap_err();
         assert!(!format!("{error:?} {error}").contains(KEY));
+    }
+
+    /// A file with `content` in a fresh temporary directory, removed on drop.
+    struct TempFile {
+        dir: std::path::PathBuf,
+        path: std::path::PathBuf,
+    }
+
+    impl TempFile {
+        fn new(name: &str, content: &[u8]) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "paperless-ai-desktop-http-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, content).unwrap();
+            TempFile { dir, path }
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    /// Answers `POST path` with `body`, and returns the server and the request it received.
+    async fn upload_with(
+        answer: ResponseTemplate,
+        name: &str,
+        content: &[u8],
+    ) -> (Result<UploadResult, InstanceError>, Request) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/documents/upload"))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let file = TempFile::new(name, content);
+        let result = client(&server, Some(KEY))
+            .await
+            .upload(&file.path, name, "sha-of-file")
+            .await;
+        let request = server.received_requests().await.unwrap().remove(0);
+        (result, request)
+    }
+
+    fn results(result: serde_json::Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({ "results": [result] }))
+    }
+
+    fn body_text(request: &Request) -> String {
+        String::from_utf8_lossy(&request.body).into_owned()
+    }
+
+    #[tokio::test]
+    async fn upload_sends_only_the_file_with_idempotency_key() {
+        let content = b"%PDF-1.7 scanned letter";
+        let (result, request) = upload_with(
+            results(json!({ "filename": "letter.pdf", "status": "stored", "documentId": 41, "documentIds": [41] })),
+            "letter.pdf",
+            content,
+        )
+        .await;
+
+        assert_eq!(
+            result.unwrap(),
+            UploadResult {
+                status: UploadStatus::Stored,
+                document_id: Some(41),
+                document_ids: vec![41],
+                task_id: None,
+                reason: None
+            }
+        );
+        assert_eq!(request.headers["idempotency-key"], "sha-of-file");
+        assert_eq!(request.headers[API_KEY_HEADER], KEY);
+        assert!(request.headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("multipart/form-data; boundary="));
+        let body = body_text(&request);
+        assert_eq!(body.matches("Content-Disposition").count(), 1, "{body}");
+        assert!(
+            body.contains(r#"name="file"; filename="letter.pdf""#),
+            "{body}"
+        );
+        assert!(body.contains("Content-Type: application/pdf"), "{body}");
+        assert!(body.contains("%PDF-1.7 scanned letter"));
+    }
+
+    #[tokio::test]
+    async fn upload_streams_a_large_file_unchanged() {
+        let content: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+        let (result, request) = upload_with(
+            results(json!({ "filename": "big.pdf", "status": "stored", "documentId": 1 })),
+            "big.pdf",
+            &content,
+        )
+        .await;
+        result.unwrap();
+        let start = request
+            .body
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        assert_eq!(&request.body[start..start + content.len()], &content[..]);
+    }
+
+    #[tokio::test]
+    async fn upload_keeps_a_non_ascii_file_name() {
+        let (result, request) = upload_with(
+            results(json!({ "filename": "Kündigung.pdf", "status": "stored", "documentId": 2 })),
+            "Kündigung.pdf",
+            b"x",
+        )
+        .await;
+        result.unwrap();
+        let body = body_text(&request);
+        assert!(body.contains(r#"filename="Kündigung.pdf""#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn upload_answers_duplicate() {
+        let (result, _) = upload_with(
+            results(json!({ "filename": "a.pdf", "status": "duplicate", "documentId": 7 })),
+            "a.pdf",
+            b"x",
+        )
+        .await;
+        let result = result.unwrap();
+        assert_eq!(result.status, UploadStatus::Duplicate);
+        assert_eq!(result.document_id, Some(7));
+    }
+
+    #[tokio::test]
+    async fn upload_answers_forwarded_with_task_id() {
+        let (result, _) = upload_with(
+            results(json!({ "filename": "a.pdf", "status": "forwarded", "taskId": "9f1c-task" })),
+            "a.pdf",
+            b"x",
+        )
+        .await;
+        let result = result.unwrap();
+        assert_eq!(result.status, UploadStatus::Forwarded);
+        assert_eq!(result.document_id, None);
+        assert_eq!(result.task_id.as_deref(), Some("9f1c-task"));
+    }
+
+    #[tokio::test]
+    async fn upload_answers_failed_with_reason() {
+        let (result, _) = upload_with(
+            results(
+                json!({ "filename": "a.pdf", "status": "failed", "reason": "The PDF is damaged" }),
+            ),
+            "a.pdf",
+            b"x",
+        )
+        .await;
+        let result = result.unwrap();
+        assert_eq!(result.status, UploadStatus::Failed);
+        assert_eq!(result.reason.as_deref(), Some("The PDF is damaged"));
+    }
+
+    #[tokio::test]
+    async fn unsupported_or_too_large_file_carries_the_server_text() {
+        let (result, _) = upload_with(
+            ResponseTemplate::new(415)
+                .set_body_json(json!({ "error": "This file type is not supported: .exe" })),
+            "tool.exe",
+            b"MZ",
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(InstanceError::UnsupportedFile {
+                reason: "This file type is not supported: .exe".into()
+            })
+        );
+
+        let (result, _) = upload_with(
+            ResponseTemplate::new(413)
+                .set_body_json(json!({ "error": "The file \"a.pdf\" is larger than 100 MB" })),
+            "a.pdf",
+            b"x",
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(InstanceError::UnsupportedFile {
+                reason: "The file \"a.pdf\" is larger than 100 MB".into()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_without_results_is_other() {
+        let (result, _) = upload_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "results": [] })),
+            "a.pdf",
+            b"x",
+        )
+        .await;
+        assert!(matches!(result, Err(InstanceError::Other(_))));
+    }
+
+    #[tokio::test]
+    async fn missing_local_file_sends_nothing() {
+        let server = MockServer::start().await;
+        let result = client(&server, Some(KEY))
+            .await
+            .upload(Path::new("does/not/exist.pdf"), "exist.pdf", "k")
+            .await;
+        assert!(matches!(result, Err(InstanceError::Other(_))));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn upload_version_sends_comment_and_file() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/documents/41/versions"))
+            .and(header("x-api-key", KEY))
+            .respond_with(results(
+                json!({ "filename": "letter.pdf", "status": "stored", "documentId": 41 }),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let file = TempFile::new("letter.pdf", b"version two");
+
+        let result = client(&server, Some(KEY))
+            .await
+            .upload_version(
+                41,
+                &file.path,
+                "letter.pdf",
+                "Updated by Paperless-AI Desktop",
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, UploadStatus::Stored);
+        assert_eq!(result.document_id, Some(41));
+
+        let request = server.received_requests().await.unwrap().remove(0);
+        assert!(!request.headers.contains_key("idempotency-key"));
+        let body = body_text(&request);
+        assert_eq!(body.matches("Content-Disposition").count(), 2, "{body}");
+        assert!(
+            body.contains("name=\"comment\"\r\n\r\nUpdated by Paperless-AI Desktop\r\n"),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"name="file"; filename="letter.pdf""#),
+            "{body}"
+        );
+        assert!(body.contains("version two"));
+    }
+
+    #[tokio::test]
+    async fn upload_version_of_a_deleted_document_is_not_found() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/documents/41/versions"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "Not found" })))
+            .mount(&server)
+            .await;
+        let file = TempFile::new("letter.pdf", b"v2");
+
+        let result = client(&server, Some(KEY))
+            .await
+            .upload_version(41, &file.path, "letter.pdf", "c")
+            .await;
+        assert_eq!(result, Err(InstanceError::NotFound));
     }
 }

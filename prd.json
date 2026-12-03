@@ -180,8 +180,8 @@
         "Tests pass"
       ],
       "priority": 11,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Also maps 413 (file larger than the Instance's upload limit) to UnsupportedFile, so it fails without retries like 415."
     },
     {
       "id": "US-012",

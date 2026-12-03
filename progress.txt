@@ -123,3 +123,13 @@ Entry format, appended once per iteration:
 - Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/instance/{mod.rs,fake.rs,http.rs}
 - Open: upload/version/list methods are stubs returning Other until US-011/US-012. CI on Linux/macOS builds aws-lc-sys for the first time: check the next run.
 ---
+
+## 2026-12-03 – US-011 HTTP client: upload and version upload
+- upload: POST /api/documents/upload, multipart with only the part `file` (reqwest `Part::file(path)` streams from disk with its length and guesses the MIME type from the extension; file name overridden with the original name), header Idempotency-Key; answer {results:[...]} -> first result (none -> Other).
+- upload_version: POST /api/documents/:id/versions with `comment` (first) and `file`; no Idempotency-Key.
+- 415 and 413 -> UnsupportedFile{reason: server error text}; 404 -> NotFound (existing mapping). A missing local file -> Other, no request sent.
+- Non-ASCII names: reqwest sends raw UTF-8 in filename="…"; Paperless-AI's @fastify/busboy decodes plain filenames as UTF-8, so that is correct (checked in the busboy source).
+- Tests (11 new, 95 Rust total): stored (only one part, headers, MIME), 3 MB file arrives byte-identical, umlaut file name, duplicate, forwarded with taskId, failed with reason, 415, 413, empty results, missing file, version upload body, 404 on version upload.
+- Deps: reqwest features multipart + stream.
+- Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/instance/http.rs
+---
