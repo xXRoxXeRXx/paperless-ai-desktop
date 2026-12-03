@@ -119,4 +119,51 @@ describe("WatchedFoldersController", () => {
     expect(controller.folders).toHaveLength(1);
     expect(controller.removalCandidate).toBeNull();
   });
+
+  it("adds without a warning in the Built-in Archive", async () => {
+    const { fake, controller } = setup({ archiveMode: "builtin" });
+    await controller.add("title");
+    expect(controller.companionWarning).toBeNull();
+    expect(fake.state.watchedFolders).toHaveLength(2);
+  });
+
+  it("warns in Companion Mode before adding, and Cancel adds nothing", async () => {
+    const { fake, controller } = setup({ archiveMode: "paperless" });
+    await controller.add("title");
+    expect(controller.companionWarning).toEqual({ path: DEMO_PICKED_FOLDER });
+    expect(controller.adding).toBe(false);
+    expect(fake.state.watchedFolders).toHaveLength(1);
+
+    controller.cancelCompanionWarning();
+    expect(controller.companionWarning).toBeNull();
+    expect(fake.state.watchedFolders).toHaveLength(1);
+  });
+
+  it("adds anyway, and asks again next time unless told not to", async () => {
+    const { fake, controller } = setup({ archiveMode: "paperless" });
+    await controller.add("title");
+    await controller.confirmCompanionWarning(false);
+    expect(controller.companionWarning).toBeNull();
+    expect(controller.folders.map((folder) => folder.path)).toContain(DEMO_PICKED_FOLDER);
+    expect(fake.state.companionWarningDismissed).toBe(false);
+
+    fake.state.pickedFolder = "/home/anna/Letters";
+    await controller.add("title");
+    expect(controller.companionWarning).toEqual({ path: "/home/anna/Letters" });
+    await controller.confirmCompanionWarning(true);
+    expect(fake.state.companionWarningDismissed).toBe(true);
+    expect(fake.state.watchedFolders).toHaveLength(3);
+
+    fake.state.pickedFolder = "/home/anna/Receipts";
+    await controller.add("title");
+    expect(controller.companionWarning).toBeNull();
+    expect(fake.state.watchedFolders).toHaveLength(4);
+  });
+
+  it("shows a refusal after Add anyway", async () => {
+    const { controller } = setup({ archiveMode: "paperless", pickedFolder: paperless.path });
+    await controller.add("title");
+    await controller.confirmCompanionWarning(false);
+    expect(controller.problem).toMatchObject({ refusal: { kind: "alreadyWatched" } });
+  });
 });

@@ -78,5 +78,11 @@
   "folders_load_failed": "Die überwachten Ordner konnten nicht geladen werden.",
   "folders_add_failed": "Der Ordner konnte nicht hinzugefügt werden. Versuche es noch einmal.",
   "folders_remove_failed": "Der Ordner konnte nicht entfernt werden. Versuche es noch einmal.",
-  "folders_dismiss": "Schließen"
+  "folders_dismiss": "Schließen",
+  "companion_warning_title": "Diesen Ordner im Companion-Modus hinzufügen?",
+  "companion_warning_text": "Dateien, die schon in deinem Archiv sind, werden noch einmal hinzugefügt. Paperless-ngx markiert sie als Duplikate.",
+  "companion_warning_hint": "Um das zu verhindern, setze diese Option in Paperless-ngx:",
+  "companion_warning_dont_show": "Nicht mehr anzeigen",
+  "companion_warning_confirm": "Trotzdem hinzufügen",
+  "companion_warning_cancel": "Abbrechen"
 }

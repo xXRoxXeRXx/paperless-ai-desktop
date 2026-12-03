@@ -138,6 +138,13 @@ export interface DesktopAdapter {
   addWatchedFolder(path: string): Promise<AddFolderOutcome>;
   /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
   removeWatchedFolder(id: number): Promise<void>;
+  /**
+   * Whether adding a Watched Folder must first warn that files already in the archive are added
+   * again: only in Companion Mode, until the user chose "Don't show again".
+   */
+  companionWarningNeeded(): Promise<boolean>;
+  /** Remembers "Don't show again" for the Companion Mode warning. */
+  dismissCompanionWarning(): Promise<void>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -199,6 +206,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   async removeWatchedFolder(id: number): Promise<void> {
     await invoke<boolean>("remove_watched_folder", { id });
+  }
+
+  companionWarningNeeded(): Promise<boolean> {
+    return invoke<boolean>("companion_warning_needed");
+  }
+
+  dismissCompanionWarning(): Promise<void> {
+    return invoke<void>("dismiss_companion_warning");
   }
 }
 

@@ -109,6 +109,21 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     });
   });
 
+  it("learns the archive mode at sign-in and remembers a dismissed Companion Mode warning", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.companionWarningNeeded()).resolves.toBe(false);
+    await fake.signIn({ url: "companion.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
+    expect(fake.state.archiveMode).toBe("paperless");
+    await expect(fake.companionWarningNeeded()).resolves.toBe(true);
+    await fake.dismissCompanionWarning();
+    await expect(fake.companionWarningNeeded()).resolves.toBe(false);
+
+    const builtin = new FakeDesktopAdapter();
+    await builtin.signIn({ url: "paperless.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
+    expect(builtin.state.archiveMode).toBe("builtin");
+    await expect(builtin.companionWarningNeeded()).resolves.toBe(false);
+  });
+
   it("does not change the shared demo folders", async () => {
     const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
     await fake.removeWatchedFolder(DEMO_WATCHED_FOLDERS[0].id);
@@ -151,6 +166,13 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(true);
     await adapter.removeWatchedFolder(3);
     expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { id: 3 });
+
+    tauri.invoke.mockResolvedValue(true);
+    await expect(adapter.companionWarningNeeded()).resolves.toBe(true);
+    expect(tauri.invoke).toHaveBeenCalledWith("companion_warning_needed");
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.dismissCompanionWarning();
+    expect(tauri.invoke).toHaveBeenCalledWith("dismiss_companion_warning");
   });
 
   it("reads the version through the get_app_version command", async () => {

@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod db;
 pub mod file_types;
 pub mod instance;
+pub mod instance_settings;
 pub mod watched_folders;
 
 use tauri::Manager;
@@ -38,7 +39,9 @@ pub fn run() {
             commands::sign_out,
             commands::list_watched_folders,
             commands::add_watched_folder,
-            commands::remove_watched_folder
+            commands::remove_watched_folder,
+            commands::companion_warning_needed,
+            commands::dismiss_companion_warning
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

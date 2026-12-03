@@ -2,6 +2,7 @@ import type {
   Account,
   AccountStatus,
   AddFolderOutcome,
+  ArchiveMode,
   ApiKeySignIn,
   CodeSignIn,
   DesktopAdapter,
@@ -78,6 +79,13 @@ export interface FakeDesktopState {
   passwordLoginDisabled: boolean;
   /** Fixed answers of `checkInstance`, by normalised address. Other addresses follow `demoCheck`. */
   instances: Record<string, InstanceCheck>;
+  /**
+   * The archive mode of the signed-in Instance, as the Rust side stores it after sign-in. Signing
+   * in sets it from `demoCheck`, so a host containing `companion` gives Companion Mode.
+   */
+  archiveMode: ArchiveMode | null;
+  /** "Don't show again" was chosen in the Companion Mode warning. */
+  companionWarningDismissed: boolean;
   watchedFolders: WatchedFolder[];
   /** What the folder picker returns; `null` acts as if the user cancelled. */
   pickedFolder: string | null;
@@ -100,6 +108,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       apiKeys: DEMO_API_KEYS,
       passwordLoginDisabled: false,
       instances: {},
+      archiveMode: null,
+      companionWarningDismissed: false,
       watchedFolders: [],
       pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
@@ -224,6 +234,14 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     this.state.watchedFolders = this.state.watchedFolders.filter((folder) => folder.id !== id);
   }
 
+  async companionWarningNeeded(): Promise<boolean> {
+    return this.state.archiveMode === "paperless" && !this.state.companionWarningDismissed;
+  }
+
+  async dismissCompanionWarning(): Promise<void> {
+    this.state.companionWarningDismissed = true;
+  }
+
   /** Lets every open two-factor ticket expire, like the Instance after a few minutes. */
   expireTickets(): void {
     this.#tickets.clear();
@@ -236,6 +254,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       displayName: user.displayName ?? user.username,
     };
     this.state.account = account;
+    const check = this.state.instances[account.instanceUrl] ?? demoCheck(account.instanceUrl);
+    if (check.kind === "connected") this.state.archiveMode = check.archiveMode;
     return this.statusFor(account) as SignInOutcome;
   }
 

@@ -4,7 +4,7 @@
 //! files are ignored silently; they never become Failed Synchronizations.
 
 use crate::db::settings;
-use crate::instance::InstanceClient;
+use crate::instance::{InstanceClient, SessionInfo};
 use sqlx::SqlitePool;
 use std::fs::Metadata;
 use std::path::Path;
@@ -87,8 +87,14 @@ pub async fn refresh_office_enabled(pool: &SqlitePool, client: &dyn InstanceClie
     let Ok(session) = client.get_session().await else {
         return office_enabled(pool).await;
     };
+    store_office_enabled(pool, &session).await
+}
+
+/// Stores `archive.officeDocuments` from a session answer and returns it.
+pub async fn store_office_enabled(pool: &SqlitePool, session: &SessionInfo) -> bool {
     let enabled = session
         .archive
+        .as_ref()
         .map(|archive| archive.office_documents)
         .unwrap_or(false);
     // A failed write only means the value is read again next time.

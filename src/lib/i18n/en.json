@@ -78,5 +78,11 @@
   "folders_load_failed": "The watched folders could not be loaded.",
   "folders_add_failed": "The folder could not be added. Try again.",
   "folders_remove_failed": "The folder could not be removed. Try again.",
-  "folders_dismiss": "Dismiss"
+  "folders_dismiss": "Dismiss",
+  "companion_warning_title": "Add this folder in companion mode?",
+  "companion_warning_text": "Files that are already in your archive will be added again. Paperless-ngx marks them as duplicates.",
+  "companion_warning_hint": "To prevent this, set this option in Paperless-ngx:",
+  "companion_warning_dont_show": "Don't show again",
+  "companion_warning_confirm": "Add anyway",
+  "companion_warning_cancel": "Cancel"
 }

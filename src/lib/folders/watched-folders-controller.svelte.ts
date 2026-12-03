@@ -16,6 +16,8 @@ export class WatchedFoldersController {
   loaded = $state(false);
   /** The picker is open or the new folder is being added. */
   adding = $state(false);
+  /** Companion Mode: the picked folder waits for the warning to be answered. */
+  companionWarning = $state<{ path: string } | null>(null);
   /** The folder the remove question is open for. */
   removalCandidate = $state<WatchedFolder | null>(null);
   removing = $state(false);
@@ -46,17 +48,47 @@ export class WatchedFoldersController {
     try {
       const path = await this.#adapter.pickFolder(pickerTitle);
       if (path === null) return;
-      const outcome = await this.#adapter.addWatchedFolder(path);
-      if (outcome.kind === "refused") {
-        this.problem = { kind: "refused", refusal: outcome.refusal };
+      if (await this.#adapter.companionWarningNeeded()) {
+        this.companionWarning = { path };
         return;
       }
-      await this.load();
+      await this.#addPath(path);
     } catch {
       this.problem = { kind: "addFailed" };
     } finally {
       this.adding = false;
     }
+  }
+
+  /** "Add anyway" in the Companion Mode warning; `dontShowAgain` is the checkbox. */
+  async confirmCompanionWarning(dontShowAgain: boolean): Promise<void> {
+    const pending = this.companionWarning;
+    if (!pending || this.adding) return;
+    this.adding = true;
+    try {
+      if (dontShowAgain) await this.#adapter.dismissCompanionWarning();
+      this.companionWarning = null;
+      await this.#addPath(pending.path);
+    } catch {
+      this.companionWarning = null;
+      this.problem = { kind: "addFailed" };
+    } finally {
+      this.adding = false;
+    }
+  }
+
+  /** "Cancel" in the Companion Mode warning: the folder is not added. */
+  cancelCompanionWarning(): void {
+    if (!this.adding) this.companionWarning = null;
+  }
+
+  async #addPath(path: string): Promise<void> {
+    const outcome = await this.#adapter.addWatchedFolder(path);
+    if (outcome.kind === "refused") {
+      this.problem = { kind: "refused", refusal: outcome.refusal };
+      return;
+    }
+    await this.load();
   }
 
   /** Opens the question whether to remove `folder`. */

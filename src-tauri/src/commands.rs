@@ -3,9 +3,9 @@
 use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
 use crate::binding::{self, AccountStatus};
 use crate::credentials::CredentialStore;
-use crate::file_types;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
+use crate::instance_settings;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, AddFolderError, WatchedFolderSummary,
 };
@@ -95,6 +95,22 @@ pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, Stri
         .map_err(|error| error.to_string())
 }
 
+/// Whether adding a Watched Folder must first show the Companion Mode warning.
+#[tauri::command]
+pub async fn companion_warning_needed(app: AppHandle) -> bool {
+    let pool = app.state::<SqlitePool>();
+    instance_settings::companion_warning_needed(&pool).await
+}
+
+/// The user chose "Don't show again" in the Companion Mode warning.
+#[tauri::command]
+pub async fn dismiss_companion_warning(app: AppHandle) -> Result<(), String> {
+    let pool = app.state::<SqlitePool>();
+    instance_settings::dismiss_companion_warning(&pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Signs out (also to cancel signing in to a different Account): revokes the API Key on the
 /// Instance when it can be reached and removes it from the keyring. Watched Folders, Local Files
 /// and the binding stay.
@@ -172,7 +188,7 @@ async fn refresh_after_sign_in(
 ) {
     if matches!(outcome, SignInOutcome::SignedIn { .. }) {
         let pool = app.state::<SqlitePool>();
-        file_types::refresh_office_enabled(&pool, client).await;
+        instance_settings::refresh(&pool, client).await;
     }
 }
 
@@ -189,7 +205,7 @@ pub fn refresh_at_start(app: &AppHandle) {
             return;
         };
         let pool = app.state::<SqlitePool>();
-        file_types::refresh_office_enabled(&pool, &client).await;
+        instance_settings::refresh(&pool, &client).await;
     });
 }
 
