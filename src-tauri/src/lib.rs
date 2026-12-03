@@ -1,4 +1,5 @@
 pub mod account;
+pub mod binding;
 mod commands;
 pub mod credentials;
 pub mod db;
@@ -27,7 +28,9 @@ pub fn run() {
             commands::get_account,
             commands::sign_in,
             commands::sign_in_with_code,
-            commands::sign_in_with_api_key
+            commands::sign_in_with_api_key,
+            commands::reset_sync_history,
+            commands::sign_out
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

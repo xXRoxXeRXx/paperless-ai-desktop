@@ -1,8 +1,14 @@
 <script lang="ts">
+  import LoaderCircle from "lucide-svelte/icons/loader-circle";
+  import LogOut from "lucide-svelte/icons/log-out";
   import { _ } from "svelte-i18n";
   import type { Account } from "../tauri/desktop-adapter";
 
-  let { account }: { account: Account } = $props();
+  let {
+    account,
+    signingOut = false,
+    onSignOut,
+  }: { account: Account; signingOut?: boolean; onSignOut?: () => void } = $props();
 </script>
 
 <!-- The main window. For now its header: the signed-in Account and its Instance. -->
@@ -21,6 +27,14 @@
         <p class="truncate text-[15px] font-semibold text-fg" data-testid="account-name">{account.displayName}</p>
         <p class="truncate font-mono text-[0.8rem] text-muted" data-testid="account-instance">{account.instanceUrl}</p>
       </div>
+      <button class="btn btn-secondary" type="button" disabled={signingOut} onclick={() => onSignOut?.()}>
+        {#if signingOut}
+          <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+        {:else}
+          <LogOut class="size-4" aria-hidden="true" />
+        {/if}
+        {$_("main_sign_out")}
+      </button>
     </header>
   </div>
 </main>

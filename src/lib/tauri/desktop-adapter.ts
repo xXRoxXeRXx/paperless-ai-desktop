@@ -21,6 +21,13 @@ export interface Account {
   displayName: string;
 }
 
+/** The Account the app starts with (Rust `AccountStatus`). */
+export type AccountStatus =
+  | { kind: "signedOut" }
+  | { kind: "signedIn"; account: Account }
+  /** Signed in, but the local Synchronization state belongs to another Account: ask to reset. */
+  | { kind: "accountChanged"; account: Account };
+
 /** Why a sign-in step failed (Rust `SignInFailure`). */
 export type SignInFailure =
   | "wrongCredentials"
@@ -39,6 +46,7 @@ export type SignInFailure =
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
 export type SignInOutcome =
   | { kind: "signedIn"; account: Account }
+  | { kind: "accountChanged"; account: Account }
   | { kind: "twoFactor"; ticket: string }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
@@ -75,14 +83,21 @@ export interface DesktopAdapter {
   checkInstance(url: string): Promise<InstanceCheck>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
   getDefaultDeviceName(): Promise<string>;
-  /** The Account in the OS keyring, or `null` when nobody is signed in. */
-  getAccount(): Promise<Account | null>;
+  /** The Account in the OS keyring and whether the local state belongs to it. */
+  getAccount(): Promise<AccountStatus>;
   /** Signs in with username and password; saves the issued API Key on success. */
   signIn(request: PasswordSignIn): Promise<SignInOutcome>;
   /** The second step for Accounts with two-factor authentication. */
   signInWithCode(request: CodeSignIn): Promise<SignInOutcome>;
   /** Signs in with a pasted API Key, after checking it with an authenticated request. */
   signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome>;
+  /**
+   * After `accountChanged`, the user confirmed: forget the Synchronization history of every
+   * Watched Folder and bind the state to the signed-in Account.
+   */
+  resetSyncHistory(): Promise<Account>;
+  /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
+  signOut(): Promise<void>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -99,8 +114,16 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<string>("default_device_name");
   }
 
-  getAccount(): Promise<Account | null> {
-    return invoke<Account | null>("get_account");
+  getAccount(): Promise<AccountStatus> {
+    return invoke<AccountStatus>("get_account");
+  }
+
+  resetSyncHistory(): Promise<Account> {
+    return invoke<Account>("reset_sync_history");
+  }
+
+  signOut(): Promise<void> {
+    return invoke<void>("sign_out");
   }
 
   signIn(request: PasswordSignIn): Promise<SignInOutcome> {

@@ -46,5 +46,11 @@
   "signin_api_key": "API-Schlüssel",
   "signin_use_password": "Stattdessen mit Passwort anmelden",
   "signin_error_invalid_key": "Dieser API-Schlüssel ist nicht gültig",
-  "signin_error_not_personal_key": "Das ist der globale API-Schlüssel. Erstelle in Paperless-AI unter Einstellungen → API-Schlüssel einen persönlichen API-Schlüssel."
+  "signin_error_not_personal_key": "Das ist der globale API-Schlüssel. Erstelle in Paperless-AI unter Einstellungen → API-Schlüssel einen persönlichen API-Schlüssel.",
+  "main_sign_out": "Abmelden",
+  "account_change_title": "Das ist ein anderes Konto. Den Synchronisierungsverlauf aller überwachten Ordner zurücksetzen?",
+  "account_change_text": "Deine überwachten Ordner bleiben erhalten. Jede lokale Datei wird dann für dieses Konto erneut geprüft. Wenn du abbrichst, wirst du nicht angemeldet.",
+  "account_change_confirm": "Verlauf zurücksetzen",
+  "account_change_cancel": "Abbrechen",
+  "account_change_failed": "Der Synchronisierungsverlauf konnte nicht zurückgesetzt werden. Versuche es erneut."
 }

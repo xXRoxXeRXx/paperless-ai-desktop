@@ -1,5 +1,6 @@
 import type {
   Account,
+  AccountStatus,
   ApiKeySignIn,
   CodeSignIn,
   DesktopAdapter,
@@ -49,6 +50,10 @@ export interface FakeDesktopState {
   deviceName: string;
   /** The Account "in the keyring". */
   account: Account | null;
+  /** The Account the local Synchronization state belongs to (`account_binding`). */
+  binding: { instanceUrl: string; userId: string } | null;
+  /** How often the Synchronization history was reset, for tests. */
+  syncHistoryResets: number;
   users: FakeUser[];
   /** Valid personal API Keys: key -> user id. */
   apiKeys: Record<string, number>;
@@ -72,6 +77,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       appVersion: "0.0.0-dev",
       deviceName: "Paperless-AI Desktop (fake-pc)",
       account: null,
+      binding: null,
+      syncHistoryResets: 0,
       users: DEMO_USERS,
       apiKeys: DEMO_API_KEYS,
       passwordLoginDisabled: false,
@@ -101,8 +108,23 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return this.state.deviceName;
   }
 
-  async getAccount(): Promise<Account | null> {
-    return this.state.account;
+  async getAccount(): Promise<AccountStatus> {
+    const account = this.state.account;
+    return account ? this.statusFor(account) : { kind: "signedOut" };
+  }
+
+  async resetSyncHistory(): Promise<Account> {
+    await this.delay();
+    const account = this.state.account;
+    if (!account) throw new Error("nobody is signed in");
+    this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
+    this.state.syncHistoryResets += 1;
+    return account;
+  }
+
+  async signOut(): Promise<void> {
+    await this.delay();
+    this.state.account = null;
   }
 
   async signIn({ url, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
@@ -159,7 +181,18 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       displayName: user.displayName ?? user.username,
     };
     this.state.account = account;
-    return { kind: "signedIn", account };
+    return this.statusFor(account) as SignInOutcome;
+  }
+
+  /** Like the Rust `binding::status_for`: binds when nothing is bound, else compares. */
+  private statusFor(account: Account): AccountStatus {
+    const binding = this.state.binding;
+    if (!binding) {
+      this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
+      return { kind: "signedIn", account };
+    }
+    const same = binding.instanceUrl === account.instanceUrl && binding.userId === account.userId;
+    return { kind: same ? "signedIn" : "accountChanged", account };
   }
 
   private delay(): Promise<void> {

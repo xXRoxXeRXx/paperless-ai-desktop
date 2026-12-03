@@ -6,12 +6,14 @@ import {
   LEGACY_API_KEY,
   PASSWORD_LOGIN_DISABLED_MESSAGE,
 } from "../tauri/fake-desktop-adapter";
-import { SignInController } from "./sign-in-controller.svelte";
+import { SignInController, type SignedIn } from "./sign-in-controller.svelte";
+
+const signedInAs = (account: Account): SignedIn => ({ kind: "signedIn", account });
 
 const URL = "https://paperless.example.com";
 
 function setup(fake = new FakeDesktopAdapter()) {
-  const signedIn = vi.fn<(account: Account) => void>();
+  const signedIn = vi.fn<(status: SignedIn) => void>();
   const controller = new SignInController(fake, signedIn);
   return { fake, controller, signedIn };
 }
@@ -44,7 +46,7 @@ describe("SignInController", () => {
     await controller.submitPassword(URL);
 
     const account = { instanceUrl: URL, userId: "1", displayName: "Anna" };
-    expect(signedIn).toHaveBeenCalledWith(account);
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
     expect(fake.state.account).toEqual(account);
     expect(fake.deviceNames).toEqual(["Paperless-AI Desktop (fake-pc)"]);
     expect(controller.password).toBe("");
@@ -81,7 +83,7 @@ describe("SignInController", () => {
 
     controller.code = "123456";
     await controller.submitCode();
-    expect(signedIn).toHaveBeenCalledWith({ instanceUrl: URL, userId: "2", displayName: "bob" });
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ instanceUrl: URL, userId: "2", displayName: "bob" }));
     expect(fake.deviceNames).toHaveLength(3);
   });
 
@@ -202,7 +204,7 @@ describe("SignInController", () => {
 
     await controller.submitApiKey(URL);
 
-    expect(signedIn).toHaveBeenCalledWith({ instanceUrl: URL, userId: "2", displayName: "bob" });
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ instanceUrl: URL, userId: "2", displayName: "bob" }));
     expect(fake.state.account?.userId).toBe("2");
     expect(controller.apiKey).toBe("");
   });
@@ -231,5 +233,22 @@ describe("SignInController", () => {
     controller.usePassword();
     expect(controller.step).toBe("password");
     expect(controller.apiKey).toBe("");
+  });
+
+  it("reports a different Account and leaves the form ready for the next sign-in", async () => {
+    const fake = new FakeDesktopAdapter({ binding: { instanceUrl: URL, userId: "1" } });
+    const { controller, signedIn } = setup(fake);
+    fill(controller, "bob", FAKE_PASSWORD);
+    await controller.submitPassword(URL);
+    controller.code = "123456";
+    await controller.submitCode();
+
+    expect(signedIn).toHaveBeenCalledWith({
+      kind: "accountChanged",
+      account: { instanceUrl: URL, userId: "2", displayName: "bob" },
+    });
+    expect(controller.step).toBe("password");
+    expect(controller.password).toBe("");
+    expect(controller.username).toBe("bob");
   });
 });

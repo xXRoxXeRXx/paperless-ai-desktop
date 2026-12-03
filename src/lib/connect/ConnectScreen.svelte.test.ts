@@ -101,9 +101,8 @@ describe("ConnectScreen", () => {
 
     await vi.waitFor(() =>
       expect(signedIn).toHaveBeenCalledWith({
-        instanceUrl: "https://paperless.example.com",
-        userId: "1",
-        displayName: "Anna",
+        kind: "signedIn",
+        account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
       }),
     );
   });
@@ -171,7 +170,7 @@ describe("ConnectScreen", () => {
 
     await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_anna" } });
     await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
-    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledWith(expect.objectContaining({ displayName: "Anna" })));
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledWith(expect.objectContaining({ account: expect.objectContaining({ displayName: "Anna" }) })));
   });
 
   it("reaches the API key from the link under the form and back", async () => {

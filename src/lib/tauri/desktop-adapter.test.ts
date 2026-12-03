@@ -42,7 +42,17 @@ describe("FakeDesktopAdapter", () => {
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
       kind: "signedIn", account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
     });
-    await expect(fake.getAccount()).resolves.toMatchObject({ displayName: "Anna" });
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { displayName: "Anna" } });
+    expect(fake.state.binding).toEqual({ instanceUrl: "https://paperless.example.com", userId: "1" });
+
+    await fake.signOut();
+    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    const other = await fake.signInWithApiKey({ url: base.url, apiKey: "pai_demo_bob" });
+    expect(other.kind).toBe("accountChanged");
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "accountChanged" });
+    await expect(fake.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
+    expect(fake.state.syncHistoryResets).toBe(1);
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn" });
   });
 
   it("has a demo answer for every outcome", () => {
@@ -95,9 +105,15 @@ describe("TauriDesktopAdapter", () => {
 
   it("reads the Account and the device name", async () => {
     const adapter = new TauriDesktopAdapter();
-    tauri.invoke.mockResolvedValue(null);
-    await expect(adapter.getAccount()).resolves.toBeNull();
+    tauri.invoke.mockResolvedValue({ kind: "signedOut" });
+    await expect(adapter.getAccount()).resolves.toEqual({ kind: "signedOut" });
     expect(tauri.invoke).toHaveBeenCalledWith("get_account");
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.signOut();
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_out");
+    tauri.invoke.mockResolvedValue({ instanceUrl: "https://x", userId: "2", displayName: "bob" });
+    await expect(adapter.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
+    expect(tauri.invoke).toHaveBeenCalledWith("reset_sync_history");
     tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");
     await expect(adapter.getDefaultDeviceName()).resolves.toBe("Paperless-AI Desktop (pc)");
     expect(tauri.invoke).toHaveBeenCalledWith("default_device_name");

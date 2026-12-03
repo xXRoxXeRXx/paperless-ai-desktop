@@ -1,9 +1,11 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
 use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
+use crate::binding::{self, AccountStatus};
 use crate::credentials::CredentialStore;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
+use sqlx::SqlitePool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
@@ -28,16 +30,55 @@ pub fn default_device_name() -> String {
     account::this_device_name()
 }
 
-/// The signed-in Account from the OS keyring, or `None` when nobody is signed in or the keyring
-/// cannot be read.
+/// The Account from the OS keyring and whether the local state belongs to it. An unreadable
+/// keyring counts as signed out.
 #[tauri::command]
-pub fn get_account(app: AppHandle) -> Option<AccountSummary> {
-    let store = app.state::<SharedCredentialStore>();
-    store
+pub async fn get_account(app: AppHandle) -> Result<AccountStatus, String> {
+    let store = app.state::<SharedCredentialStore>().inner().clone();
+    let Some(stored) = store.load().ok().flatten() else {
+        return Ok(AccountStatus::SignedOut);
+    };
+    let pool = app.state::<SqlitePool>();
+    binding::status_for(&pool, AccountSummary::from(&stored))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The user confirmed signing in to a different Account: forget the Synchronization history of
+/// every Watched Folder and bind the state to the signed-in Account.
+#[tauri::command]
+pub async fn reset_sync_history(app: AppHandle) -> Result<AccountSummary, String> {
+    let store = app.state::<SharedCredentialStore>().inner().clone();
+    let stored = store
         .load()
-        .ok()
-        .flatten()
-        .map(|stored| AccountSummary::from(&stored))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "nobody is signed in".to_owned())?;
+    let account = AccountSummary::from(&stored);
+    let pool = app.state::<SqlitePool>();
+    binding::reset_sync_history(&pool, &account)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(account)
+}
+
+/// Signs out (also to cancel signing in to a different Account): revokes the API Key on the
+/// Instance when it can be reached and removes it from the keyring. Watched Folders, Local Files
+/// and the binding stay.
+#[tauri::command]
+pub async fn sign_out(app: AppHandle) -> Result<(), String> {
+    let store = app.state::<SharedCredentialStore>().inner().clone();
+    let client = match store.load() {
+        Ok(Some(stored)) => {
+            HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone())).ok()
+        }
+        _ => None,
+    };
+    let client = client
+        .as_ref()
+        .map(|client| client as &dyn instance::InstanceClient);
+    account::sign_out(client, store.as_ref())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Signs in with username and password. Answers `twoFactor` when a code is needed.
@@ -83,7 +124,26 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
         return SignInOutcome::failed(SignInFailure::Refused);
     };
     let store = app.state::<SharedCredentialStore>().inner().clone();
-    account::sign_in_with_api_key(&client, store.as_ref(), &url, &api_key).await
+    let outcome = account::sign_in_with_api_key(&client, store.as_ref(), &url, &api_key).await;
+    check_binding(&app, outcome).await
+}
+
+/// After a successful sign-in: is the local state the signed-in Account's? Binds it when nothing
+/// was bound; answers `accountChanged` when it belongs to another Account.
+async fn check_binding(app: &AppHandle, outcome: SignInOutcome) -> SignInOutcome {
+    let SignInOutcome::SignedIn { account } = outcome else {
+        return outcome;
+    };
+    let pool = app.state::<SqlitePool>();
+    match binding::status_for(&pool, account).await {
+        Ok(AccountStatus::AccountChanged { account }) => SignInOutcome::AccountChanged { account },
+        Ok(AccountStatus::SignedIn { account }) => SignInOutcome::SignedIn { account },
+        Ok(AccountStatus::SignedOut) | Err(_) => {
+            // The state cannot be checked: do not stay signed in with an unknown binding.
+            let _ = app.state::<SharedCredentialStore>().delete();
+            SignInOutcome::failed(SignInFailure::Other)
+        }
+    }
 }
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
@@ -110,7 +170,8 @@ async fn run_sign_in(
         return SignInOutcome::failed(SignInFailure::Refused);
     };
     let store = app.state::<SharedCredentialStore>().inner().clone();
-    account::sign_in(&client, store.as_ref(), &url, device_name, credentials).await
+    let outcome = account::sign_in(&client, store.as_ref(), &url, device_name, credentials).await;
+    check_binding(app, outcome).await
 }
 
 #[cfg(test)]

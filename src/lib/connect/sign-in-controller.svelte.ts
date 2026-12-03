@@ -1,4 +1,7 @@
-import type { Account, DesktopAdapter, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import type { AccountStatus, DesktopAdapter, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+
+/** A finished sign-in: signed in, or signed in to an Account the local state does not belong to. */
+export type SignedIn = Exclude<AccountStatus, { kind: "signedOut" }>;
 
 /**
  * `password`: username, password and device name. `code`: the two-factor code. `apiKey`: a
@@ -51,13 +54,13 @@ export class SignInController {
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
 
   readonly #adapter: DesktopAdapter;
-  readonly #onSignedIn: (account: Account) => void;
+  readonly #onSignedIn: (status: SignedIn) => void;
   #ticket: string | null = null;
   #url: string | null = null;
   /** Bumped on every request and reset; an answer for an older request is ignored. */
   #request = 0;
 
-  constructor(adapter: DesktopAdapter, onSignedIn: (account: Account) => void = () => {}) {
+  constructor(adapter: DesktopAdapter, onSignedIn: (status: SignedIn) => void = () => {}) {
     this.#adapter = adapter;
     this.#onSignedIn = onSignedIn;
   }
@@ -185,11 +188,11 @@ export class SignInController {
   #apply(outcome: SignInOutcome): void {
     switch (outcome.kind) {
       case "signedIn":
-        this.password = "";
-        this.code = "";
-        this.apiKey = "";
-        this.#ticket = null;
-        this.#onSignedIn(outcome.account);
+      case "accountChanged":
+        // Clears password, code and key and leaves the form at the password step for the next
+        // sign-in (after signing out); the username stays.
+        this.backToPassword();
+        this.#onSignedIn(outcome);
         return;
       case "twoFactor":
         this.#ticket = outcome.ticket;

@@ -46,5 +46,11 @@
   "signin_api_key": "API key",
   "signin_use_password": "Sign in with a password instead",
   "signin_error_invalid_key": "This API key is not valid",
-  "signin_error_not_personal_key": "This is the global API key. Create a personal API key in Paperless-AI under Settings → API keys."
+  "signin_error_not_personal_key": "This is the global API key. Create a personal API key in Paperless-AI under Settings → API keys.",
+  "main_sign_out": "Sign out",
+  "account_change_title": "This is a different account. Reset the sync history of all watched folders?",
+  "account_change_text": "Your watched folders stay. Every local file is then checked again for this account. If you cancel, you are not signed in.",
+  "account_change_confirm": "Reset sync history",
+  "account_change_cancel": "Cancel",
+  "account_change_failed": "The sync history could not be reset. Try again."
 }

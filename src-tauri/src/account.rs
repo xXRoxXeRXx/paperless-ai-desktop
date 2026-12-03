@@ -4,9 +4,10 @@
 //! The password passes through here once and is never stored: only the API Key the Instance
 //! issues is saved.
 
-use crate::credentials::{CredentialStore, StoredAccount};
+use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
 use crate::instance::{InstanceClient, InstanceError, SessionUser, SignInResult};
 use serde::Serialize;
+use std::time::Duration;
 
 /// The Instance limits a device name to this many characters.
 pub const DEVICE_NAME_MAX_CHARS: usize = 60;
@@ -111,6 +112,9 @@ pub enum SignInFailure {
 pub enum SignInOutcome {
     /// Signed in; the credentials are saved.
     SignedIn { account: AccountSummary },
+    /// Signed in, but the local Synchronization state belongs to another Account: ask whether to
+    /// reset it. The credentials are saved; cancelling signs out again.
+    AccountChanged { account: AccountSummary },
     /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
     /// The step failed. `message` is the Instance's own text, when it sent one.
@@ -210,6 +214,22 @@ pub async fn sign_in_with_api_key(
         Err(InstanceError::Unauthorized { .. }) => SignInOutcome::failed(SignInFailure::InvalidKey),
         Err(error) => failure(error, false),
     }
+}
+
+/// How long signing out waits for the Instance before it goes on without it.
+pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Signs out: revokes the API Key on the Instance (best effort: errors and timeouts are ignored,
+/// so it works offline) and removes the credentials from the store. `client` sends the stored key;
+/// it is `None` when there is no usable address. Local state stays.
+pub async fn sign_out(
+    client: Option<&dyn InstanceClient>,
+    store: &dyn CredentialStore,
+) -> Result<(), CredentialError> {
+    if let Some(client) = client {
+        let _ = tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await;
+    }
+    store.delete()
 }
 
 async fn save(
@@ -632,6 +652,42 @@ mod tests {
             }
         ));
         assert_eq!(fake.call_count(CallKind::SignOut), 0);
+    }
+
+    fn stored() -> StoredAccount {
+        StoredAccount {
+            instance_url: URL.into(),
+            api_key: "pai_fake_0".into(),
+            user_id: "1".into(),
+            display_name: Some("Anna".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_out_revokes_the_key_and_forgets_it() {
+        let fake = FakeInstance::builtin();
+        let store = MemoryStore::default();
+        store.save(&stored()).unwrap();
+
+        sign_out(Some(&fake), &store).await.unwrap();
+
+        assert_eq!(fake.call_count(CallKind::SignOut), 1);
+        assert_eq!(fake.api_key(), None);
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn sign_out_works_offline() {
+        let fake = FakeInstance::builtin();
+        fake.fail_next(CallKind::SignOut, InstanceError::Network("offline".into()));
+        let store = MemoryStore::default();
+        store.save(&stored()).unwrap();
+
+        sign_out(Some(&fake), &store).await.unwrap();
+        assert!(store.load().unwrap().is_none());
+
+        // Nothing stored and no client: still fine.
+        sign_out(None, &store).await.unwrap();
     }
 
     #[test]

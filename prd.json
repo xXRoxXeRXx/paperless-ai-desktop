@@ -296,8 +296,8 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 18,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Verified in the browser with the fake adapter (en/de, light/dark). Synchronization does not exist yet, so 'stop Synchronization' on sign-out is for the sync engine story. Not yet run in the Tauri window."
     },
     {
       "id": "US-019",
