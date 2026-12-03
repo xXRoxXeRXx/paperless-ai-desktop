@@ -5,10 +5,12 @@
 
 mod error;
 pub mod fake;
+pub mod http;
 mod types;
 
 pub use error::InstanceError;
 pub use fake::FakeInstance;
+pub use http::HttpInstanceClient;
 pub use types::{
     ArchiveInfo, ArchiveMode, DocumentPage, DocumentRow, SessionInfo, SessionUser, SignInResult,
     UploadResult, UploadStatus,
@@ -35,8 +37,12 @@ pub trait InstanceClient: Send + Sync {
     ) -> Result<SignInResult, InstanceError>;
 
     /// `POST /api/auth/token` with the ticket of a [`SignInResult::TwoFactor`] answer and the code.
-    async fn sign_in_ticket(&self, ticket: &str, code: &str)
-        -> Result<SignInResult, InstanceError>;
+    async fn sign_in_ticket(
+        &self,
+        ticket: &str,
+        code: &str,
+        device_name: &str,
+    ) -> Result<SignInResult, InstanceError>;
 
     /// `DELETE /api/auth/token`: revokes the API Key the client uses.
     async fn sign_out(&self) -> Result<(), InstanceError>;

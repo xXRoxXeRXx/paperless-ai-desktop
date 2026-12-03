@@ -17,6 +17,7 @@
 - DB conventions: timestamps are Unix ms INTEGER (`db::now_ms()`, `db::time::to_ms`), except `sync_state.remote_index_synced_at` (TEXT cursor for `modifiedFrom`). Document ids are i64. Local File paths are stored relative to their Watched Folder with `/`. Single-row tables use `id INTEGER PRIMARY KEY CHECK (id = 1)`. Repos: `db::folders`, `db::remote_checksums` (upsert_many/delete_not_in/find_document_by_sha256/clear), `db::local_files` (upsert_discovered resets a changed file to pending but keeps linked_document_id/last_uploaded_sha256; mark_synchronized/mark_duplicate/mark_failed/schedule_retry/retry_failed/list_due_pending/counts_by_folder/delete_all), `db::sync_state`, `db::account_binding`. Row structs derive `Serialize` with camelCase for the frontend.
 - Large id lists in SQL: bind one JSON array and use `json_each(?)` instead of one placeholder per id (SQLite caps bound parameters).
 - Instance API: `instance::InstanceClient` (async_trait, dyn-safe: use `Arc<dyn InstanceClient>`), types in `instance::types` deserialize the Paperless-AI JSON directly (camelCase; DocumentRow keeps snake `original_sha256`). `instance::FakeInstance::builtin()/companion()` starts signed in as `anna` / `correct horse`; builders with_two_factor/with_office_documents/with_page_size/signed_out; `add_document(sha)`, `delete_document`, `now()` (a modifiedFrom value), `fail_next(CallKind, err)`, `calls()`, `call_count(kind)`. `InstanceError::is_transient()` = Network/RateLimited/Server.
+- HTTP client: `instance::HttpInstanceClient::new(base_url, api_key)` (reqwest 0.13, rustls + platform verifier via feature `rustls`, aws-lc-rs builds on Windows). Requests go through `request()` (adds sensitive x-api-key) and `send`/`send_json`, which map statuses in `map_status` (error body `{error, code}`). Sign-in stores the new key on the client, sign-out clears it. Tests: wiremock 0.6 `MockServer` + `ResponseTemplate`; a dropped MockServer keeps listening (pooled), so for "unreachable" bind and drop a `std::net::TcpListener` to get a closed port.
 - Paperless-AI source for API shapes: shallow-clone clusterzx/paperless-ai into the scratchpad; `src/shared/api.ts` (types), `src/server/routes/{documents,archive,appToken,system}.ts`.
 - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; avoid it for source files.
 
@@ -109,4 +110,16 @@ Entry format, appended once per iteration:
 - Correction to US-007: `/api/session` → `user` has a numeric `id` (plus username, displayName); account_binding.user_id (TEXT) can store it as a string.
 - Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/lib.rs, src-tauri/src/instance/{mod.rs,types.rs,error.rs,fake.rs}
 - Open: the reqwest implementation is US-010; the minimum-version check (VersionTooOld) belongs to the connect story.
+---
+
+## 2026-12-03 – US-010 HTTP client: session, sign-in and sign-out
+- src-tauri/src/instance/http.rs: HttpInstanceClient (reqwest 0.13 rustls, User-Agent Paperless-AI-Desktop/<version>, redirects off, connect 15 s / read 120 s timeouts), API Key in a RwLock, sent as sensitive x-api-key, redacted in Debug; no logging.
+- get_session checks the version: check_version()/MIN_INSTANCE_VERSION 4.9.0 with lenient semver parsing (v-prefix, 2-part versions; 4.9.0-rc < 4.9.0; unparsable = too old).
+- sign_in / sign_in_ticket: POST /api/auth/token with deviceName and scopes [read, write, upload] (+ code / ticket); untagged answer -> Token or TwoFactor. sign_out: DELETE /api/auth/token, then forgets the key (keeps it when the call fails).
+- Status mapping: 401 Unauthorized / 403 Forbidden with {code, message} from the body, 404 NotFound, 409 not_supported_by_backend NotSupported, 415 UnsupportedFile, 429 RateLimited (Retry-After seconds), 5xx Server, 3xx and others Other; transport errors Network (URL stripped).
+- Trait: sign_in_ticket(ticket, code, device_name); fake records device_name.
+- Deps: reqwest 0.13 (default-features off; rustls, json, http2, charset, system-proxy), semver 1; dev: wiremock 0.6.
+- 84 Rust tests (21 new mock-server tests incl. 2FA, ticket expired, password login disabled, 401, 429 with and without Retry-After, redirect not followed, key never in errors).
+- Files: src-tauri/Cargo.toml, Cargo.lock, src-tauri/src/instance/{mod.rs,fake.rs,http.rs}
+- Open: upload/version/list methods are stubs returning Other until US-011/US-012. CI on Linux/macOS builds aws-lc-sys for the first time: check the next run.
 ---

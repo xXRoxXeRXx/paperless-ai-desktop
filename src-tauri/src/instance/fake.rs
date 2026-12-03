@@ -55,6 +55,7 @@ pub enum Call {
     },
     SignInTicket {
         ticket: String,
+        device_name: String,
     },
     SignOut,
     Upload {
@@ -431,9 +432,11 @@ impl InstanceClient for FakeInstance {
         &self,
         ticket: &str,
         code: &str,
+        device_name: &str,
     ) -> Result<SignInResult, InstanceError> {
         let mut state = self.begin(Call::SignInTicket {
             ticket: ticket.to_owned(),
+            device_name: device_name.to_owned(),
         })?;
         let Some(position) = state.tickets.iter().position(|known| known == ticket) else {
             return Err(InstanceError::Unauthorized {
@@ -938,14 +941,20 @@ mod tests {
             panic!("expected a two-factor ticket");
         };
 
-        let wrong = fake.sign_in_ticket(&ticket, "000000").await.unwrap_err();
+        let wrong = fake
+            .sign_in_ticket(&ticket, "000000", "pc")
+            .await
+            .unwrap_err();
         assert_eq!(wrong.code(), Some("second_factor"));
 
-        let result = fake.sign_in_ticket(&ticket, "123456").await.unwrap();
+        let result = fake.sign_in_ticket(&ticket, "123456", "pc").await.unwrap();
         assert!(matches!(result, SignInResult::Token { .. }));
 
         // A ticket works once.
-        let reused = fake.sign_in_ticket(&ticket, "123456").await.unwrap_err();
+        let reused = fake
+            .sign_in_ticket(&ticket, "123456", "pc")
+            .await
+            .unwrap_err();
         assert_eq!(reused.code(), Some("ticket_expired"));
     }
 
@@ -974,7 +983,10 @@ mod tests {
             panic!("expected a two-factor ticket");
         };
         fake.expire_tickets();
-        let error = fake.sign_in_ticket(&ticket, "123456").await.unwrap_err();
+        let error = fake
+            .sign_in_ticket(&ticket, "123456", "pc")
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), Some("ticket_expired"));
     }
 

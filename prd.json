@@ -164,8 +164,8 @@
         "Tests pass"
       ],
       "priority": 10,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Trait change: sign_in_ticket now takes device_name (the server accepts deviceName/scopes on the ticket step). upload/upload_version/list_documents/list_document_ids return Other(\"not implemented in the HTTP client yet\") until US-011/US-012."
     },
     {
       "id": "US-011",
