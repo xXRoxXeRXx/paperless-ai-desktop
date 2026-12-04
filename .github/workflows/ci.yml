@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  # The release workflow runs the same checks before it builds installers.
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

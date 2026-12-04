@@ -229,6 +229,8 @@ mod tests {
         use base64::Engine;
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // The release build signs the updater artifacts and writes latest.json only with this.
+        assert_eq!(config["bundle"]["createUpdaterArtifacts"], true);
         let updater = &config["plugins"]["updater"];
         assert_eq!(
             updater["endpoints"],
