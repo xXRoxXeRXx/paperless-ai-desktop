@@ -111,7 +111,7 @@ npm run check && npm test
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Releases: bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, then push a tag `v<version>`. The release workflow builds the installers and a signed `latest.json` into a draft GitHub Release; publish the draft to ship the update. It needs the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Releases: bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, then push a tag `v<version>`. The release workflow builds the installers and a signed `latest.json` into a draft GitHub Release; publish the draft to ship the update. It needs the repository secret `TAURI_SIGNING_PRIVATE_KEY` (the updater's private key). Add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` only if that key has a password: GitHub refuses empty secrets, and a missing one reads as an empty password.
 
 ## License
 

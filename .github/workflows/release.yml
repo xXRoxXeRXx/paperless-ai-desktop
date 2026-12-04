@@ -4,8 +4,8 @@ name: Release
 # signed updater artifacts and latest.json to a draft GitHub Release. The maintainer reviews the
 # draft and publishes it; only then does the in-app updater (latest/download/latest.json) see it.
 #
-# Secrets: TAURI_SIGNING_PRIVATE_KEY (required) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (may be
-# empty). Installers are not code-signed or notarized (PRD non-goal).
+# Secrets: TAURI_SIGNING_PRIVATE_KEY (required) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (only for a
+# key with a password; GitHub refuses empty secrets, and a missing one reads as ""). Installers are not code-signed or notarized (PRD non-goal).
 
 on:
   push:

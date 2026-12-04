@@ -698,7 +698,7 @@
       ],
       "priority": 43,
       "passes": true,
-      "notes": "release.yml not yet run on GitHub (branch is local). Before the first tag: add the secrets TAURI_SIGNING_PRIVATE_KEY (content of %USERPROFILE%\\.tauri\\paperless-ai-desktop.key) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (empty), and check the first draft release (assets per OS, latest.json with darwin/linux/windows entries). THIRD-PARTY-NOTICES (licence texts) still not bundled."
+      "notes": "release.yml not yet run on GitHub (branch is local). Before the first tag: add the secrets TAURI_SIGNING_PRIVATE_KEY (content of %USERPROFILE%\\.tauri\\paperless-ai-desktop.key) (no password secret: GitHub refuses empty values, a missing secret reads as empty), and check the first draft release (assets per OS, latest.json with darwin/linux/windows entries). THIRD-PARTY-NOTICES (licence texts) still not bundled."
     },
     {
       "id": "US-044",
