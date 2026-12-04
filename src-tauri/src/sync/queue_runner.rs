@@ -179,7 +179,9 @@ async fn run_block(
             };
             let context = context.clone();
             let progress = progress.clone();
+            let tracked = context.control.track_file();
             running.spawn(async move {
+                let _tracked = tracked;
                 progress.started(&file.relative_path);
                 let outcome = process_file(&context, mode, &folder_path, &file).await;
                 let uploaded = match &outcome {

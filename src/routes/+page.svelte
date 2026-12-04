@@ -14,6 +14,8 @@
   import { SettingsController } from "#lib/settings/settings-controller.svelte.ts";
   import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
   import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
+  import UpdateDialog from "#lib/update/UpdateDialog.svelte";
+  import { UpdateController } from "#lib/update/update-controller.svelte.ts";
 
   const app = new AppController(desktopAdapter);
   const connect = new ConnectController(desktopAdapter);
@@ -25,15 +27,25 @@
   const activity = new ActivityController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);
+  const updates = new UpdateController(desktopAdapter);
   let settingsOpen = $state(false);
 
   onMount(() => {
+    let stopped = false;
+    let stopUpdates = () => {};
     // Language, theme and accent apply before the first screen shows, also on the connect screen.
-    void settings.load();
+    // Updates are checked once the stored setting is known: at start, then every 24 hours.
+    void settings.load().then(() => {
+      if (!stopped) stopUpdates = updates.start(() => settings.preferences.checkForUpdates);
+    });
     const stopThemeWatch = settings.watchSystemTheme();
     void app.load();
     void signIn.load();
-    return stopThemeWatch;
+    return () => {
+      stopped = true;
+      stopThemeWatch();
+      stopUpdates();
+    };
   });
 </script>
 
@@ -41,6 +53,7 @@
   <SettingsScreen
     controller={settings}
     {about}
+    {updates}
     account={app.account}
     signingOut={app.signingOut}
     onSignOut={async () => {
@@ -76,4 +89,8 @@
   {/if}
 {:else}
   <div class="min-h-screen bg-canvas" aria-busy="true"></div>
+{/if}
+
+{#if updates.dialogOpen}
+  <UpdateDialog controller={updates} />
 {/if}

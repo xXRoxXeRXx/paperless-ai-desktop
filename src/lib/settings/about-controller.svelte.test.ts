@@ -16,6 +16,7 @@ import {
   loadLicenseList,
   REPOSITORY_URL,
 } from "./about-controller.svelte";
+import { UpdateController } from "../update/update-controller.svelte";
 import SettingsScreen from "./SettingsScreen.svelte";
 import { SettingsController } from "./settings-controller.svelte";
 
@@ -144,7 +145,8 @@ describe("SettingsScreen account and about", () => {
     await controller.load();
     const about = new AboutController(fake, async () => licenses);
     const onSignOut = vi.fn();
-    render(SettingsScreen, { controller, about, account: ACCOUNT, signingOut, onSignOut });
+    const updates = new UpdateController(fake);
+    render(SettingsScreen, { controller, about, updates, account: ACCOUNT, signingOut, onSignOut });
     return { about, onSignOut };
   }
 
@@ -212,5 +214,35 @@ describe("SettingsScreen account and about", () => {
     await waitFor(() => expect(screen.getByTestId("settings-instance-version")).toHaveTextContent(de.settings_about_unknown));
     await fireEvent.click(screen.getByTestId("settings-repository"));
     expect(await screen.findByTestId("settings-open-failed")).toHaveTextContent(de.settings_about_open_failed);
+  });
+
+  it("checks for updates on request and turns the automatic check off", async () => {
+    await locale.set("en");
+    const fake = signedInFake();
+    await renderWith(fake);
+    expect(screen.getByTestId("settings-updates-status")).toHaveTextContent(en.settings_updates_none);
+    await fireEvent.click(screen.getByRole("button", { name: en.settings_updates_check }));
+    await waitFor(() => expect(screen.getByTestId("settings-updates-status")).toHaveTextContent(en.settings_updates_current));
+
+    const toggle = screen.getByRole("switch", { name: en.settings_updates_auto });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(en.settings_updates_auto_hint);
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(fake.state.preferences.checkForUpdates).toBe(false));
+  });
+
+  it("names an available version in German and opens the dialog again", async () => {
+    await locale.set("de");
+    const fake = signedInFake({ availableUpdate: { version: "0.2.0", notes: "", date: null } });
+    const controller = new SettingsController(fake, document.createElement("html"));
+    fake.state.preferences.language = "de";
+    await controller.load();
+    const updates = new UpdateController(fake);
+    await updates.check();
+    updates.later();
+    render(SettingsScreen, { controller, about: new AboutController(fake), updates, account: ACCOUNT });
+    expect(screen.getByTestId("settings-updates-status")).toHaveTextContent("Version 0.2.0 ist verfügbar.");
+    await fireEvent.click(screen.getByRole("button", { name: de.settings_updates_show }));
+    expect(updates.dialogOpen).toBe(true);
   });
 });

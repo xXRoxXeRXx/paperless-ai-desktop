@@ -13,13 +13,16 @@
   import { _ } from "svelte-i18n";
   import type { Account, AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
   import { type AboutController, displayUrl, REPOSITORY_URL } from "./about-controller.svelte";
+  import type { UpdateController } from "../update/update-controller.svelte";
   import LicenseList from "./LicenseList.svelte";
+  import SwitchRow from "./SwitchRow.svelte";
   import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, MAX_PARALLELISM, MIN_PARALLELISM, THEME_OPTIONS } from "./preferences";
   import type { SettingsController } from "./settings-controller.svelte";
 
   let {
     controller,
     about,
+    updates,
     account,
     signingOut = false,
     onSignOut,
@@ -27,6 +30,7 @@
   }: {
     controller: SettingsController;
     about: AboutController;
+    updates: UpdateController;
     account: Account;
     signingOut?: boolean;
     onSignOut?: () => void;
@@ -221,28 +225,14 @@
           </div>
           <p class="hint mt-2">{$_("settings_parallelism_hint")}</p>
         </fieldset>
-        <label class="flex cursor-pointer items-start gap-4 border-t border-border p-4">
-          <span class="min-w-0 flex-1">
-            <span class="label block" id="settings-start-with-system">{$_("settings_start_with_system")}</span>
-            <span class="hint mt-1 block" id="settings-start-with-system-hint">
-              {$_("settings_start_with_system_hint")}
-            </span>
-          </span>
-          <input
-            class="peer sr-only"
-            type="checkbox"
-            role="switch"
-            checked={controller.preferences.startWithSystem}
-            aria-labelledby="settings-start-with-system"
-            aria-describedby="settings-start-with-system-hint"
-            onchange={(event) => controller.update({ startWithSystem: event.currentTarget.checked })}
-            data-testid="settings-start-with-system"
-          />
-          <span
-            class="relative mt-0.5 h-6 w-10 shrink-0 rounded-full border border-border-strong bg-surface-3 transition-colors peer-checked:border-accent peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent after:absolute after:top-0.5 after:left-0.5 after:size-[18px] after:rounded-full after:bg-surface after:shadow-xs dark:after:bg-fg after:transition-transform peer-checked:after:translate-x-4"
-            aria-hidden="true"
-          ></span>
-        </label>
+        <SwitchRow
+          class="border-t border-border"
+          id="settings-start-with-system"
+          title={$_("settings_start_with_system")}
+          hint={$_("settings_start_with_system_hint")}
+          checked={controller.preferences.startWithSystem}
+          onChange={(checked) => controller.update({ startWithSystem: checked })}
+        />
       </div>
     </section>
 
@@ -283,10 +273,52 @@
             </dd>
           </div>
           <div class={row}>
+            <dt class={term}>{$_("settings_updates")}</dt>
+            <dd class="{value} flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <span class="min-w-0 flex-1 text-muted" aria-live="polite" data-testid="settings-updates-status">
+                {#if updates.lastCheck === "available" && updates.available}
+                  <span class="font-medium text-fg">
+                    {$_("settings_updates_available", { values: { version: updates.available.version } })}
+                  </span>
+                {:else if updates.lastCheck === "current"}
+                  {$_("settings_updates_current")}
+                {:else if updates.lastCheck === "failed"}
+                  {$_("settings_updates_failed")}
+                {:else}
+                  {$_("settings_updates_none")}
+                {/if}
+              </span>
+              {#if updates.lastCheck === "available" && updates.available}
+                <button class="btn btn-primary" type="button" onclick={() => updates.show()}>
+                  {$_("settings_updates_show")}
+                </button>
+              {:else}
+                <button
+                  class="btn btn-secondary"
+                  type="button"
+                  disabled={updates.checking}
+                  onclick={() => updates.check()}
+                  data-testid="settings-updates-check"
+                >
+                  {#if updates.checking}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{/if}
+                  {$_("settings_updates_check")}
+                </button>
+              {/if}
+            </dd>
+          </div>
+          <div class={row}>
             <dt class={term}>{$_("settings_about_license")}</dt>
             <dd class={value}>{$_("settings_about_license_value")}</dd>
           </div>
         </dl>
+        <SwitchRow
+          class="border-t border-border"
+          id="settings-check-for-updates"
+          title={$_("settings_updates_auto")}
+          hint={$_("settings_updates_auto_hint")}
+          checked={controller.preferences.checkForUpdates}
+          onChange={(checked) => controller.update({ checkForUpdates: checked })}
+        />
         <div class="border-t border-border">
           <button
             class="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/70 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"

@@ -13,6 +13,8 @@ pub const THEME_SETTING: &str = "ui.theme";
 pub const ACCENT_SETTING: &str = "ui.accent";
 /// Start with the system (login item), on unless the user turned it off.
 pub const START_WITH_SYSTEM_SETTING: &str = "app.start_with_system";
+/// Check for updates at start and every 24 hours, on unless the user turned it off.
+pub const CHECK_FOR_UPDATES_SETTING: &str = "app.check_for_updates";
 
 /// UI language: the system's, or a fixed one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -54,6 +56,8 @@ pub struct Preferences {
     pub upload_parallelism: u8,
     /// Start hidden in the tray when the user signs in to the computer.
     pub start_with_system: bool,
+    /// Check for updates at start and every 24 hours.
+    pub check_for_updates: bool,
 }
 
 impl Default for Preferences {
@@ -64,6 +68,7 @@ impl Default for Preferences {
             accent: Accent::default(),
             upload_parallelism: crate::sync::queue_runner::DEFAULT_UPLOAD_PARALLELISM as u8,
             start_with_system: true,
+            check_for_updates: true,
         }
     }
 }
@@ -83,11 +88,8 @@ pub async fn load(pool: &SqlitePool) -> Preferences {
         theme: read(pool, THEME_SETTING).await,
         accent: read(pool, ACCENT_SETTING).await,
         upload_parallelism: upload_parallelism(pool).await as u8,
-        start_with_system: settings::get(pool, START_WITH_SYSTEM_SETTING)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(true),
+        start_with_system: read_flag(pool, START_WITH_SYSTEM_SETTING).await,
+        check_for_updates: read_flag(pool, CHECK_FOR_UPDATES_SETTING).await,
     }
 }
 
@@ -113,7 +115,22 @@ pub async fn save(pool: &SqlitePool, preferences: &Preferences) -> Result<(), Pr
         &preferences.start_with_system,
     )
     .await?;
+    settings::set(
+        pool,
+        CHECK_FOR_UPDATES_SETTING,
+        &preferences.check_for_updates,
+    )
+    .await?;
     Ok(())
+}
+
+/// A switch that is on unless stored as off.
+async fn read_flag(pool: &SqlitePool, key: &str) -> bool {
+    settings::get(pool, key)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(true)
 }
 
 async fn read<T: DeserializeOwned + Default>(pool: &SqlitePool, key: &str) -> T {
@@ -140,6 +157,7 @@ mod tests {
                 accent: Accent::Iris,
                 upload_parallelism: 3,
                 start_with_system: true,
+                check_for_updates: true,
             }
         );
     }
@@ -153,6 +171,7 @@ mod tests {
             accent: Accent::Orange,
             upload_parallelism: 8,
             start_with_system: false,
+            check_for_updates: false,
         };
         save(&pool, &chosen).await.unwrap();
         assert_eq!(load(&pool).await, chosen);
@@ -189,6 +208,7 @@ mod tests {
             .unwrap();
         let loaded = load(&pool).await;
         assert!(loaded.start_with_system, "unreadable means on");
+        assert!(loaded.check_for_updates);
         assert_eq!(loaded.theme, Theme::System);
         assert_eq!(loaded.accent, Accent::Iris);
     }
@@ -203,7 +223,8 @@ mod tests {
                 "theme": "system",
                 "accent": "iris",
                 "uploadParallelism": 3,
-                "startWithSystem": true
+                "startWithSystem": true,
+                "checkForUpdates": true
             })
         );
     }

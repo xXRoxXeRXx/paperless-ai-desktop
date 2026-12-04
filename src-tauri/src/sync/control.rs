@@ -13,7 +13,7 @@
 
 use crate::db::sync_state;
 use sqlx::SqlitePool;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -28,6 +28,23 @@ pub struct SyncControl {
 struct Inner {
     paused: AtomicBool,
     wake: Notify,
+    /// Local Files being worked on right now (hash, upload, outcome).
+    running: AtomicUsize,
+    /// Signalled when `running` drops to zero.
+    idle: Notify,
+}
+
+/// Counts one running Local File until dropped (see [`SyncControl::track_file`]).
+pub struct RunningFile {
+    inner: Arc<Inner>,
+}
+
+impl Drop for RunningFile {
+    fn drop(&mut self) {
+        if self.inner.running.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.inner.idle.notify_waiters();
+        }
+    }
 }
 
 impl SyncControl {
@@ -65,6 +82,36 @@ impl SyncControl {
         self.inner.wake.notify_one();
     }
 
+    /// Marks a Local File as running until the returned guard is dropped.
+    pub fn track_file(&self) -> RunningFile {
+        self.inner.running.fetch_add(1, Ordering::SeqCst);
+        RunningFile {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Number of Local Files being worked on right now.
+    pub fn running_files(&self) -> usize {
+        self.inner.running.load(Ordering::SeqCst)
+    }
+
+    /// Waits until no Local File is running, at most `timeout`. Returns whether it got there.
+    pub async fn wait_until_idle(&self, timeout: Duration) -> bool {
+        let wait = async {
+            loop {
+                let notified = self.inner.idle.notified();
+                tokio::pin!(notified);
+                // Registered before the check, so a file finishing in between is not missed.
+                notified.as_mut().enable();
+                if self.running_files() == 0 {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(timeout, wait).await.is_ok()
+    }
+
     /// Waits for `timeout` or until [`Self::wake`] is called, whichever comes first. A wake-up
     /// that came while nobody waited is kept for the next wait.
     pub async fn wait(&self, timeout: Duration) {
@@ -100,6 +147,28 @@ mod tests {
         let pool = db::open(&path).await.unwrap();
         assert!(!SyncControl::load(&pool).await.unwrap().is_paused());
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn waits_until_running_files_finish() {
+        let control = SyncControl::default();
+        assert!(control.wait_until_idle(Duration::from_millis(10)).await);
+
+        let first = control.track_file();
+        let second = control.track_file();
+        assert_eq!(control.running_files(), 2);
+        assert!(!control.wait_until_idle(Duration::from_millis(30)).await);
+
+        let waiter = {
+            let control = control.clone();
+            tokio::spawn(async move { control.wait_until_idle(Duration::from_secs(5)).await })
+        };
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished(), "one file still runs");
+        drop(second);
+        assert!(waiter.await.unwrap());
+        assert_eq!(control.running_files(), 0);
     }
 
     #[tokio::test]

@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
 
 /** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
@@ -174,7 +176,24 @@ export interface Preferences {
   uploadParallelism: number;
   /** Start hidden in the tray when the user signs in to the computer (on by default). */
   startWithSystem: boolean;
+  /** Check for updates at start and every 24 hours (on by default). */
+  checkForUpdates: boolean;
 }
+
+/** A newer version announced by the GitHub Releases `latest.json`. */
+export interface AvailableUpdate {
+  version: string;
+  /** The release notes; empty when the release has none. */
+  notes: string;
+  /** Publish date as RFC 3339 text, when the release names one. */
+  date: string | null;
+}
+
+/** Progress of downloading an update. */
+export type UpdateDownloadEvent =
+  | { kind: "started"; contentLength: number | null }
+  | { kind: "progress"; chunkLength: number }
+  | { kind: "finished" };
 
 /** What happened to a Local File (Rust `db::activity::ActivityKind`). */
 export type ActivityKind = "uploaded" | "duplicate" | "versionUploaded" | "failed";
@@ -270,6 +289,19 @@ export interface DesktopAdapter {
   getInstanceInfo(): Promise<InstanceInfo>;
   /** Opens the app's source repository in the browser. */
   openRepository(): Promise<void>;
+  /** Asks GitHub Releases for a newer version; `null` when this one is the latest. */
+  checkForUpdate(): Promise<AvailableUpdate | null>;
+  /**
+   * Pauses Synchronization for the update and waits until running uploads finish (rejects after
+   * five minutes). Remembers whether it ran, so the restarted app resumes it.
+   */
+  prepareUpdate(): Promise<void>;
+  /** Downloads and installs the update found by the last `checkForUpdate`. */
+  installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void>;
+  /** The update did not install: resumes Synchronization if `prepareUpdate` paused it. */
+  abandonUpdate(): Promise<void>;
+  /** Restarts the app (into the installed update). */
+  relaunch(): Promise<void>;
   /** Every Failed Synchronization, most recent first. */
   listFailedSynchronizations(): Promise<FailedSynchronization[]>;
   /** Puts the given Failed Synchronizations (all without `ids`) back in the queue; returns how many. */
@@ -403,6 +435,38 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   openRepository(): Promise<void> {
     return invoke<void>("open_repository");
   }
+
+  async checkForUpdate(): Promise<AvailableUpdate | null> {
+    const update = await check();
+    // Only the latest answer is kept; its Rust resource is released when it is replaced.
+    void this.#pendingUpdate?.close();
+    this.#pendingUpdate = update;
+    if (!update) return null;
+    return { version: update.version, notes: update.body?.trim() ?? "", date: update.date ?? null };
+  }
+
+  prepareUpdate(): Promise<void> {
+    return invoke<void>("prepare_update");
+  }
+
+  async installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
+    if (!this.#pendingUpdate) throw new Error("no update to install: check for updates first");
+    await this.#pendingUpdate.downloadAndInstall((event) => {
+      if (event.event === "Started") onEvent({ kind: "started", contentLength: event.data.contentLength ?? null });
+      else if (event.event === "Progress") onEvent({ kind: "progress", chunkLength: event.data.chunkLength });
+      else onEvent({ kind: "finished" });
+    });
+  }
+
+  abandonUpdate(): Promise<void> {
+    return invoke<void>("abandon_update");
+  }
+
+  relaunch(): Promise<void> {
+    return relaunch();
+  }
+
+  #pendingUpdate: Update | null = null;
 
   listFailedSynchronizations(): Promise<FailedSynchronization[]> {
     return invoke<FailedSynchronization[]>("list_failed_synchronizations");

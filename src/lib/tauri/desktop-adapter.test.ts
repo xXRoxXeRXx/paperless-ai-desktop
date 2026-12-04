@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const tauri = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn() }));
+const tauri = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn(), check: vi.fn(), relaunch: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.open }));
+vi.mock("@tauri-apps/plugin-updater", () => ({ check: tauri.check }));
+vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: tauri.relaunch }));
 
 import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
 import {
@@ -240,6 +242,38 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("get_archive_mode");
   });
 
+  it("checks, installs and restarts through the updater and process plugins", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.check.mockResolvedValueOnce(null);
+    await expect(adapter.checkForUpdate()).resolves.toBeNull();
+    await expect(adapter.installUpdate(() => {})).rejects.toThrow("check for updates first");
+
+    const close = vi.fn().mockResolvedValue(undefined);
+    const downloadAndInstall = vi.fn(async (onEvent: (event: unknown) => void) => {
+      onEvent({ event: "Started", data: { contentLength: 10 } });
+      onEvent({ event: "Progress", data: { chunkLength: 10 } });
+      onEvent({ event: "Finished" });
+    });
+    tauri.check.mockResolvedValueOnce({ version: "0.2.0", body: " Notes \n", date: undefined, downloadAndInstall, close });
+    await expect(adapter.checkForUpdate()).resolves.toEqual({ version: "0.2.0", notes: "Notes", date: null });
+
+    const events: unknown[] = [];
+    await adapter.installUpdate((event) => events.push(event));
+    expect(events).toEqual([{ kind: "started", contentLength: 10 }, { kind: "progress", chunkLength: 10 }, { kind: "finished" }]);
+
+    tauri.check.mockResolvedValueOnce(null);
+    await adapter.checkForUpdate();
+    expect(close, "the previous answer is released").toHaveBeenCalledOnce();
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.prepareUpdate();
+    expect(tauri.invoke).toHaveBeenCalledWith("prepare_update");
+    await adapter.abandonUpdate();
+    expect(tauri.invoke).toHaveBeenCalledWith("abandon_update");
+    await adapter.relaunch();
+    expect(tauri.relaunch).toHaveBeenCalledOnce();
+  });
+
   it("reads the Instance info and opens the repository through commands", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.invoke.mockResolvedValue({ archiveMode: "paperless", version: "4.9.0" });
@@ -281,7 +315,7 @@ describe("TauriDesktopAdapter", () => {
 
   it("reads and stores the preferences through commands", async () => {
     const adapter = new TauriDesktopAdapter();
-    const preferences = { language: "de", theme: "dark", accent: "green", uploadParallelism: 5, startWithSystem: true } as const;
+    const preferences = { language: "de", theme: "dark", accent: "green", uploadParallelism: 5, startWithSystem: true, checkForUpdates: true } as const;
     tauri.invoke.mockResolvedValue(preferences);
     await expect(adapter.getPreferences()).resolves.toEqual(preferences);
     expect(tauri.invoke).toHaveBeenCalledWith("get_preferences");

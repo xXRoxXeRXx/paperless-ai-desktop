@@ -13,6 +13,8 @@ import type {
   FailedSynchronization,
   InstanceCheck,
   InstanceInfo,
+  AvailableUpdate,
+  UpdateDownloadEvent,
   PasswordSignIn,
   Preferences,
   RevealOutcome,
@@ -202,6 +204,16 @@ export interface FakeDesktopState {
   preferences: Preferences;
   /** The system refuses to change the login item ("Start with the system"). */
   loginItemRefused: boolean;
+  /** What the next update check finds; `null` = this version is the latest. */
+  availableUpdate: AvailableUpdate | null;
+  /** Number of update checks, for tests. */
+  updateChecks: number;
+  /** Failures to play: the check, the pause before installing, or the install. */
+  updateCheckFails: boolean;
+  prepareUpdateFails: boolean;
+  updateInstallFails: boolean;
+  /** What happened around an install, in order: `prepared`, `installed`, `abandoned`, `relaunched`. */
+  updateSteps: string[];
   /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
   revealed: number[];
   missingFiles: number[];
@@ -240,6 +252,12 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       openedDocuments: [],
       preferences: { ...DEFAULT_PREFERENCES },
       loginItemRefused: false,
+      availableUpdate: null,
+      updateChecks: 0,
+      updateCheckFails: false,
+      prepareUpdateFails: false,
+      updateInstallFails: false,
+      updateSteps: [],
       revealed: [],
       missingFiles: [],
       watchedFolders: [],
@@ -465,6 +483,53 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   async openRepository(): Promise<void> {
     this.state.repositoryOpened += 1;
   }
+
+  async checkForUpdate(): Promise<AvailableUpdate | null> {
+    await this.delay();
+    this.state.updateChecks += 1;
+    if (this.state.updateCheckFails) throw new Error("latest.json could not be read");
+    return this.state.availableUpdate ? { ...this.state.availableUpdate } : null;
+  }
+
+  /** Like the backend: pauses Synchronization (and remembers to resume it). */
+  async prepareUpdate(): Promise<void> {
+    await this.delay();
+    if (this.state.prepareUpdateFails) throw "uploads are still running";
+    this.state.updateSteps.push("prepared");
+    if (!this.state.syncPaused) {
+      this.#resumeAfterUpdate = true;
+      await this.pauseSync();
+    }
+  }
+
+  /** Plays a download of 3 chunks of 1 MB, then installs. */
+  async installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
+    if (!this.state.availableUpdate) throw new Error("no update to install: check for updates first");
+    const chunk = 1_000_000;
+    onEvent({ kind: "started", contentLength: 3 * chunk });
+    for (let index = 0; index < 3; index += 1) {
+      await this.delay();
+      onEvent({ kind: "progress", chunkLength: chunk });
+      if (this.state.updateInstallFails && index === 1) throw new Error("signature mismatch");
+    }
+    onEvent({ kind: "finished" });
+    await this.delay();
+    this.state.updateSteps.push("installed");
+  }
+
+  async abandonUpdate(): Promise<void> {
+    this.state.updateSteps.push("abandoned");
+    if (this.#resumeAfterUpdate) {
+      this.#resumeAfterUpdate = false;
+      await this.resumeSync();
+    }
+  }
+
+  async relaunch(): Promise<void> {
+    this.state.updateSteps.push("relaunched");
+  }
+
+  #resumeAfterUpdate = false;
 
   async listFailedSynchronizations(): Promise<FailedSynchronization[]> {
     await this.delay();

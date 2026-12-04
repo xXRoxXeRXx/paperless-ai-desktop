@@ -16,6 +16,7 @@ pub mod removable;
 pub mod scanner;
 pub mod sync;
 pub mod tray;
+pub mod update;
 pub mod watched_folders;
 pub mod watcher;
 
@@ -29,6 +30,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(autostart::HIDDEN_ARGUMENT)
@@ -101,7 +104,13 @@ pub fn run() {
                 tray::on_progress(&progress_app, &event);
                 let _ = progress_app.emit(sync::progress::SYNC_PROGRESS_EVENT, event);
             });
-            // Pause/resume: the stored flag survives restarts (sync_state.paused).
+            // Pause/resume: the stored flag survives restarts (sync_state.paused). A sync paused
+            // only to install an update resumes now.
+            if let Err(error) =
+                tauri::async_runtime::block_on(update::resume_after_restart(&scan_pool))
+            {
+                eprintln!("resume after update: {error}");
+            }
             let sync_control =
                 tauri::async_runtime::block_on(sync::control::SyncControl::load(&scan_pool))?;
             app.manage(sync_control.clone());
@@ -162,6 +171,8 @@ pub fn run() {
             commands::get_archive_mode,
             commands::get_instance_info,
             commands::open_repository,
+            commands::prepare_update,
+            commands::abandon_update,
             commands::list_failed_synchronizations,
             commands::retry_failed_synchronizations,
             commands::reveal_local_file,
@@ -211,5 +222,25 @@ mod tests {
         // Hidden until `show_window_unless_hidden` decides, so a start from the login item
         // never flashes the window.
         assert_eq!(config["app"]["windows"][0]["visible"], false);
+    }
+
+    #[test]
+    fn updater_reads_github_releases_with_a_minisign_key() {
+        use base64::Engine;
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = &config["plugins"]["updater"];
+        assert_eq!(
+            updater["endpoints"],
+            serde_json::json!([
+                "https://github.com/xXRoxXeRXx/paperless-ai-desktop/releases/latest/download/latest.json"
+            ])
+        );
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(updater["pubkey"].as_str().unwrap())
+            .unwrap();
+        assert!(String::from_utf8(key)
+            .unwrap()
+            .starts_with("untrusted comment: minisign public key"));
     }
 }

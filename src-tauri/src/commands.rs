@@ -201,6 +201,36 @@ pub(crate) async fn resume(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Before an update installs: pauses Synchronization and waits for running uploads (at most five
+/// minutes). Remembers whether it was running, so the restarted app resumes it.
+#[tauri::command]
+pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
+    let pool = app.state::<SqlitePool>().inner().clone();
+    let control = app.state::<SyncControl>().inner().clone();
+    let result = crate::update::prepare(&pool, &control, crate::update::WAIT_FOR_UPLOADS).await;
+    if control.is_paused() {
+        app.state::<SyncStatusBoard>().set(SyncStatus::Paused);
+    }
+    result.map_err(|error| error.to_string())
+}
+
+/// The update did not install: resumes Synchronization if `prepare_update` paused it.
+#[tauri::command]
+pub async fn abandon_update(app: AppHandle) -> Result<(), String> {
+    let pool = app.state::<SqlitePool>().inner().clone();
+    let control = app.state::<SyncControl>().inner().clone();
+    if crate::update::abandon(&pool, &control)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        let status = app.state::<SyncStatusBoard>();
+        if status.get() == SyncStatus::Paused {
+            status.set(SyncStatus::Synchronized);
+        }
+    }
+    Ok(())
+}
+
 /// Every Failed Synchronization, most recent first.
 #[tauri::command]
 pub async fn list_failed_synchronizations(

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
+import { UpdateController } from "../update/update-controller.svelte";
 import { AboutController } from "./about-controller.svelte";
 import { applyAppearance, DEFAULT_PREFERENCES, effectiveTheme } from "./preferences";
 import SettingsScreen from "./SettingsScreen.svelte";
@@ -65,7 +66,7 @@ describe("SettingsController", () => {
     fakeDarkScheme(false);
     const element = root();
     const fake = new FakeDesktopAdapter({
-      preferences: { language: "de", theme: "dark", accent: "orange", uploadParallelism: 5, startWithSystem: true },
+      preferences: { language: "de", theme: "dark", accent: "orange", uploadParallelism: 5, startWithSystem: true, checkForUpdates: true },
     });
     const controller = new SettingsController(fake, element);
     await controller.load();
@@ -173,7 +174,8 @@ describe("SettingsScreen", () => {
     const onBack = vi.fn();
     const about = new AboutController(fake, async () => ({ rust: [], npm: [] }));
     const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
-    render(SettingsScreen, { controller, about, account, onBack });
+    const updates = new UpdateController(fake);
+    render(SettingsScreen, { controller, about, updates, account, onBack });
     return { element, onBack, controller };
   }
 
@@ -220,7 +222,7 @@ describe("SettingsScreen", () => {
 
     expect(element.dataset.theme).toBe("dark");
     expect(element.dataset.accent).toBe("green");
-    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6, startWithSystem: true });
+    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6, startWithSystem: true, checkForUpdates: true });
     expect(await screen.findByRole("heading", { name: de.settings_title })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: de.settings_theme_dark })).toBeChecked();
   });
