@@ -7,6 +7,7 @@ pub mod file_types;
 pub mod hashing;
 pub mod instance;
 pub mod instance_settings;
+pub mod remote_index;
 pub mod removable;
 pub mod scanner;
 pub mod watched_folders;
@@ -43,6 +44,15 @@ pub fn run() {
             app.manage(volumes.clone());
             // One shared limit of parallel hashes for every caller (the queue runner).
             app.manage(hashing::Hasher::default());
+            // The remote checksum index: refreshed before each full scan (commands::scan_all)
+            // and every 10 minutes while the app runs.
+            let remote_index = remote_index::RemoteIndex::default();
+            app.manage(remote_index.clone());
+            let index_app = app.handle().clone();
+            tauri::async_runtime::spawn(remote_index.run_periodic(scan_pool.clone(), move || {
+                let app = index_app.clone();
+                async move { commands::bound_client(&app).await }
+            }));
             let handle = app.handle().clone();
             let on_change: watched_folders::availability::ChangeListener =
                 std::sync::Arc::new(move || {

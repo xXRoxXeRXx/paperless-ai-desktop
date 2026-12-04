@@ -6,6 +6,7 @@ use crate::credentials::CredentialStore;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use crate::instance_settings;
+use crate::remote_index::RemoteIndex;
 use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
 use crate::watched_folders::availability::FolderAvailability;
@@ -252,15 +253,39 @@ pub fn refresh_at_start(app: &AppHandle) {
     });
 }
 
-/// Watches every Watched Folder and asks the scanner to scan each.
+/// Watches every Watched Folder, then, in the background, refreshes the remote checksum index and
+/// asks the scanner to scan each folder (a full scan). The index comes first, so the files the
+/// scan finds are compared against the current archive.
 async fn scan_all(app: &AppHandle) {
-    let pool = app.state::<SqlitePool>();
+    let pool = app.state::<SqlitePool>().inner().clone();
     if let Err(error) = app.state::<FolderWatcher>().watch_all(&pool).await {
         eprintln!("cannot watch the watched folders: {error}");
     }
-    if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
-        eprintln!("cannot request a scan of the watched folders: {error}");
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(client) = bound_client(&app).await {
+            let index = app.state::<RemoteIndex>().inner().clone();
+            if let Err(error) = index.refresh(&pool, client.as_ref()).await {
+                eprintln!("cannot refresh the remote checksum index: {error}");
+            }
+        }
+        if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
+            eprintln!("cannot request a scan of the watched folders: {error}");
+        }
+    });
+}
+
+/// A client for the stored Account, when the local state is bound to it; `None` when signed out
+/// or while the user has not decided about a different Account.
+pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::InstanceClient>> {
+    let stored = app.state::<SharedCredentialStore>().load().ok()??;
+    let pool = app.state::<SqlitePool>();
+    match binding::status_for(&pool, AccountSummary::from(&stored)).await {
+        Ok(AccountStatus::SignedIn { .. }) => {}
+        _ => return None,
     }
+    let client = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key)).ok()?;
+    Some(Arc::new(client))
 }
 
 /// After a successful sign-in: is the local state the signed-in Account's? Binds it when nothing
