@@ -33,13 +33,16 @@ pub async fn prepare(
     control: &SyncControl,
     wait: Duration,
 ) -> Result<(), UpdateError> {
+    log::info!("update: preparing the install");
     if !control.is_paused() {
         settings::set(pool, RESUME_AFTER_UPDATE_SETTING, &true).await?;
         control.pause(pool).await?;
     }
     if control.wait_until_idle(wait).await {
+        log::info!("update: Synchronization is idle, installing");
         Ok(())
     } else {
+        log::warn!("update: uploads still running after {} s", wait.as_secs());
         Err(UpdateError::UploadsStillRunning)
     }
 }
@@ -51,6 +54,7 @@ pub async fn abandon(pool: &SqlitePool, control: &SyncControl) -> Result<bool, U
         return Ok(false);
     }
     control.resume(pool).await?;
+    log::info!("update: not installed, Synchronization resumed");
     Ok(true)
 }
 
@@ -61,6 +65,7 @@ pub async fn resume_after_restart(pool: &SqlitePool) -> Result<bool, UpdateError
         return Ok(false);
     }
     sync_state::set_paused(pool, false).await?;
+    log::info!("update: installed, Synchronization resumes");
     Ok(true)
 }
 

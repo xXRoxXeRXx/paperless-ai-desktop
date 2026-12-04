@@ -36,12 +36,12 @@ pub fn create_platform_monitor() -> Box<dyn RemovableMediaMonitor> {
 pub async fn run(coordinator: RemovableVolumeCoordinator) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     if let Err(error) = create_platform_monitor().start(tx) {
-        eprintln!("cannot watch for removable drives: {error}");
+        log::warn!("cannot watch for removable drives: {error}");
         return;
     }
     while let Some(event) = rx.recv().await {
         if let Err(error) = coordinator.handle_event(event).await {
-            eprintln!("removable drive: {error}");
+            log::warn!("removable drive: {error}");
         }
     }
 }

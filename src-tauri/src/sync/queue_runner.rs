@@ -22,7 +22,7 @@ use super::{decide, process, Processed};
 use crate::db::{
     folders, local_files, local_files::LocalFile, now_ms, remote_checksums, settings, sync_state,
 };
-use crate::hashing::{HashError, Hasher};
+use crate::hashing::{absolute_path, HashError, Hasher};
 use crate::instance::{ArchiveMode, InstanceClient, InstanceError};
 use crate::instance_settings;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
@@ -91,6 +91,24 @@ pub struct RunSummary {
     pub failed: usize,
 }
 
+impl std::fmt::Display for RunSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} processed ({} uploaded, {}, {} skipped, {} failed)",
+            counted(self.processed, "Local File", "Local Files"),
+            self.uploaded,
+            counted(self.duplicates, "Duplicate", "Duplicates"),
+            self.skipped,
+            self.failed
+        )
+    }
+}
+
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 /// Why a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
@@ -125,22 +143,39 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
     };
     let progress = ProgressTracker::new(context.progress.clone());
     let mut summary = RunSummary::default();
+    // A run that finds nothing due (every few seconds while idle) logs nothing.
+    let mut started = false;
     loop {
         if context.control.is_paused() || sync_state::get(pool).await?.paused {
             progress.idle();
+            if started {
+                log::info!("Synchronization paused: {summary}");
+            }
             return Ok(RunOutcome::Paused(summary));
         }
         let now = now_ms();
         let block = local_files::list_due_pending(pool, now, BLOCK_SIZE).await?;
         if block.is_empty() {
             progress.idle();
+            if started {
+                log::info!("Synchronization finished: {summary}");
+            }
             return Ok(RunOutcome::Idle(summary));
         }
         let due = local_files::count_due_pending(pool, now).await?;
         progress.set_remaining(u64::try_from(due).unwrap_or_default());
+        if !started {
+            started = true;
+            let due = usize::try_from(due).unwrap_or_default();
+            log::info!(
+                "Synchronization started: {} due ({mode:?} archive)",
+                counted(due, "Local File", "Local Files")
+            );
+        }
 
         if let Some(error) = run_block(context, &progress, mode, block, &mut summary).await? {
             progress.idle();
+            log::warn!("Synchronization interrupted ({error}): {summary}");
             return Ok(RunOutcome::Interrupted(error, summary));
         }
     }
@@ -184,6 +219,7 @@ async fn run_block(
                 let _tracked = tracked;
                 progress.started(&file.relative_path);
                 let outcome = process_file(&context, mode, &folder_path, &file).await;
+                log_outcome(&folder_path, &file, &outcome);
                 let uploaded = match &outcome {
                     Ok(FileOutcome::Processed(Processed::Synchronized { .. }, bytes)) => *bytes,
                     _ => 0,
@@ -253,6 +289,11 @@ async fn process_file(
         }
         Err(HashError::Cancelled) => return Ok(FileOutcome::Cancelled),
         Err(HashError::Io(error)) => {
+            log::warn!(
+                "{}: cannot be read, retry in {} s: {error}",
+                absolute_path(folder_path, &file.relative_path).display(),
+                UNREADABLE_DELAY.as_secs()
+            );
             local_files::schedule_retry(
                 pool,
                 file.id,
@@ -292,13 +333,13 @@ async fn process_file(
         Processed::Interrupted(error) if Interruption::of(error) == Some(Interruption::Offline) => {
             // Network error or 5xx: due again after the back-off, never failed (FR-26).
             let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
-            local_files::schedule_retry(
-                pool,
-                file.id,
-                later(backoff(failures)),
-                &error.to_string(),
-            )
-            .await?;
+            let wait = backoff(failures);
+            log::info!(
+                "{}: retry {failures} in {} s",
+                absolute_path(folder_path, &file.relative_path).display(),
+                wait.as_secs()
+            );
+            local_files::schedule_retry(pool, file.id, later(wait), &error.to_string()).await?;
         }
         _ => {}
     }
@@ -306,6 +347,42 @@ async fn process_file(
         processed,
         u64::try_from(hash.size).unwrap_or_default(),
     ))
+}
+
+/// One line per Local File in the log: path, what happened, Document id.
+fn log_outcome(folder_path: &str, file: &LocalFile, outcome: &Result<FileOutcome, sqlx::Error>) {
+    let path = absolute_path(folder_path, &file.relative_path);
+    let path = path.display();
+    match outcome {
+        Ok(FileOutcome::Processed(processed, _)) => match processed {
+            Processed::Synchronized {
+                document_id: Some(id),
+            } => log::info!("{path}: uploaded as Document {id}"),
+            Processed::Synchronized { document_id: None } => {
+                log::info!("{path}: uploaded, the Instance named no Document")
+            }
+            Processed::Duplicate {
+                document_id,
+                uploaded,
+            } => {
+                let source = if *uploaded {
+                    "the Instance"
+                } else {
+                    "the remote checksum index"
+                };
+                log::info!("{path}: Duplicate of Document {document_id} (by {source})");
+            }
+            Processed::Skipped => log::debug!("{path}: unchanged since its last upload"),
+            Processed::Failed { reason } => log::warn!("{path}: failed: {reason}"),
+            Processed::Interrupted(error) => log::warn!("{path}: not sent: {error}"),
+            Processed::FileChanged => log::debug!("{path}: changed since it was hashed, later"),
+            Processed::Cancelled => log::debug!("{path}: its Watched Folder was removed"),
+        },
+        Ok(FileOutcome::Deferred) => log::debug!("{path}: put aside until later"),
+        Ok(FileOutcome::Forgotten) => log::info!("{path}: gone from disk, forgotten locally"),
+        Ok(FileOutcome::Cancelled) => log::debug!("{path}: its Watched Folder was removed"),
+        Err(error) => log::error!("{path}: database error: {error}"),
+    }
 }
 
 fn later(delay: Duration) -> i64 {
@@ -411,15 +488,15 @@ where
     }
     match run_until_idle(&service.with_client(client)).await {
         Ok(outcome) => {
-            if let RunOutcome::Interrupted(error, _) = &outcome {
-                eprintln!("synchronization interrupted: {error}");
-            }
             let (next, wait) = after_run(&outcome, offline_runs);
+            if matches!(outcome, RunOutcome::Interrupted(..)) {
+                log::info!("next attempt in {} s", wait.as_secs());
+            }
             status.set(next);
             wait
         }
         Err(error) => {
-            eprintln!("synchronization failed: {error}");
+            log::error!("Synchronization failed: {error}");
             IDLE_POLL
         }
     }
@@ -917,6 +994,71 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(due, 0);
+    }
+
+    #[tokio::test]
+    async fn the_log_shows_a_whole_run() {
+        crate::logging::capture::install();
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        fixture.add("log-run/a.pdf", b"log run a").await;
+        fixture.add("log-run/b.pdf", b"log run b").await;
+        fixture.add("log-run/c.pdf", b"log run c").await;
+        fixture.add("log-run/known.pdf", b"log run known").await;
+        fixture.add("log-run/letter.docx", b"office is off").await;
+        let known = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(b"log run known")
+        );
+        let existing = fixture.fake.add_document(&known);
+        crate::remote_index::refresh(&fixture.pool, fixture.fake.as_ref())
+            .await
+            .unwrap();
+
+        run_until_idle(&fixture.context()).await.unwrap();
+
+        let lines = crate::logging::capture::lines();
+        let position = |needle: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("no line with {needle:?} in {lines:#?}"))
+        };
+        let folder = fixture.dir.path().display().to_string();
+        let file_line = |relative: &str| {
+            let path = crate::hashing::absolute_path(&folder, relative)
+                .display()
+                .to_string();
+            let index = position(&path);
+            (index, lines[index].clone())
+        };
+        let start = position("Synchronization started: 5 Local Files due");
+        let files = [
+            file_line("log-run/a.pdf"),
+            file_line("log-run/b.pdf"),
+            file_line("log-run/c.pdf"),
+            file_line("log-run/known.pdf"),
+            file_line("log-run/letter.docx"),
+        ];
+        let end = position(
+            "Synchronization finished: 5 Local Files processed \
+             (3 uploaded, 1 Duplicate, 0 skipped, 1 failed)",
+        );
+        for (index, line) in &files {
+            assert!(start < *index && *index < end, "{line} outside the run");
+        }
+        assert!(
+            files[0].1.contains("uploaded as Document"),
+            "{}",
+            files[0].1
+        );
+        assert!(
+            files[3]
+                .1
+                .contains(&format!("Duplicate of Document {existing}")),
+            "{}",
+            files[3].1
+        );
+        assert!(files[4].1.contains("failed:"), "{}", files[4].1);
     }
 
     #[tokio::test]

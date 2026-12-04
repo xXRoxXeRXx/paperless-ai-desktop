@@ -104,7 +104,7 @@ pub async fn add_watched_folder(
     let volumes = app.state::<ActiveRemovableVolumes>();
     let folder = watched_folders::add_on_volumes(&pool, &volumes, &path).await?;
     if let Err(error) = app.state::<FolderWatcher>().watch(&folder.path) {
-        eprintln!("cannot watch '{}': {error}", folder.path);
+        log::warn!("cannot watch '{}': {error}", folder.path);
     }
     app.state::<ScanRequests>().request(folder.id);
     Ok(folder)
@@ -365,6 +365,18 @@ pub fn open_repository() -> Result<(), String> {
     tauri_plugin_opener::open_url(REPOSITORY_URL, None::<&str>).map_err(|error| error.to_string())
 }
 
+/// Opens the folder with the app's log files in Explorer / Finder / the file manager. The path
+/// is resolved here, never taken from the frontend.
+#[tauri::command]
+pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
+    let folder = app
+        .path()
+        .app_log_dir()
+        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    tauri_plugin_opener::open_path(folder, None::<&str>).map_err(|error| error.to_string())
+}
+
 /// The overall Synchronization state; changes arrive as the `sync-status` event.
 #[tauri::command]
 pub fn get_sync_status(app: AppHandle) -> SyncStatus {
@@ -488,18 +500,18 @@ async fn scan_all(app: &AppHandle) {
     }
     let pool = app.state::<SqlitePool>().inner().clone();
     if let Err(error) = app.state::<FolderWatcher>().watch_all(&pool).await {
-        eprintln!("cannot watch the watched folders: {error}");
+        log::warn!("cannot watch the watched folders: {error}");
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(client) = bound_client(&app).await {
             let index = app.state::<RemoteIndex>().inner().clone();
             if let Err(error) = index.refresh(&pool, client.as_ref()).await {
-                eprintln!("cannot refresh the remote checksum index: {error}");
+                log::warn!("cannot refresh the remote checksum index: {error}");
             }
         }
         if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
-            eprintln!("cannot request a scan of the watched folders: {error}");
+            log::warn!("cannot request a scan of the watched folders: {error}");
         }
     });
 }

@@ -128,6 +128,15 @@ pub async fn scan_folder(
         .map(|row| row.id)
         .collect();
     let forgotten = local_files::delete_many(pool, &gone).await?;
+    log::info!(
+        "scan of '{}': {} Local Files found, {forgotten} forgotten, {} unreadable",
+        folder.path,
+        walk.files.len(),
+        walk.unreadable.len()
+    );
+    for unreadable in &walk.unreadable {
+        log::warn!("scan of '{}': cannot read '{unreadable}'", folder.path);
+    }
 
     Ok(ScanReport {
         found: walk.files.len(),
@@ -170,7 +179,7 @@ pub async fn run(pool: SqlitePool, scans: ScanRequests, cancellations: FolderCan
         for folder_id in scans.take() {
             match scan_folder_by_id(&pool, &cancellations, folder_id).await {
                 Ok(_) | Err(ScanError::Cancelled) => {}
-                Err(error) => eprintln!("scan of watched folder {folder_id} failed: {error}"),
+                Err(error) => log::warn!("scan of watched folder {folder_id} failed: {error}"),
             }
         }
     }

@@ -1,7 +1,8 @@
 //! The reqwest implementation of [`InstanceClient`].
 //!
 //! - The API Key goes in the `x-api-key` header, marked sensitive so it never shows in `Debug`
-//!   output. This module logs nothing.
+//!   output. The log gets the method, path and status of each request (debug), never headers,
+//!   query strings or bodies.
 //! - Redirects are not followed: an HTTPS address must not be able to send the API Key elsewhere.
 //! - TLS is rustls with the platform verifier, so certificates trusted by the OS (including a
 //!   private CA at home) are accepted.
@@ -171,7 +172,19 @@ async fn send_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, In
 
 /// Sends `request` and returns the response if its status is 2xx.
 async fn send(request: RequestBuilder) -> Result<Response, InstanceError> {
-    let response = request.send().await.map_err(network_error)?;
+    let (http, request) = request.build_split();
+    let request = request.map_err(network_error)?;
+    let method = request.method().clone();
+    let path = request.url().path().to_owned();
+    let response = match http.execute(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            let error = network_error(error);
+            log::debug!("{method} {path} -> {error}");
+            return Err(error);
+        }
+    };
+    log::debug!("{method} {path} -> {}", response.status().as_u16());
     if response.status().is_success() {
         Ok(response)
     } else {

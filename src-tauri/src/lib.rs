@@ -9,6 +9,7 @@ pub mod hashing;
 pub mod instance;
 pub mod instance_settings;
 pub mod locale;
+pub mod logging;
 pub mod preferences;
 pub mod problems;
 pub mod remote_index;
@@ -28,6 +29,8 @@ pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 /// Starts the Tauri application.
 pub fn run() {
     tauri::Builder::default()
+        // First, so the other plugins' and the setup's lines reach the log file.
+        .plugin(logging::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -38,6 +41,11 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            log::info!(
+                "{PRODUCT_NAME} {} starting on {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            );
             let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
             // The Rust-side locale (tray menu) follows the Language setting from the start.
             let stored = tauri::async_runtime::block_on(preferences::load(&pool));
@@ -109,7 +117,7 @@ pub fn run() {
             if let Err(error) =
                 tauri::async_runtime::block_on(update::resume_after_restart(&scan_pool))
             {
-                eprintln!("resume after update: {error}");
+                log::warn!("resume after update: {error}");
             }
             let sync_control =
                 tauri::async_runtime::block_on(sync::control::SyncControl::load(&scan_pool))?;
@@ -171,6 +179,7 @@ pub fn run() {
             commands::get_archive_mode,
             commands::get_instance_info,
             commands::open_repository,
+            commands::open_log_folder,
             commands::prepare_update,
             commands::abandon_update,
             commands::list_failed_synchronizations,
@@ -201,7 +210,7 @@ fn show_window_unless_hidden(app: &tauri::AppHandle, start_with_system: bool) {
     }
     if autostart::RECONCILE_AT_START {
         if let Err(error) = autostart::apply(app, start_with_system) {
-            eprintln!("start with the system: {error}");
+            log::warn!("start with the system: {error}");
         }
     }
 }

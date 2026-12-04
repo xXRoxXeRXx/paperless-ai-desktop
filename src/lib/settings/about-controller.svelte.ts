@@ -37,14 +37,15 @@ export function displayUrl(url: string): string {
 }
 
 /**
- * Settings → About: the app version, the Paperless-AI version of the Instance, the repository and
- * the open-source licences.
+ * Settings → About: the app version, the Paperless-AI version of the Instance, the repository, the
+ * log folder and the open-source licences.
  */
 export class AboutController {
   appVersion = $state<string | null>(null);
   instance = $state<InstanceInfo | null>(null);
   loaded = $state(false);
   openFailed = $state(false);
+  logFolderFailed = $state(false);
   licenses = $state<LicenseList | null>(null);
   licensesOpen = $state(false);
   licensesFailed = $state(false);
@@ -72,6 +73,15 @@ export class AboutController {
       await this.#adapter.openRepository();
     } catch {
       this.openFailed = true;
+    }
+  }
+
+  async openLogFolder(): Promise<void> {
+    this.logFolderFailed = false;
+    try {
+      await this.#adapter.openLogFolder();
+    } catch {
+      this.logFolderFailed = true;
     }
   }
 

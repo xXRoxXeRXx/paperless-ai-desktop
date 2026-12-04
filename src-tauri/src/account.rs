@@ -168,12 +168,33 @@ pub async fn sign_in(
                 .await
         }
     };
-    match answer {
+    let outcome = match answer {
         Ok(SignInResult::TwoFactor { ticket }) => SignInOutcome::TwoFactor { ticket },
         Ok(SignInResult::Token { token, user, .. }) => {
             save(client, store, instance_url, token, user, true).await
         }
         Err(error) => failure(error, matches!(credentials, Credentials::Ticket { .. })),
+    };
+    log_outcome(instance_url, &outcome);
+    outcome
+}
+
+/// The log line of a sign-in step: never the API Key, the password, the code or the ticket.
+fn log_outcome(instance_url: &str, outcome: &SignInOutcome) {
+    match outcome {
+        SignInOutcome::SignedIn { account } | SignInOutcome::AccountChanged { account } => {
+            log::info!("signed in to {instance_url} as user {}", account.user_id);
+        }
+        SignInOutcome::TwoFactor { .. } => {
+            log::info!("sign-in to {instance_url}: two-factor code required");
+        }
+        SignInOutcome::Failed { reason, message } => log::warn!(
+            "sign-in to {instance_url} failed: {reason:?}{}",
+            message
+                .as_deref()
+                .map(|text| format!(" ({text})"))
+                .unwrap_or_default()
+        ),
     }
 }
 
@@ -181,6 +202,17 @@ pub async fn sign_in(
 /// with an authenticated request (the Document ids) before it is saved; `/api/session` then names
 /// its user.
 pub async fn sign_in_with_api_key(
+    client: &dyn InstanceClient,
+    store: &dyn CredentialStore,
+    instance_url: &str,
+    api_key: &str,
+) -> SignInOutcome {
+    let outcome = check_api_key(client, store, instance_url, api_key).await;
+    log_outcome(instance_url, &outcome);
+    outcome
+}
+
+async fn check_api_key(
     client: &dyn InstanceClient,
     store: &dyn CredentialStore,
     instance_url: &str,
@@ -227,8 +259,13 @@ pub async fn sign_out(
     store: &dyn CredentialStore,
 ) -> Result<(), CredentialError> {
     if let Some(client) = client {
-        let _ = tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await;
+        match tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await {
+            Ok(Ok(())) => log::info!("API Key revoked on the Instance"),
+            Ok(Err(error)) => log::warn!("cannot revoke the API Key on the Instance: {error}"),
+            Err(_) => log::warn!("the Instance did not answer the sign-out in time"),
+        }
     }
+    log::info!("signed out");
     store.delete()
 }
 
