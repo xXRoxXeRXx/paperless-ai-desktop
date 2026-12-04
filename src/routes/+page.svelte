@@ -9,6 +9,7 @@
   import { WatchedFoldersController } from "#lib/folders/watched-folders-controller.svelte.ts";
   import MainScreen from "#lib/main/MainScreen.svelte";
   import { ProblemsController } from "#lib/problems/problems-controller.svelte.ts";
+  import { AboutController } from "#lib/settings/about-controller.svelte.ts";
   import SettingsScreen from "#lib/settings/SettingsScreen.svelte";
   import { SettingsController } from "#lib/settings/settings-controller.svelte.ts";
   import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
@@ -23,6 +24,7 @@
   const problems = new ProblemsController(desktopAdapter, () => void folders.load());
   const activity = new ActivityController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
+  const about = new AboutController(desktopAdapter);
   let settingsOpen = $state(false);
 
   onMount(() => {
@@ -36,7 +38,17 @@
 </script>
 
 {#if app.view === "main" && app.account && settingsOpen}
-  <SettingsScreen controller={settings} onBack={() => (settingsOpen = false)} />
+  <SettingsScreen
+    controller={settings}
+    {about}
+    account={app.account}
+    signingOut={app.signingOut}
+    onSignOut={async () => {
+      await app.signOut();
+      settingsOpen = false;
+    }}
+    onBack={() => (settingsOpen = false)}
+  />
 {:else if app.view === "main" && app.account}
   <MainScreen
     account={app.account}

@@ -193,6 +193,13 @@ export interface ActivityEntry {
   reason: string | null;
 }
 
+/** What the app last read about the signed-in Instance (Rust `instance_settings::InstanceInfo`). */
+export interface InstanceInfo {
+  archiveMode: ArchiveMode | null;
+  /** The Paperless-AI version, e.g. `4.9.0`; `null` until the Instance was asked once. */
+  version: string | null;
+}
+
 /** The answer of "Show in folder" (Rust `RevealError` on failure). */
 export type RevealOutcome = { kind: "shown" } | { kind: "notFound" } | { kind: "failed"; message: string };
 
@@ -257,6 +264,10 @@ export interface DesktopAdapter {
   onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void>;
   /** The archive mode of the signed-in Instance as last read; `null` until it is known. */
   getArchiveMode(): Promise<ArchiveMode | null>;
+  /** Archive mode and Paperless-AI version of the signed-in Instance, as last read. */
+  getInstanceInfo(): Promise<InstanceInfo>;
+  /** Opens the app's source repository in the browser. */
+  openRepository(): Promise<void>;
   /** Every Failed Synchronization, most recent first. */
   listFailedSynchronizations(): Promise<FailedSynchronization[]>;
   /** Puts the given Failed Synchronizations (all without `ids`) back in the queue; returns how many. */
@@ -381,6 +392,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   getArchiveMode(): Promise<ArchiveMode | null> {
     return invoke<ArchiveMode | null>("get_archive_mode");
+  }
+
+  getInstanceInfo(): Promise<InstanceInfo> {
+    return invoke<InstanceInfo>("get_instance_info");
+  }
+
+  openRepository(): Promise<void> {
+    return invoke<void>("open_repository");
   }
 
   listFailedSynchronizations(): Promise<FailedSynchronization[]> {

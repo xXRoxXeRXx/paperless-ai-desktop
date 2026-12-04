@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
 import { describe, expect, it } from "vitest";
 import de from "#lib/i18n/de.json";
@@ -34,5 +34,19 @@ describe("app shell", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.dataset.accent).toBe("blue");
     fake.state.preferences = { language: "en", theme: "light", accent: "iris", uploadParallelism: 3 };
+  });
+
+  it("signs out from Settings and lands on the connect screen", async () => {
+    fake.state.preferences = { language: "en", theme: "light", accent: "iris", uploadParallelism: 3 };
+    const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
+    fake.state.account = account;
+    fake.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
+    render(Page);
+    await fireEvent.click(await screen.findByRole("button", { name: en.settings_open }));
+    expect(await screen.findByTestId("settings-account-user")).toHaveTextContent("Anna");
+    await fireEvent.click(screen.getByTestId("settings-sign-out"));
+    expect(await screen.findByText(en.home_tagline, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(fake.state.account).toBeNull();
+    expect(screen.queryByTestId("settings")).not.toBeInTheDocument();
   });
 });

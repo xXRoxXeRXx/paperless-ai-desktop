@@ -301,6 +301,23 @@ pub async fn get_archive_mode(app: AppHandle) -> Option<instance::ArchiveMode> {
     instance_settings::archive_mode(&pool).await
 }
 
+/// Archive mode and Paperless-AI version of the signed-in Instance, as last read from it.
+#[tauri::command]
+pub async fn get_instance_info(app: AppHandle) -> instance_settings::InstanceInfo {
+    let pool = app.state::<SqlitePool>();
+    instance_settings::info(&pool).await
+}
+
+/// The app's source repository, from `Cargo.toml`.
+pub const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// Opens the app's source repository in the browser. The address is fixed here, so the webview
+/// cannot open other addresses through this command.
+#[tauri::command]
+pub fn open_repository() -> Result<(), String> {
+    tauri_plugin_opener::open_url(REPOSITORY_URL, None::<&str>).map_err(|error| error.to_string())
+}
+
 /// The overall Synchronization state; changes arrive as the `sync-status` event.
 #[tauri::command]
 pub fn get_sync_status(app: AppHandle) -> SyncStatus {
@@ -513,5 +530,13 @@ mod tests {
             .expect("valid tauri.conf.json");
         assert_eq!(get_app_version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(config["version"], get_app_version());
+    }
+
+    #[test]
+    fn repository_url_is_the_github_repository() {
+        assert_eq!(
+            REPOSITORY_URL,
+            "https://github.com/xXRoxXeRXx/paperless-ai-desktop"
+        );
     }
 }

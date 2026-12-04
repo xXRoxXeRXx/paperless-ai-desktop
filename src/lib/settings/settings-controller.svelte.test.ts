@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
+import { AboutController } from "./about-controller.svelte";
 import { applyAppearance, DEFAULT_PREFERENCES, effectiveTheme } from "./preferences";
 import SettingsScreen from "./SettingsScreen.svelte";
 import { SettingsController, uiLocaleFor } from "./settings-controller.svelte";
@@ -170,7 +171,9 @@ describe("SettingsScreen", () => {
     const controller = new SettingsController(fake, element);
     await controller.load();
     const onBack = vi.fn();
-    render(SettingsScreen, { controller, onBack });
+    const about = new AboutController(fake, async () => ({ rust: [], npm: [] }));
+    const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
+    render(SettingsScreen, { controller, about, account, onBack });
     return { element, onBack, controller };
   }
 

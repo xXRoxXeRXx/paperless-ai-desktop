@@ -240,6 +240,24 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("get_archive_mode");
   });
 
+  it("reads the Instance info and opens the repository through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ archiveMode: "paperless", version: "4.9.0" });
+    await expect(adapter.getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
+    expect(tauri.invoke).toHaveBeenCalledWith("get_instance_info");
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.openRepository();
+    expect(tauri.invoke).toHaveBeenCalledWith("open_repository");
+  });
+
+  it("fake takes archive mode and version from the Instance at sign-in", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: null, version: null });
+    await fake.signIn({ url: "https://companion.example", username: "anna", password: "correct horse", deviceName: "PC" });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
+  });
+
   it("lists, retries and reveals Failed Synchronizations through commands", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.invoke.mockResolvedValue([]);

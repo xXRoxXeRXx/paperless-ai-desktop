@@ -146,6 +146,8 @@ pub fn run() {
             commands::resume_sync,
             commands::get_sync_status,
             commands::get_archive_mode,
+            commands::get_instance_info,
+            commands::open_repository,
             commands::list_failed_synchronizations,
             commands::retry_failed_synchronizations,
             commands::reveal_local_file,

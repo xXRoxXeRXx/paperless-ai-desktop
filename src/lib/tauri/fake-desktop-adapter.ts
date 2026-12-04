@@ -12,6 +12,7 @@ import type {
   ExclusionRefusal,
   FailedSynchronization,
   InstanceCheck,
+  InstanceInfo,
   PasswordSignIn,
   Preferences,
   RevealOutcome,
@@ -184,6 +185,10 @@ export interface FakeDesktopState {
    * in sets it from `demoCheck`, so a host containing `companion` gives Companion Mode.
    */
   archiveMode: ArchiveMode | null;
+  /** The Paperless-AI version of the signed-in Instance; signing in sets it from `demoCheck`. */
+  instanceVersion: string | null;
+  /** How often "Repository" in Settings → About was opened. */
+  repositoryOpened: number;
   /** "Don't show again" was chosen in the Companion Mode warning. */
   companionWarningDismissed: boolean;
   /** Synchronization is paused. */
@@ -223,6 +228,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       passwordLoginDisabled: false,
       instances: {},
       archiveMode: null,
+      instanceVersion: null,
+      repositoryOpened: 0,
       companionWarningDismissed: false,
       syncPaused: false,
       syncStatus: "synchronized",
@@ -447,6 +454,15 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return this.state.archiveMode;
   }
 
+  async getInstanceInfo(): Promise<InstanceInfo> {
+    await this.delay();
+    return { archiveMode: this.state.archiveMode, version: this.state.instanceVersion };
+  }
+
+  async openRepository(): Promise<void> {
+    this.state.repositoryOpened += 1;
+  }
+
   async listFailedSynchronizations(): Promise<FailedSynchronization[]> {
     await this.delay();
     return structuredClone(this.state.failedSynchronizations);
@@ -517,7 +533,10 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     };
     this.state.account = account;
     const check = this.state.instances[account.instanceUrl] ?? demoCheck(account.instanceUrl);
-    if (check.kind === "connected") this.state.archiveMode = check.archiveMode;
+    if (check.kind === "connected") {
+      this.state.archiveMode = check.archiveMode;
+      this.state.instanceVersion = check.version;
+    }
     return this.statusFor(account) as SignInOutcome;
   }
 
