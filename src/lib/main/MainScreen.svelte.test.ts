@@ -50,6 +50,21 @@ describe("MainScreen", () => {
     expect(screen.getByText(de.main_signed_in_as)).toBeInTheDocument();
   });
 
+  it("opens the settings", async () => {
+    await locale.set("en");
+    const onOpenSettings = vi.fn();
+    render(MainScreen, {
+      account,
+      folders: folders(),
+      syncStatus: syncStatus(),
+      problems: problems(),
+      activity: activity(),
+      onOpenSettings,
+    });
+    await fireEvent.click(screen.getByRole("button", { name: en.settings_open }));
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
   it("shows the Activity section after the Watched Folders", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ activity: DEMO_ACTIVITY });

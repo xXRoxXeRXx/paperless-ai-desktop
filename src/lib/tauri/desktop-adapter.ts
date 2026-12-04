@@ -161,6 +161,19 @@ export interface FailedSynchronization {
   failedAt: number;
 }
 
+export type LanguageSetting = "system" | "de" | "en";
+export type ThemeSetting = "system" | "light" | "dark";
+export type AccentSetting = "iris" | "blue" | "green" | "orange";
+
+/** How the app looks and behaves (Rust `preferences::Preferences`). */
+export interface Preferences {
+  language: LanguageSetting;
+  theme: ThemeSetting;
+  accent: AccentSetting;
+  /** Uploads at the same time, 1 to 8. */
+  uploadParallelism: number;
+}
+
 /** What happened to a Local File (Rust `db::activity::ActivityKind`). */
 export type ActivityKind = "uploaded" | "duplicate" | "versionUploaded" | "failed";
 
@@ -254,6 +267,10 @@ export interface DesktopAdapter {
   listActivity(): Promise<ActivityEntry[]>;
   /** Opens `<Instance>/documents/<id>` of the signed-in Instance in the browser. */
   openDocument(documentId: number): Promise<void>;
+  /** The stored language, theme, accent and upload parallelism. */
+  getPreferences(): Promise<Preferences>;
+  /** Stores them; the backend applies its part (tray locale, parallelism) at once. */
+  setPreferences(preferences: Preferences): Promise<Preferences>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -391,6 +408,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   openDocument(documentId: number): Promise<void> {
     return invoke<void>("open_document", { documentId });
+  }
+
+  getPreferences(): Promise<Preferences> {
+    return invoke<Preferences>("get_preferences");
+  }
+
+  setPreferences(preferences: Preferences): Promise<Preferences> {
+    return invoke<Preferences>("set_preferences", { preferences });
   }
 }
 

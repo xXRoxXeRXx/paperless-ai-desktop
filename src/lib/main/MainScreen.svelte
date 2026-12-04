@@ -2,6 +2,7 @@
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LockOpen from "lucide-svelte/icons/lock-open";
   import LogOut from "lucide-svelte/icons/log-out";
+  import Settings from "lucide-svelte/icons/settings";
   import { _ } from "svelte-i18n";
   import ActivitySection from "../activity/ActivitySection.svelte";
   import type { ActivityController } from "../activity/activity-controller.svelte";
@@ -21,6 +22,7 @@
     activity,
     signingOut = false,
     onSignOut,
+    onOpenSettings,
   }: {
     account: Account;
     folders: WatchedFoldersController;
@@ -29,6 +31,7 @@
     activity: ActivityController;
     signingOut?: boolean;
     onSignOut?: () => void;
+    onOpenSettings?: () => void;
   } = $props();
 
   const encrypted = $derived(!account.instanceUrl.toLowerCase().startsWith("http://"));
@@ -38,7 +41,13 @@
      Synchronizations when there are any, the Watched Folders, then the Activity log. -->
 <main class="min-h-screen bg-canvas px-6 py-8" data-testid="app-root">
   <div class="mx-auto w-full max-w-[720px]">
-    <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
+    <div class="flex items-center justify-between gap-3">
+      <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
+      <button class="btn btn-ghost -mr-3" type="button" onclick={() => onOpenSettings?.()}>
+        <Settings class="size-4" aria-hidden="true" />
+        {$_("settings_open")}
+      </button>
+    </div>
     <header class="mt-3 rounded-xl border border-border bg-sheet shadow-card" data-testid="account-header">
       <div class="flex items-center gap-3 p-4">
         <div

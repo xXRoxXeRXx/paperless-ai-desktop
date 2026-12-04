@@ -261,6 +261,16 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "failed", message: "no file manager" });
   });
 
+  it("reads and stores the preferences through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    const preferences = { language: "de", theme: "dark", accent: "green", uploadParallelism: 5 } as const;
+    tauri.invoke.mockResolvedValue(preferences);
+    await expect(adapter.getPreferences()).resolves.toEqual(preferences);
+    expect(tauri.invoke).toHaveBeenCalledWith("get_preferences");
+    await expect(adapter.setPreferences(preferences)).resolves.toEqual(preferences);
+    expect(tauri.invoke).toHaveBeenCalledWith("set_preferences", { preferences });
+  });
+
   it("lists the Activity log and opens a Document through commands", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.invoke.mockResolvedValue([]);

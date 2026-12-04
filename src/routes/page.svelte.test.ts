@@ -3,19 +3,36 @@ import { locale } from "svelte-i18n";
 import { describe, expect, it } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
+import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
+import type { FakeDesktopAdapter } from "#lib/tauri/fake-desktop-adapter.ts";
 import Page from "./+page.svelte";
+
+/** In jsdom the app runs on the fake backend. */
+const fake = desktopAdapter as FakeDesktopAdapter;
 
 describe("app shell", () => {
   it("renders the root element with English copy", async () => {
+    fake.state.preferences.language = "en";
     await locale.set("en");
     render(Page);
     expect(await screen.findByText(en.home_tagline)).toBeInTheDocument();
     expect(screen.getByTestId("app-root")).toBeInTheDocument();
   });
 
-  it("renders German copy", async () => {
-    await locale.set("de");
+  it("renders German copy when the stored language is German", async () => {
+    fake.state.preferences.language = "de";
+    await locale.set("en");
     render(Page);
     expect(await screen.findByText(de.home_tagline)).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe("de");
+  });
+
+  it("applies the stored theme and accent at start", async () => {
+    fake.state.preferences = { language: "en", theme: "dark", accent: "blue", uploadParallelism: 3 };
+    render(Page);
+    await screen.findByText(en.home_tagline);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.accent).toBe("blue");
+    fake.state.preferences = { language: "en", theme: "light", accent: "iris", uploadParallelism: 3 };
   });
 });

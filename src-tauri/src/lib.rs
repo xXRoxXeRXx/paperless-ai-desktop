@@ -7,6 +7,8 @@ pub mod file_types;
 pub mod hashing;
 pub mod instance;
 pub mod instance_settings;
+pub mod locale;
+pub mod preferences;
 pub mod problems;
 pub mod remote_index;
 pub mod removable;
@@ -27,6 +29,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
+            // The Rust-side locale (tray menu) follows the Language setting from the start.
+            let stored = tauri::async_runtime::block_on(preferences::load(&pool));
+            app.manage(locale::CurrentLocale::new(locale::for_setting(
+                stored.language,
+            )));
             app.manage(pool);
             let credentials: commands::SharedCredentialStore =
                 std::sync::Arc::new(credentials::KeyringStore::default());
@@ -143,7 +150,9 @@ pub fn run() {
             commands::retry_failed_synchronizations,
             commands::reveal_local_file,
             commands::list_activity,
-            commands::open_document
+            commands::open_document,
+            commands::get_preferences,
+            commands::set_preferences
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

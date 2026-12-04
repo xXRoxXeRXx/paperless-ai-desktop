@@ -83,6 +83,17 @@
   --on-accent: #0c0824;
 }
 
+/* Iris named explicitly, so an element (e.g. a swatch in the accent setting) can show it inside
+   another accent. Same values as :root. */
+[data-accent='iris'] {
+  --accent: #5b3ff3;
+  --accent-strong: #4a2fdb;
+  --accent-soft: #efecfe;
+  --accent-text: #4a2fdb;
+  --accent-2: #0ea5e9;
+  --on-accent: #ffffff;
+}
+
 /* Web UI accent 'ocean' */
 [data-accent='blue'] {
   --accent: #1d5fe0;

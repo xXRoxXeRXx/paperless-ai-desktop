@@ -1,6 +1,8 @@
+import { DEFAULT_PREFERENCES } from "../settings/preferences";
 import type {
   Account,
   AccountStatus,
+  ActivityEntry,
   AddFolderOutcome,
   ArchiveMode,
   ApiKeySignIn,
@@ -8,10 +10,10 @@ import type {
   DesktopAdapter,
   ExclusionOutcome,
   ExclusionRefusal,
-  ActivityEntry,
   FailedSynchronization,
   InstanceCheck,
   PasswordSignIn,
+  Preferences,
   RevealOutcome,
   SignInOutcome,
   SyncProgress,
@@ -191,6 +193,8 @@ export interface FakeDesktopState {
   activity: ActivityEntry[];
   /** Document ids "Open in Paperless-AI" was used for. */
   openedDocuments: number[];
+  /** Stored settings, as in `app_settings`. */
+  preferences: Preferences;
   /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
   revealed: number[];
   missingFiles: number[];
@@ -225,6 +229,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       failedSynchronizations: [],
       activity: [],
       openedDocuments: [],
+      preferences: { ...DEFAULT_PREFERENCES },
       revealed: [],
       missingFiles: [],
       watchedFolders: [],
@@ -475,6 +480,21 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async openDocument(documentId: number): Promise<void> {
     this.state.openedDocuments.push(documentId);
+  }
+
+  async getPreferences(): Promise<Preferences> {
+    return { ...this.state.preferences };
+  }
+
+  /** Like the backend: a parallelism outside 1..8 is refused. */
+  async setPreferences(preferences: Preferences): Promise<Preferences> {
+    await this.delay();
+    const parallelism = preferences.uploadParallelism;
+    if (!Number.isInteger(parallelism) || parallelism < 1 || parallelism > 8) {
+      throw `upload parallelism must be between 1 and 8, not ${parallelism}`;
+    }
+    this.state.preferences = { ...preferences };
+    return { ...preferences };
   }
 
   /** Test and demo hook: the backend reports a new overall state (e.g. `offline`). */
