@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.open }));
 
 import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
 import {
+  DEMO_ACTIVITY,
   DEMO_WATCHED_FOLDERS,
   EXPIRING_CODE,
   FAKE_PASSWORD,
@@ -258,6 +259,29 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "notFound" });
     tauri.invoke.mockRejectedValue({ kind: "failed", message: "no file manager" });
     await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "failed", message: "no file manager" });
+  });
+
+  it("lists the Activity log and opens a Document through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue([]);
+    await expect(adapter.listActivity()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_activity");
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.openDocument(42);
+    expect(tauri.invoke).toHaveBeenCalledWith("open_document", { documentId: 42 });
+  });
+
+  it("fake clears the Activity log when the Synchronization history is reset", async () => {
+    const fake = new FakeDesktopAdapter({
+      account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+      activity: DEMO_ACTIVITY,
+    });
+    await expect(fake.listActivity()).resolves.toHaveLength(DEMO_ACTIVITY.length);
+    await fake.openDocument(7);
+    expect(fake.state.openedDocuments).toEqual([7]);
+    await fake.resetSyncHistory();
+    await expect(fake.listActivity()).resolves.toEqual([]);
   });
 
   it("opens the native folder picker for one folder", async () => {

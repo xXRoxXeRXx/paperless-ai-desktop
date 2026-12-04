@@ -66,7 +66,8 @@ pub async fn status_for(
 }
 
 /// Forgets the Synchronization history of every Watched Folder and binds the state to `account`:
-/// deletes all `local_files` and `remote_checksums` rows and the index cursor, in one transaction.
+/// deletes all `local_files`, `remote_checksums` and Activity rows and the index cursor, in one
+/// transaction.
 /// Watched Folders and settings stay; every Local File is checked again.
 pub async fn reset_sync_history(
     pool: &SqlitePool,
@@ -79,6 +80,7 @@ pub async fn reset_sync_history(
     sqlx::query("DELETE FROM remote_checksums")
         .execute(&mut *tx)
         .await?;
+    crate::db::activity::clear(&mut *tx).await?;
     sqlx::query("UPDATE sync_state SET remote_index_synced_at = NULL WHERE id = 1")
         .execute(&mut *tx)
         .await?;
@@ -195,7 +197,22 @@ mod tests {
             .await
             .unwrap();
 
+        crate::db::activity::record(
+            &pool,
+            crate::db::activity::NewActivity {
+                kind: crate::db::activity::ActivityKind::Uploaded,
+                folder_path: "/scans",
+                relative_path: "a.pdf",
+                document_id: Some(1),
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+
         reset_sync_history(&pool, &account(URL, "2")).await.unwrap();
+
+        assert!(crate::db::activity::list(&pool).await.unwrap().is_empty());
 
         assert!(local_files::list_for_folder(&pool, folder)
             .await

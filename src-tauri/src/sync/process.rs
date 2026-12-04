@@ -11,8 +11,10 @@
 //! - A changed Local File with a Linked Document becomes a Document Version of it (Built-in
 //!   Archive). When the Linked Document is gone (404), or the Instance offers no versions (409),
 //!   it is uploaded as a new Document and linked to that one (ADR-0003).
+//! - Uploads, Duplicates, Document Versions and Failed Synchronizations go into the Activity log.
 
 use super::Action;
+use crate::db::activity::{self, ActivityKind, NewActivity};
 use crate::db::{local_files, local_files::LocalFile, to_ms};
 use crate::hashing::{absolute_path, FileHash};
 use crate::instance::{InstanceClient, InstanceError, UploadResult, UploadStatus};
@@ -48,6 +50,60 @@ pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
 /// Carries out `action` for `file` (inside the Watched Folder at `folder_path`) whose content
 /// hashed to `hash`.
 pub async fn process(
+    pool: &SqlitePool,
+    client: &dyn InstanceClient,
+    folder_path: &str,
+    file: &LocalFile,
+    hash: &FileHash,
+    action: Action,
+    cancel: &CancelToken,
+) -> Result<Processed, sqlx::Error> {
+    let processed = carry_out(pool, client, folder_path, file, hash, action, cancel).await?;
+    if let Some((kind, document_id, reason)) = activity_of(&processed, action) {
+        activity::record(
+            pool,
+            NewActivity {
+                kind,
+                folder_path,
+                relative_path: &file.relative_path,
+                document_id,
+                reason,
+            },
+        )
+        .await?;
+    }
+    Ok(processed)
+}
+
+/// The Activity log entry for an outcome: kind, Document and reason; `None` when nothing happened.
+fn activity_of(
+    processed: &Processed,
+    action: Action,
+) -> Option<(ActivityKind, Option<i64>, Option<&str>)> {
+    match processed {
+        Processed::Duplicate { document_id, .. } => {
+            Some((ActivityKind::Duplicate, Some(*document_id), None))
+        }
+        Processed::Synchronized { document_id } => {
+            // A version upload names its Linked Document; a fallback to a new Document names a
+            // different one.
+            let kind = match action {
+                Action::UploadVersion(linked) if *document_id == Some(linked) => {
+                    ActivityKind::VersionUploaded
+                }
+                _ => ActivityKind::Uploaded,
+            };
+            Some((kind, *document_id, None))
+        }
+        Processed::Failed { reason } => Some((ActivityKind::Failed, None, Some(reason))),
+        Processed::Skipped
+        | Processed::Interrupted(_)
+        | Processed::FileChanged
+        | Processed::Cancelled => None,
+    }
+}
+
+async fn carry_out(
     pool: &SqlitePool,
     client: &dyn InstanceClient,
     folder_path: &str,
@@ -214,6 +270,7 @@ fn file_name(relative_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::activity::ActivityKind;
     use crate::db::{folders, local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
@@ -850,5 +907,142 @@ mod tests {
     fn the_file_name_is_the_last_path_segment() {
         assert_eq!(file_name("a/b/scan.pdf"), "scan.pdf");
         assert_eq!(file_name("scan.pdf"), "scan.pdf");
+    }
+
+    /// The Activity log as (kind, file, Document, reason), oldest first.
+    async fn activity_log(
+        fixture: &Fixture,
+    ) -> Vec<(ActivityKind, String, Option<i64>, Option<String>)> {
+        let mut entries: Vec<_> = activity::list(&fixture.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| {
+                assert_eq!(entry.folder_path, fixture.folder_path());
+                (
+                    entry.kind,
+                    entry.relative_path,
+                    entry.document_id,
+                    entry.reason,
+                )
+            })
+            .collect();
+        entries.reverse();
+        entries
+    }
+
+    #[tokio::test]
+    async fn builtin_outcomes_go_into_the_activity_log() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        // Uploaded, then changed into a Document Version.
+        let (contract, hash) = fixture.add("2026/contract.pdf", b"draft").await;
+        fixture.sync(&contract, &hash).await;
+        let document = fixture.fake.documents()[0].id;
+        let (changed, new_hash) = change(&fixture, &contract, b"signed").await;
+        fixture.sync(&changed, &new_hash).await;
+        // A Duplicate answered by the Instance.
+        let (copy, copy_hash) = fixture.add("copy.pdf", b"already there").await;
+        let existing = fixture.fake.add_document(&copy_hash.sha256);
+        fixture.sync(&copy, &copy_hash).await;
+        // A Failed Synchronization.
+        let (broken, broken_hash) = fixture.add("broken.pdf", b"broken").await;
+        fixture.fake.answer_next_upload(UploadResult {
+            reason: Some("Encrypted PDF".into()),
+            ..answer(UploadStatus::Failed)
+        });
+        fixture.sync(&broken, &broken_hash).await;
+        // Nothing happened: skipped, interrupted.
+        assert_eq!(
+            fixture
+                .sync(&fixture.row(contract.id).await, &new_hash)
+                .await,
+            Processed::Skipped
+        );
+        let (offline, offline_hash) = fixture.add("offline.pdf", b"offline").await;
+        fixture
+            .fake
+            .fail_next(CallKind::Upload, InstanceError::Network("offline".into()));
+        fixture.sync(&offline, &offline_hash).await;
+
+        assert_eq!(
+            activity_log(&fixture).await,
+            vec![
+                (
+                    ActivityKind::Uploaded,
+                    "2026/contract.pdf".into(),
+                    Some(document),
+                    None
+                ),
+                (
+                    ActivityKind::VersionUploaded,
+                    "2026/contract.pdf".into(),
+                    Some(document),
+                    None
+                ),
+                (
+                    ActivityKind::Duplicate,
+                    "copy.pdf".into(),
+                    Some(existing),
+                    None
+                ),
+                (
+                    ActivityKind::Failed,
+                    "broken.pdf".into(),
+                    None,
+                    Some("Encrypted PDF".into())
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_version_that_falls_back_to_a_new_document_is_logged_as_uploaded() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+        fixture.sync(&file, &hash).await;
+        let old = fixture.row(file.id).await.linked_document_id.unwrap();
+        assert!(fixture.fake.delete_document(old));
+
+        let (changed, new_hash) = change(&fixture, &file, b"signed").await;
+        fixture.sync(&changed, &new_hash).await;
+
+        let new = fixture.fake.documents()[0].id;
+        let log = activity_log(&fixture).await;
+        assert_eq!(log.len(), 2);
+        assert_eq!(
+            log[1],
+            (
+                ActivityKind::Uploaded,
+                "contract.pdf".into(),
+                Some(new),
+                None
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn companion_forwarded_is_logged_without_a_document() {
+        let fixture = Fixture::new(FakeInstance::companion()).await;
+        let (file, hash) = fixture.add("scan.pdf", b"forwarded").await;
+
+        fixture.sync(&file, &hash).await;
+
+        assert_eq!(
+            activity_log(&fixture).await,
+            vec![(ActivityKind::Uploaded, "scan.pdf".into(), None, None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_found_in_the_index_is_logged() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let (file, hash) = fixture.add("scan.pdf", b"indexed").await;
+
+        fixture.run(&file, &hash, Action::MarkDuplicate(42)).await;
+
+        assert_eq!(
+            activity_log(&fixture).await,
+            vec![(ActivityKind::Duplicate, "scan.pdf".into(), Some(42), None)]
+        );
     }
 }

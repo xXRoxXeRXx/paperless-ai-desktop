@@ -111,7 +111,7 @@ export function formatFailedAt(failedAt: number, locale: string): string {
 }
 
 /** The sub-folder of a Local File inside its Watched Folder, joined for display. */
-export function locationOf(item: FailedSynchronization): string {
+export function locationOf(item: Pick<FailedSynchronization, "folderPath" | "relativePath">): string {
   const separator = item.folderPath.includes("\\") ? "\\" : "/";
   const segments = item.relativePath.split("/").slice(0, -1);
   const base = item.folderPath.replace(/[\\/]+$/, "") || item.folderPath;

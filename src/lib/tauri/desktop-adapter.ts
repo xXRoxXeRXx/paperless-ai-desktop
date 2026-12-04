@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
+import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
 
 /** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
 export type ArchiveMode = "builtin" | "paperless";
@@ -161,6 +161,25 @@ export interface FailedSynchronization {
   failedAt: number;
 }
 
+/** What happened to a Local File (Rust `db::activity::ActivityKind`). */
+export type ActivityKind = "uploaded" | "duplicate" | "versionUploaded" | "failed";
+
+/** One entry of the Activity log (Rust `db::activity::ActivityEntry`). */
+export interface ActivityEntry {
+  id: number;
+  /** Unix milliseconds. */
+  occurredAt: number;
+  kind: ActivityKind;
+  /** The Watched Folder's path at the time. */
+  folderPath: string;
+  /** Path inside the Watched Folder, with `/`. */
+  relativePath: string;
+  /** The Document on the Instance; `null` for failures and Companion Mode `forwarded` uploads. */
+  documentId: number | null;
+  /** Why it failed. */
+  reason: string | null;
+}
+
 /** The answer of "Show in folder" (Rust `RevealError` on failure). */
 export type RevealOutcome = { kind: "shown" } | { kind: "notFound" } | { kind: "failed"; message: string };
 
@@ -231,6 +250,10 @@ export interface DesktopAdapter {
   retryFailedSynchronizations(ids?: number[]): Promise<number>;
   /** Shows the Local File in Explorer / Finder / the file manager (its folder when the file is gone). */
   revealLocalFile(id: number): Promise<RevealOutcome>;
+  /** The Activity log, newest first (at most 500 entries). */
+  listActivity(): Promise<ActivityEntry[]>;
+  /** Opens `<Instance>/documents/<id>` of the signed-in Instance in the browser. */
+  openDocument(documentId: number): Promise<void>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -361,6 +384,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
       return { kind: "failed", message };
     }
   }
+
+  listActivity(): Promise<ActivityEntry[]> {
+    return invoke<ActivityEntry[]>("list_activity");
+  }
+
+  openDocument(documentId: number): Promise<void> {
+    return invoke<void>("open_document", { documentId });
+  }
 }
 
 /** A serialized Rust error enum: an object with a `kind`. */
@@ -381,6 +412,7 @@ export function createDesktopAdapter(target: object | undefined = globalThis.win
     latencyMs: 400,
     watchedFolders: DEMO_WATCHED_FOLDERS,
     failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
+    activity: DEMO_ACTIVITY,
   });
   // Lets the browser console (and UI checks) play backend events, e.g.
   // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.emitSyncProgress({...})`.

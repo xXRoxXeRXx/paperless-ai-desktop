@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { ActivityController } from "#lib/activity/activity-controller.svelte.ts";
   import AccountChangeDialog from "#lib/app/AccountChangeDialog.svelte";
   import { AppController } from "#lib/app/app-controller.svelte.ts";
   import ConnectScreen from "#lib/connect/ConnectScreen.svelte";
@@ -18,6 +19,7 @@
   const syncStatus = new SyncStatusController(desktopAdapter);
   // Retried files move from "failed" to "pending" in the folder counts.
   const problems = new ProblemsController(desktopAdapter, () => void folders.load());
+  const activity = new ActivityController(desktopAdapter);
 
   onMount(() => {
     void app.load();
@@ -26,7 +28,7 @@
 </script>
 
 {#if app.view === "main" && app.account}
-  <MainScreen account={app.account} {folders} {syncStatus} {problems} signingOut={app.signingOut} onSignOut={() => app.signOut()} />
+  <MainScreen account={app.account} {folders} {syncStatus} {problems} {activity} signingOut={app.signingOut} onSignOut={() => app.signOut()} />
 {:else if app.view === "connect"}
   <!-- Behind the open question, the form cannot be reached with Tab. -->
   <div inert={app.pendingAccount !== null}>

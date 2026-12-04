@@ -130,5 +130,21 @@
   "problems_retry_failed": "Die Dateien konnten nicht erneut eingereiht werden. Bitte versuche es noch einmal.",
   "problems_reveal_not_found": "{file} und sein Ordner existieren nicht mehr.",
   "problems_reveal_failed": "Der Ordner von {file} konnte nicht geöffnet werden: {message}",
-  "problems_dismiss": "Schließen"
+  "problems_dismiss": "Schließen",
+  "activity_title": "Aktivität",
+  "activity_intro": "Was die App zuletzt getan hat, neueste zuerst.",
+  "activity_empty": "Bisher wurde nichts synchronisiert. Uploads, Duplikate und fehlgeschlagene Synchronisierungen erscheinen hier.",
+  "activity_kind_uploaded": "Hochgeladen",
+  "activity_kind_duplicate": "Duplikat",
+  "activity_kind_version_uploaded": "Neue Dokumentversion",
+  "activity_kind_failed": "Fehlgeschlagen",
+  "activity_document": "Dokument {id}",
+  "activity_forwarded": "An Paperless-ngx weitergeleitet, kein Link verfügbar",
+  "activity_open": "In Paperless-AI öffnen",
+  "activity_open_file": "{file} in Paperless-AI öffnen",
+  "activity_show_more": "Mehr anzeigen",
+  "activity_showing": "{shown} von {total}",
+  "activity_load_failed": "Die Aktivität konnte nicht geladen werden.",
+  "activity_open_failed": "Das Dokument konnte nicht im Browser geöffnet werden: {message}",
+  "activity_dismiss": "Schließen"
 }

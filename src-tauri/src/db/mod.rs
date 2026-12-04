@@ -1,6 +1,7 @@
 //! Local SQLite state: the pool, migrations and one module per table group.
 
 pub mod account_binding;
+pub mod activity;
 pub mod folders;
 pub mod local_files;
 pub mod remote_checksums;

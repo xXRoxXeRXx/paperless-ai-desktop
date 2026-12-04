@@ -8,6 +8,7 @@ import type {
   DesktopAdapter,
   ExclusionOutcome,
   ExclusionRefusal,
+  ActivityEntry,
   FailedSynchronization,
   InstanceCheck,
   PasswordSignIn,
@@ -96,6 +97,66 @@ export const DEMO_FAILED_SYNCHRONIZATIONS: FailedSynchronization[] = [
   },
 ];
 
+const DEMO_FOLDER = "/home/anna/Documents/Paperless";
+
+/** Activity of the demo, newest first: every kind, one forwarded upload without a Document. */
+export const DEMO_ACTIVITY: ActivityEntry[] = [
+  {
+    id: 6,
+    occurredAt: Date.UTC(2026, 11, 4, 9, 14),
+    kind: "uploaded",
+    folderPath: DEMO_FOLDER,
+    relativePath: "Rechnungen/2026-12-04_Stadtwerke.pdf",
+    documentId: 1287,
+    reason: null,
+  },
+  {
+    id: 5,
+    occurredAt: Date.UTC(2026, 11, 4, 9, 12),
+    kind: "failed",
+    folderPath: DEMO_FOLDER,
+    relativePath: "Verträge/Mietvertrag-2026.docx",
+    documentId: null,
+    reason: "The file is password-protected and cannot be read.",
+  },
+  {
+    id: 4,
+    occurredAt: Date.UTC(2026, 11, 4, 8, 55),
+    kind: "versionUploaded",
+    folderPath: DEMO_FOLDER,
+    relativePath: "Verträge/Kaufvertrag-Auto.pdf",
+    documentId: 1102,
+    reason: null,
+  },
+  {
+    id: 3,
+    occurredAt: Date.UTC(2026, 11, 3, 18, 2),
+    kind: "duplicate",
+    folderPath: DEMO_FOLDER,
+    relativePath: "Scans/2026-11-28_scan_0041.pdf",
+    documentId: 1250,
+    reason: null,
+  },
+  {
+    id: 2,
+    occurredAt: Date.UTC(2026, 11, 3, 17, 40),
+    kind: "uploaded",
+    folderPath: "/media/anna/USB-STICK/Scans",
+    relativePath: "Kontoauszug-November.pdf",
+    documentId: null,
+    reason: null,
+  },
+  {
+    id: 1,
+    occurredAt: Date.UTC(2026, 11, 3, 17, 38),
+    kind: "uploaded",
+    folderPath: DEMO_FOLDER,
+    relativePath: "Rechnungen/2026-11-30_Telekom.pdf",
+    documentId: 1249,
+    reason: null,
+  },
+];
+
 /** State the fake starts from; tests override what they need. */
 export interface FakeDesktopState {
   appVersion: string;
@@ -126,6 +187,10 @@ export interface FakeDesktopState {
   /** Synchronization is paused. */
   syncPaused: boolean;
   failedSynchronizations: FailedSynchronization[];
+  /** The Activity log, newest first. */
+  activity: ActivityEntry[];
+  /** Document ids "Open in Paperless-AI" was used for. */
+  openedDocuments: number[];
   /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
   revealed: number[];
   missingFiles: number[];
@@ -158,6 +223,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       syncPaused: false,
       syncStatus: "synchronized",
       failedSynchronizations: [],
+      activity: [],
+      openedDocuments: [],
       revealed: [],
       missingFiles: [],
       watchedFolders: [],
@@ -168,6 +235,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     // The demo list is shared; the fake changes only its own copy.
     this.state.watchedFolders = structuredClone(this.state.watchedFolders);
     this.state.failedSynchronizations = structuredClone(this.state.failedSynchronizations);
+    this.state.activity = structuredClone(this.state.activity);
   }
 
   /** Open two-factor tickets: ticket -> user. */
@@ -201,6 +269,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     if (!account) throw new Error("nobody is signed in");
     this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
     this.state.syncHistoryResets += 1;
+    // Like the backend: the old Instance's Documents are no longer linked.
+    this.state.activity = [];
     return account;
   }
 
@@ -396,6 +466,15 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     if (this.state.missingFiles.includes(id)) return { kind: "notFound" };
     this.state.revealed.push(id);
     return { kind: "shown" };
+  }
+
+  async listActivity(): Promise<ActivityEntry[]> {
+    await this.delay();
+    return structuredClone(this.state.activity);
+  }
+
+  async openDocument(documentId: number): Promise<void> {
+    this.state.openedDocuments.push(documentId);
   }
 
   /** Test and demo hook: the backend reports a new overall state (e.g. `offline`). */

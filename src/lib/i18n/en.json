@@ -130,5 +130,21 @@
   "problems_retry_failed": "The files could not be put back in the queue. Please try again.",
   "problems_reveal_not_found": "{file} and its folder no longer exist.",
   "problems_reveal_failed": "The folder of {file} could not be opened: {message}",
-  "problems_dismiss": "Dismiss"
+  "problems_dismiss": "Dismiss",
+  "activity_title": "Activity",
+  "activity_intro": "What the app did recently, newest first.",
+  "activity_empty": "Nothing has been synchronized yet. Uploads, duplicates and failed synchronizations will show up here.",
+  "activity_kind_uploaded": "Uploaded",
+  "activity_kind_duplicate": "Duplicate",
+  "activity_kind_version_uploaded": "New document version",
+  "activity_kind_failed": "Failed",
+  "activity_document": "Document {id}",
+  "activity_forwarded": "Forwarded to Paperless-ngx, no link available",
+  "activity_open": "Open in Paperless-AI",
+  "activity_open_file": "Open {file} in Paperless-AI",
+  "activity_show_more": "Show more",
+  "activity_showing": "{shown} of {total}",
+  "activity_load_failed": "The activity could not be loaded.",
+  "activity_open_failed": "The document could not be opened in the browser: {message}",
+  "activity_dismiss": "Dismiss"
 }

@@ -3,7 +3,8 @@
 use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
 use crate::binding::{self, AccountStatus};
 use crate::credentials::CredentialStore;
-use crate::instance::address::{check_url, normalise_url, UrlPolicy};
+use crate::db;
+use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use crate::instance_settings;
 use crate::problems;
@@ -241,6 +242,29 @@ pub async fn reveal_local_file(app: AppHandle, id: i64) -> Result<(), RevealErro
     result.map_err(|error| RevealError::Failed {
         message: error.to_string(),
     })
+}
+
+/// The Activity log, newest first (at most 500 entries).
+#[tauri::command]
+pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityEntry>, String> {
+    let pool = app.state::<SqlitePool>();
+    db::activity::list(&pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Opens Document `document_id` of the signed-in Instance (`<Instance>/documents/<id>`) in the
+/// browser. The address comes from the stored Account, never from the frontend.
+#[tauri::command]
+pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), String> {
+    let stored = app
+        .state::<SharedCredentialStore>()
+        .load()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "not signed in".to_owned())?;
+    let url = document_url(&stored.instance_url, document_id)
+        .ok_or_else(|| format!("not a web address: {}", stored.instance_url))?;
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|error| error.to_string())
 }
 
 /// The archive mode of the signed-in Instance as last read from `/api/session`; `None` until the

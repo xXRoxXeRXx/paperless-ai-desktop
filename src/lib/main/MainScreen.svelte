@@ -3,6 +3,8 @@
   import LockOpen from "lucide-svelte/icons/lock-open";
   import LogOut from "lucide-svelte/icons/log-out";
   import { _ } from "svelte-i18n";
+  import ActivitySection from "../activity/ActivitySection.svelte";
+  import type { ActivityController } from "../activity/activity-controller.svelte";
   import WatchedFoldersSection from "../folders/WatchedFoldersSection.svelte";
   import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
   import ProblemsSection from "../problems/ProblemsSection.svelte";
@@ -16,6 +18,7 @@
     folders,
     syncStatus,
     problems,
+    activity,
     signingOut = false,
     onSignOut,
   }: {
@@ -23,6 +26,7 @@
     folders: WatchedFoldersController;
     syncStatus: SyncStatusController;
     problems: ProblemsController;
+    activity: ActivityController;
     signingOut?: boolean;
     onSignOut?: () => void;
   } = $props();
@@ -31,7 +35,7 @@
 </script>
 
 <!-- The main window: the signed-in Account, its Instance and the overall state, the Failed
-     Synchronizations when there are any, then the Watched Folders. -->
+     Synchronizations when there are any, the Watched Folders, then the Activity log. -->
 <main class="min-h-screen bg-canvas px-6 py-8" data-testid="app-root">
   <div class="mx-auto w-full max-w-[720px]">
     <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
@@ -83,5 +87,6 @@
     </header>
     <ProblemsSection controller={problems} />
     <WatchedFoldersSection controller={folders} />
+    <ActivitySection controller={activity} />
   </div>
 </main>
