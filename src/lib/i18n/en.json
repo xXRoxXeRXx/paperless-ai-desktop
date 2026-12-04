@@ -117,5 +117,18 @@
   "status_sign_in_again": "Sign in again",
   "status_pause": "Pause",
   "status_resume": "Resume",
-  "status_toggle_failed": "That didn't work. Please try again."
+  "status_toggle_failed": "That didn't work. Please try again.",
+  "problems_title": "Problems",
+  "problems_intro": "These files could not be synchronized. Fix the cause, then retry.",
+  "problems_retry": "Retry",
+  "problems_retry_file": "Retry {file}",
+  "problems_retry_all": "Retry all",
+  "problems_show_in_folder": "Show in folder",
+  "problems_show_file": "Show {file} in folder",
+  "problems_no_reason": "No reason was given.",
+  "problems_load_failed": "The failed synchronizations could not be loaded.",
+  "problems_retry_failed": "The files could not be put back in the queue. Please try again.",
+  "problems_reveal_not_found": "{file} and its folder no longer exist.",
+  "problems_reveal_failed": "The folder of {file} could not be opened: {message}",
+  "problems_dismiss": "Dismiss"
 }

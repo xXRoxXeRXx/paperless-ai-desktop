@@ -6,6 +6,7 @@ use crate::credentials::CredentialStore;
 use crate::instance::address::{check_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
 use crate::instance_settings;
+use crate::problems;
 use crate::remote_index::RemoteIndex;
 use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
@@ -17,6 +18,7 @@ use crate::watched_folders::{
     AddFolderError, WatchedFolderSummary,
 };
 use crate::watcher::FolderWatcher;
+use serde::Serialize;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -183,6 +185,62 @@ pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
         status.set(SyncStatus::Synchronized);
     }
     Ok(())
+}
+
+/// Every Failed Synchronization, most recent first.
+#[tauri::command]
+pub async fn list_failed_synchronizations(
+    app: AppHandle,
+) -> Result<Vec<problems::FailedSynchronization>, String> {
+    let pool = app.state::<SqlitePool>();
+    problems::list(&pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Puts the given Failed Synchronizations (all when `ids` is missing) back in the queue and lets
+/// the runner start on them at once. Returns how many.
+#[tauri::command]
+pub async fn retry_failed_synchronizations(
+    app: AppHandle,
+    ids: Option<Vec<i64>>,
+) -> Result<u64, String> {
+    let pool = app.state::<SqlitePool>().inner().clone();
+    let count = problems::retry(&pool, ids.as_deref())
+        .await
+        .map_err(|error| error.to_string())?;
+    app.state::<SyncControl>().wake();
+    Ok(count)
+}
+
+/// Why "Show in folder" did not work.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RevealError {
+    /// Neither the file nor its folder exists any more.
+    NotFound,
+    /// The file manager could not be opened.
+    Failed { message: String },
+}
+
+/// Shows a Local File in Explorer / Finder / the file manager. The path comes from the database,
+/// never from the frontend. When the file is gone, the nearest folder that still exists opens.
+#[tauri::command]
+pub async fn reveal_local_file(app: AppHandle, id: i64) -> Result<(), RevealError> {
+    let pool = app.state::<SqlitePool>();
+    let target = problems::reveal_target(&pool, id)
+        .await
+        .map_err(|error| RevealError::Failed {
+            message: error.to_string(),
+        })?
+        .ok_or(RevealError::NotFound)?;
+    let result = match target {
+        problems::RevealTarget::File(path) => tauri_plugin_opener::reveal_item_in_dir(path),
+        problems::RevealTarget::Folder(path) => tauri_plugin_opener::open_path(path, None::<&str>),
+    };
+    result.map_err(|error| RevealError::Failed {
+        message: error.to_string(),
+    })
 }
 
 /// The archive mode of the signed-in Instance as last read from `/api/session`; `None` until the

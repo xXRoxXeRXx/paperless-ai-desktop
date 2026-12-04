@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
+import { DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
 
 /** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
 export type ArchiveMode = "builtin" | "paperless";
@@ -146,6 +146,24 @@ export interface SyncProgress {
   bytesPerSecond: number;
 }
 
+/** A Failed Synchronization (Rust `problems::FailedSynchronization`). */
+export interface FailedSynchronization {
+  id: number;
+  watchedFolderId: number;
+  /** The Watched Folder's path. */
+  folderPath: string;
+  /** Path inside the Watched Folder, with `/`. */
+  relativePath: string;
+  fileName: string;
+  /** Why it failed, from the Instance or the client; empty when none was given. */
+  reason: string;
+  /** Unix milliseconds. */
+  failedAt: number;
+}
+
+/** The answer of "Show in folder" (Rust `RevealError` on failure). */
+export type RevealOutcome = { kind: "shown" } | { kind: "notFound" } | { kind: "failed"; message: string };
+
 export interface DesktopAdapter {
   /** The version of the running app, as the Rust package declares it. */
   getAppVersion(): Promise<string>;
@@ -207,6 +225,12 @@ export interface DesktopAdapter {
   onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void>;
   /** The archive mode of the signed-in Instance as last read; `null` until it is known. */
   getArchiveMode(): Promise<ArchiveMode | null>;
+  /** Every Failed Synchronization, most recent first. */
+  listFailedSynchronizations(): Promise<FailedSynchronization[]>;
+  /** Puts the given Failed Synchronizations (all without `ids`) back in the queue; returns how many. */
+  retryFailedSynchronizations(ids?: number[]): Promise<number>;
+  /** Shows the Local File in Explorer / Finder / the file manager (its folder when the file is gone). */
+  revealLocalFile(id: number): Promise<RevealOutcome>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -318,6 +342,25 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   getArchiveMode(): Promise<ArchiveMode | null> {
     return invoke<ArchiveMode | null>("get_archive_mode");
   }
+
+  listFailedSynchronizations(): Promise<FailedSynchronization[]> {
+    return invoke<FailedSynchronization[]>("list_failed_synchronizations");
+  }
+
+  retryFailedSynchronizations(ids?: number[]): Promise<number> {
+    return invoke<number>("retry_failed_synchronizations", { ids: ids ?? null });
+  }
+
+  async revealLocalFile(id: number): Promise<RevealOutcome> {
+    try {
+      await invoke<void>("reveal_local_file", { id });
+      return { kind: "shown" };
+    } catch (error) {
+      if (hasKind(error) && error.kind === "notFound") return { kind: "notFound" };
+      const message = hasKind(error) ? String((error as { message?: unknown }).message ?? "") : String(error);
+      return { kind: "failed", message };
+    }
+  }
 }
 
 /** A serialized Rust error enum: an object with a `kind`. */
@@ -334,7 +377,11 @@ export function isTauriRuntime(target: object | undefined = globalThis.window): 
 export function createDesktopAdapter(target: object | undefined = globalThis.window): DesktopAdapter {
   // In a browser the fake answers with a short delay, so loading states are visible.
   if (isTauriRuntime(target)) return new TauriDesktopAdapter();
-  const fake = new FakeDesktopAdapter({ latencyMs: 400, watchedFolders: DEMO_WATCHED_FOLDERS });
+  const fake = new FakeDesktopAdapter({
+    latencyMs: 400,
+    watchedFolders: DEMO_WATCHED_FOLDERS,
+    failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
+  });
   // Lets the browser console (and UI checks) play backend events, e.g.
   // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.emitSyncProgress({...})`.
   if (target) (target as { __desktopFake?: FakeDesktopAdapter }).__desktopFake = fake;

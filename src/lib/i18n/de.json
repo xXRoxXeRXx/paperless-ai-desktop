@@ -117,5 +117,18 @@
   "status_sign_in_again": "Erneut anmelden",
   "status_pause": "Pausieren",
   "status_resume": "Fortsetzen",
-  "status_toggle_failed": "Das hat nicht geklappt. Bitte versuche es erneut."
+  "status_toggle_failed": "Das hat nicht geklappt. Bitte versuche es erneut.",
+  "problems_title": "Probleme",
+  "problems_intro": "Diese Dateien konnten nicht synchronisiert werden. Behebe die Ursache und versuche es dann erneut.",
+  "problems_retry": "Erneut versuchen",
+  "problems_retry_file": "{file} erneut versuchen",
+  "problems_retry_all": "Alle erneut versuchen",
+  "problems_show_in_folder": "Im Ordner zeigen",
+  "problems_show_file": "{file} im Ordner zeigen",
+  "problems_no_reason": "Es wurde kein Grund angegeben.",
+  "problems_load_failed": "Die fehlgeschlagenen Synchronisierungen konnten nicht geladen werden.",
+  "problems_retry_failed": "Die Dateien konnten nicht erneut eingereiht werden. Bitte versuche es noch einmal.",
+  "problems_reveal_not_found": "{file} und sein Ordner existieren nicht mehr.",
+  "problems_reveal_failed": "Der Ordner von {file} konnte nicht geöffnet werden: {message}",
+  "problems_dismiss": "Schließen"
 }

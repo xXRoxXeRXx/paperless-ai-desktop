@@ -239,6 +239,27 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("get_archive_mode");
   });
 
+  it("lists, retries and reveals Failed Synchronizations through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue([]);
+    await expect(adapter.listFailedSynchronizations()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_failed_synchronizations");
+
+    tauri.invoke.mockResolvedValue(2);
+    await expect(adapter.retryFailedSynchronizations()).resolves.toBe(2);
+    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { ids: null });
+    await adapter.retryFailedSynchronizations([7]);
+    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { ids: [7] });
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "shown" });
+    expect(tauri.invoke).toHaveBeenCalledWith("reveal_local_file", { id: 7 });
+    tauri.invoke.mockRejectedValue({ kind: "notFound" });
+    await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "notFound" });
+    tauri.invoke.mockRejectedValue({ kind: "failed", message: "no file manager" });
+    await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "failed", message: "no file manager" });
+  });
+
   it("opens the native folder picker for one folder", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.open.mockResolvedValue("C:\\Scans");

@@ -7,6 +7,7 @@
   import { SignInController } from "#lib/connect/sign-in-controller.svelte.ts";
   import { WatchedFoldersController } from "#lib/folders/watched-folders-controller.svelte.ts";
   import MainScreen from "#lib/main/MainScreen.svelte";
+  import { ProblemsController } from "#lib/problems/problems-controller.svelte.ts";
   import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
   import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
 
@@ -15,6 +16,8 @@
   const signIn = new SignInController(desktopAdapter, (status) => app.apply(status));
   const folders = new WatchedFoldersController(desktopAdapter);
   const syncStatus = new SyncStatusController(desktopAdapter);
+  // Retried files move from "failed" to "pending" in the folder counts.
+  const problems = new ProblemsController(desktopAdapter, () => void folders.load());
 
   onMount(() => {
     void app.load();
@@ -23,7 +26,7 @@
 </script>
 
 {#if app.view === "main" && app.account}
-  <MainScreen account={app.account} {folders} {syncStatus} signingOut={app.signingOut} onSignOut={() => app.signOut()} />
+  <MainScreen account={app.account} {folders} {syncStatus} {problems} signingOut={app.signingOut} onSignOut={() => app.signOut()} />
 {:else if app.view === "connect"}
   <!-- Behind the open question, the form cannot be reached with Tab. -->
   <div inert={app.pendingAccount !== null}>

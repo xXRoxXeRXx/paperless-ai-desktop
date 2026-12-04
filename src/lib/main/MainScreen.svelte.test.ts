@@ -4,18 +4,20 @@ import { describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
+import { ProblemsController } from "../problems/problems-controller.svelte";
 import { SyncStatusController } from "../sync/sync-status-controller.svelte";
-import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
+import { DEMO_FAILED_SYNCHRONIZATIONS, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import MainScreen from "./MainScreen.svelte";
 
 const account = { instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob" };
 const folders = () => new WatchedFoldersController(new FakeDesktopAdapter());
 const syncStatus = (fake = new FakeDesktopAdapter()) => new SyncStatusController(fake);
+const problems = (fake = new FakeDesktopAdapter()) => new ProblemsController(fake);
 
 describe("MainScreen", () => {
   it("shows the Account's name and Instance URL", async () => {
     await locale.set("en");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus() });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems() });
     expect(screen.getByTestId("account-name")).toHaveTextContent("bob");
     expect(screen.getByTestId("account-instance")).toHaveTextContent("https://paperless.example.com");
     expect(screen.getByText(en.main_signed_in_as)).toBeInTheDocument();
@@ -24,7 +26,7 @@ describe("MainScreen", () => {
   it("signs out from the header", async () => {
     await locale.set("en");
     const onSignOut = vi.fn();
-    const props = { account, folders: folders(), syncStatus: syncStatus(), onSignOut };
+    const props = { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), onSignOut };
     const { rerender } = render(MainScreen, props);
     await fireEvent.click(screen.getByRole("button", { name: en.main_sign_out }));
     expect(onSignOut).toHaveBeenCalledOnce();
@@ -35,21 +37,29 @@ describe("MainScreen", () => {
 
   it("shows the Watched Folders section", async () => {
     await locale.set("en");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus() });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems() });
     expect(screen.getByRole("heading", { name: en.folders_title })).toBeInTheDocument();
     expect(await screen.findByTestId("folders-empty")).toBeInTheDocument();
   });
 
   it("speaks German", async () => {
     await locale.set("de");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus() });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems() });
     expect(screen.getByText(de.main_signed_in_as)).toBeInTheDocument();
+  });
+
+  it("shows the Problems section only while there are Failed Synchronizations", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter({ failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(fake) });
+    expect(await screen.findByRole("heading", { name: /Problems/ })).toBeInTheDocument();
+    expect(screen.getAllByTestId("failed-synchronization")).toHaveLength(2);
   });
 
   it("names the archive mode and warns about http://", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ archiveMode: "builtin" });
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake) });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), problems: problems() });
     expect(await screen.findByTestId("account-mode")).toHaveTextContent(en.main_mode_builtin);
     expect(screen.queryByTestId("account-not-encrypted")).not.toBeInTheDocument();
   });
@@ -58,7 +68,7 @@ describe("MainScreen", () => {
     await locale.set("de");
     const fake = new FakeDesktopAdapter({ archiveMode: "paperless" });
     const plain = { ...account, instanceUrl: "http://192.168.1.20:3000" };
-    render(MainScreen, { account: plain, folders: folders(), syncStatus: syncStatus(fake) });
+    render(MainScreen, { account: plain, folders: folders(), syncStatus: syncStatus(fake), problems: problems() });
     expect(await screen.findByTestId("account-mode")).toHaveTextContent(de.main_mode_companion);
     expect(screen.getByTestId("account-not-encrypted")).toHaveTextContent(de.connect_not_encrypted);
   });
@@ -66,7 +76,7 @@ describe("MainScreen", () => {
 
 describe("SyncStatusPanel in the header", () => {
   const renderWith = async (fake: FakeDesktopAdapter, onSignOut = vi.fn()) => {
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), onSignOut });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), onSignOut });
     await screen.findByText(en.status_synchronized);
     return onSignOut;
   };
@@ -118,7 +128,7 @@ describe("SyncStatusPanel in the header", () => {
   it("speaks German while running", async () => {
     await locale.set("de");
     const fake = new FakeDesktopAdapter();
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake) });
+    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), problems: problems() });
     await screen.findByText(de.status_synchronized);
     fake.setSyncStatus("synchronizing");
     fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, bytesPerSecond: 2_500 });

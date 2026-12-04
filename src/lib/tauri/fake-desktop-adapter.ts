@@ -8,8 +8,10 @@ import type {
   DesktopAdapter,
   ExclusionOutcome,
   ExclusionRefusal,
+  FailedSynchronization,
   InstanceCheck,
   PasswordSignIn,
+  RevealOutcome,
   SignInOutcome,
   SyncProgress,
   SyncStatus,
@@ -72,6 +74,28 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
   },
 ];
 
+/** Failed Synchronizations of the demo: the two `failed` files of the first demo folder. */
+export const DEMO_FAILED_SYNCHRONIZATIONS: FailedSynchronization[] = [
+  {
+    id: 101,
+    watchedFolderId: 1,
+    folderPath: "/home/anna/Documents/Paperless",
+    relativePath: "Verträge/Mietvertrag-2026.docx",
+    fileName: "Mietvertrag-2026.docx",
+    reason: "The file is password-protected and cannot be read.",
+    failedAt: Date.UTC(2026, 11, 4, 9, 12),
+  },
+  {
+    id: 102,
+    watchedFolderId: 1,
+    folderPath: "/home/anna/Documents/Paperless",
+    relativePath: "Scans/2026-11-28_scan_0042.pdf",
+    fileName: "2026-11-28_scan_0042.pdf",
+    reason: "",
+    failedAt: Date.UTC(2026, 11, 3, 17, 40),
+  },
+];
+
 /** State the fake starts from; tests override what they need. */
 export interface FakeDesktopState {
   appVersion: string;
@@ -101,6 +125,10 @@ export interface FakeDesktopState {
   companionWarningDismissed: boolean;
   /** Synchronization is paused. */
   syncPaused: boolean;
+  failedSynchronizations: FailedSynchronization[];
+  /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
+  revealed: number[];
+  missingFiles: number[];
   /** The overall state; pausing and resuming change it, `setSyncStatus` too. */
   syncStatus: SyncStatus;
   watchedFolders: WatchedFolder[];
@@ -129,6 +157,9 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       companionWarningDismissed: false,
       syncPaused: false,
       syncStatus: "synchronized",
+      failedSynchronizations: [],
+      revealed: [],
+      missingFiles: [],
       watchedFolders: [],
       pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
@@ -136,6 +167,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     };
     // The demo list is shared; the fake changes only its own copy.
     this.state.watchedFolders = structuredClone(this.state.watchedFolders);
+    this.state.failedSynchronizations = structuredClone(this.state.failedSynchronizations);
   }
 
   /** Open two-factor tickets: ticket -> user. */
@@ -338,6 +370,32 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async getArchiveMode(): Promise<ArchiveMode | null> {
     return this.state.archiveMode;
+  }
+
+  async listFailedSynchronizations(): Promise<FailedSynchronization[]> {
+    await this.delay();
+    return structuredClone(this.state.failedSynchronizations);
+  }
+
+  /** Like the backend: the rows go back to pending (the folder counts move along). */
+  async retryFailedSynchronizations(ids?: number[]): Promise<number> {
+    await this.delay();
+    const retried = this.state.failedSynchronizations.filter((item) => !ids || ids.includes(item.id));
+    this.state.failedSynchronizations = this.state.failedSynchronizations.filter((item) => !retried.includes(item));
+    for (const item of retried) {
+      const folder = this.state.watchedFolders.find((candidate) => candidate.id === item.watchedFolderId);
+      if (folder && folder.counts.failed > 0) {
+        folder.counts.failed -= 1;
+        folder.counts.pending += 1;
+      }
+    }
+    return retried.length;
+  }
+
+  async revealLocalFile(id: number): Promise<RevealOutcome> {
+    if (this.state.missingFiles.includes(id)) return { kind: "notFound" };
+    this.state.revealed.push(id);
+    return { kind: "shown" };
   }
 
   /** Test and demo hook: the backend reports a new overall state (e.g. `offline`). */

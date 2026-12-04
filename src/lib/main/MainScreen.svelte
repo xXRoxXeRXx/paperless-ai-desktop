@@ -5,6 +5,8 @@
   import { _ } from "svelte-i18n";
   import WatchedFoldersSection from "../folders/WatchedFoldersSection.svelte";
   import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
+  import ProblemsSection from "../problems/ProblemsSection.svelte";
+  import type { ProblemsController } from "../problems/problems-controller.svelte";
   import SyncStatusPanel from "../sync/SyncStatusPanel.svelte";
   import type { SyncStatusController } from "../sync/sync-status-controller.svelte";
   import type { Account } from "../tauri/desktop-adapter";
@@ -13,12 +15,14 @@
     account,
     folders,
     syncStatus,
+    problems,
     signingOut = false,
     onSignOut,
   }: {
     account: Account;
     folders: WatchedFoldersController;
     syncStatus: SyncStatusController;
+    problems: ProblemsController;
     signingOut?: boolean;
     onSignOut?: () => void;
   } = $props();
@@ -26,7 +30,8 @@
   const encrypted = $derived(!account.instanceUrl.toLowerCase().startsWith("http://"));
 </script>
 
-<!-- The main window: the signed-in Account, its Instance and the overall state, then the Watched Folders. -->
+<!-- The main window: the signed-in Account, its Instance and the overall state, the Failed
+     Synchronizations when there are any, then the Watched Folders. -->
 <main class="min-h-screen bg-canvas px-6 py-8" data-testid="app-root">
   <div class="mx-auto w-full max-w-[720px]">
     <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
@@ -76,6 +81,7 @@
         <SyncStatusPanel controller={syncStatus} instanceUrl={account.instanceUrl} onSignInAgain={() => onSignOut?.()} />
       </div>
     </header>
+    <ProblemsSection controller={problems} />
     <WatchedFoldersSection controller={folders} />
   </div>
 </main>

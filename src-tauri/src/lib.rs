@@ -7,6 +7,7 @@ pub mod file_types;
 pub mod hashing;
 pub mod instance;
 pub mod instance_settings;
+pub mod problems;
 pub mod remote_index;
 pub mod removable;
 pub mod scanner;
@@ -23,6 +24,7 @@ pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
             app.manage(pool);
@@ -136,7 +138,10 @@ pub fn run() {
             commands::pause_sync,
             commands::resume_sync,
             commands::get_sync_status,
-            commands::get_archive_mode
+            commands::get_archive_mode,
+            commands::list_failed_synchronizations,
+            commands::retry_failed_synchronizations,
+            commands::reveal_local_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");
