@@ -135,7 +135,8 @@ pub fn run() {
             commands::get_sync_paused,
             commands::pause_sync,
             commands::resume_sync,
-            commands::get_sync_status
+            commands::get_sync_status,
+            commands::get_archive_mode
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

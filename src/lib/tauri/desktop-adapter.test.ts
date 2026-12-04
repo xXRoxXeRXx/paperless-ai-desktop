@@ -224,6 +224,21 @@ describe("TauriDesktopAdapter", () => {
     expect(handler).toHaveBeenCalledWith("signInRequired");
   });
 
+  it("listens for sync-progress and reads the archive mode", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+    await adapter.onSyncProgress(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("sync-progress", expect.any(Function));
+    const progress = { currentFile: "a.pdf", done: 1, total: 3, bytesPerSecond: 10 };
+    tauri.listen.mock.calls.at(-1)![1]({ event: "sync-progress", id: 2, payload: progress });
+    expect(handler).toHaveBeenCalledWith(progress);
+
+    tauri.invoke.mockResolvedValue("builtin");
+    await expect(adapter.getArchiveMode()).resolves.toBe("builtin");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_archive_mode");
+  });
+
   it("opens the native folder picker for one folder", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.open.mockResolvedValue("C:\\Scans");

@@ -163,7 +163,9 @@ pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
     control
         .pause(&pool)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    app.state::<SyncStatusBoard>().set(SyncStatus::Paused);
+    Ok(())
 }
 
 /// Resumes Synchronization and lets the queue runner look for work at once.
@@ -174,7 +176,21 @@ pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
     control
         .resume(&pool)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    // The runner, woken now, reports Synchronizing when work is due.
+    let status = app.state::<SyncStatusBoard>();
+    if status.get() == SyncStatus::Paused {
+        status.set(SyncStatus::Synchronized);
+    }
+    Ok(())
+}
+
+/// The archive mode of the signed-in Instance as last read from `/api/session`; `None` until the
+/// first read.
+#[tauri::command]
+pub async fn get_archive_mode(app: AppHandle) -> Option<instance::ArchiveMode> {
+    let pool = app.state::<SqlitePool>();
+    instance_settings::archive_mode(&pool).await
 }
 
 /// The overall Synchronization state; changes arrive as the `sync-status` event.

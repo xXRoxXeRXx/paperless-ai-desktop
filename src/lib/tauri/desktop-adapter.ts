@@ -135,6 +135,17 @@ export type AddFolderOutcome =
  */
 export type SyncStatus = "synchronized" | "synchronizing" | "paused" | "offline" | "signInRequired";
 
+/** Progress of the running Synchronization (Rust `SyncProgress`, event `sync-progress`). */
+export interface SyncProgress {
+  /** Path of the Local File being worked on inside its Watched Folder; `null` when idle. */
+  currentFile: string | null;
+  /** Local Files finished in this run. */
+  done: number;
+  /** `done` plus the Local Files still due. */
+  total: number;
+  bytesPerSecond: number;
+}
+
 export interface DesktopAdapter {
   /** The version of the running app, as the Rust package declares it. */
   getAppVersion(): Promise<string>;
@@ -192,6 +203,10 @@ export interface DesktopAdapter {
   getSyncStatus(): Promise<SyncStatus>;
   /** Calls `handler` with each new overall state. Resolves to a function that stops it. */
   onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void>;
+  /** Calls `handler` with the progress of the running Synchronization. Resolves to a stop function. */
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void>;
+  /** The archive mode of the signed-in Instance as last read; `null` until it is known. */
+  getArchiveMode(): Promise<ArchiveMode | null>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -295,6 +310,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
     return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
   }
+
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
+    return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
+  }
+
+  getArchiveMode(): Promise<ArchiveMode | null> {
+    return invoke<ArchiveMode | null>("get_archive_mode");
+  }
 }
 
 /** A serialized Rust error enum: an object with a `kind`. */
@@ -310,7 +333,12 @@ export function isTauriRuntime(target: object | undefined = globalThis.window): 
 /** Picks the Tauri adapter inside the app and the in-memory fake everywhere else. */
 export function createDesktopAdapter(target: object | undefined = globalThis.window): DesktopAdapter {
   // In a browser the fake answers with a short delay, so loading states are visible.
-  return isTauriRuntime(target) ? new TauriDesktopAdapter() : new FakeDesktopAdapter({ latencyMs: 400, watchedFolders: DEMO_WATCHED_FOLDERS });
+  if (isTauriRuntime(target)) return new TauriDesktopAdapter();
+  const fake = new FakeDesktopAdapter({ latencyMs: 400, watchedFolders: DEMO_WATCHED_FOLDERS });
+  // Lets the browser console (and UI checks) play backend events, e.g.
+  // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.emitSyncProgress({...})`.
+  if (target) (target as { __desktopFake?: FakeDesktopAdapter }).__desktopFake = fake;
+  return fake;
 }
 
 /** The adapter chosen once at startup. */

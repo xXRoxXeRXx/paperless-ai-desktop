@@ -7,12 +7,14 @@
   import { SignInController } from "#lib/connect/sign-in-controller.svelte.ts";
   import { WatchedFoldersController } from "#lib/folders/watched-folders-controller.svelte.ts";
   import MainScreen from "#lib/main/MainScreen.svelte";
+  import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
   import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
 
   const app = new AppController(desktopAdapter);
   const connect = new ConnectController(desktopAdapter);
   const signIn = new SignInController(desktopAdapter, (status) => app.apply(status));
   const folders = new WatchedFoldersController(desktopAdapter);
+  const syncStatus = new SyncStatusController(desktopAdapter);
 
   onMount(() => {
     void app.load();
@@ -21,7 +23,7 @@
 </script>
 
 {#if app.view === "main" && app.account}
-  <MainScreen account={app.account} {folders} signingOut={app.signingOut} onSignOut={() => app.signOut()} />
+  <MainScreen account={app.account} {folders} {syncStatus} signingOut={app.signingOut} onSignOut={() => app.signOut()} />
 {:else if app.view === "connect"}
   <!-- Behind the open question, the form cannot be reached with Tab. -->
   <div inert={app.pendingAccount !== null}>

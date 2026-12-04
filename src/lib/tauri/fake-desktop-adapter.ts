@@ -11,6 +11,7 @@ import type {
   InstanceCheck,
   PasswordSignIn,
   SignInOutcome,
+  SyncProgress,
   SyncStatus,
   WatchedFolder,
 } from "./desktop-adapter";
@@ -321,6 +322,22 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   async onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
     this.#statusListeners.add(handler);
     return () => this.#statusListeners.delete(handler);
+  }
+
+  readonly #progressListeners = new Set<(progress: SyncProgress) => void>();
+
+  async onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
+    this.#progressListeners.add(handler);
+    return () => this.#progressListeners.delete(handler);
+  }
+
+  /** Test and demo hook: the backend reports progress of the running Synchronization. */
+  emitSyncProgress(progress: SyncProgress): void {
+    for (const listener of this.#progressListeners) listener(progress);
+  }
+
+  async getArchiveMode(): Promise<ArchiveMode | null> {
+    return this.state.archiveMode;
   }
 
   /** Test and demo hook: the backend reports a new overall state (e.g. `offline`). */
