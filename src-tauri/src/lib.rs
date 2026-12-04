@@ -14,6 +14,7 @@ pub mod remote_index;
 pub mod removable;
 pub mod scanner;
 pub mod sync;
+pub mod tray;
 pub mod watched_folders;
 pub mod watcher;
 
@@ -91,6 +92,7 @@ pub fn run() {
             // Queued Synchronization: works through the pending Local Files while signed in.
             let progress_app = app.handle().clone();
             let progress: sync::progress::ProgressSink = std::sync::Arc::new(move |event| {
+                tray::on_progress(&progress_app, &event);
                 let _ = progress_app.emit(sync::progress::SYNC_PROGRESS_EVENT, event);
             });
             // Pause/resume: the stored flag survives restarts (sync_state.paused).
@@ -101,6 +103,7 @@ pub fn run() {
             let status_app = app.handle().clone();
             let sync_status =
                 sync::status::SyncStatusBoard::new(std::sync::Arc::new(move |status| {
+                    tray::on_status(&status_app, status);
                     let _ = status_app.emit(sync::status::SYNC_STATUS_EVENT, status);
                 }));
             app.manage(sync_status.clone());
@@ -122,9 +125,13 @@ pub fn run() {
                 async move { commands::bound_client(&app).await }
             }));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
+            // The tray reads the status board, the control and the locale managed above.
+            tray::setup(app)?;
             commands::refresh_at_start(app.handle());
             Ok(())
         })
+        // Closing the window keeps the app running in the tray; Quit in the tray menu exits.
+        .on_window_event(tray::hide_on_close)
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
             commands::check_instance,

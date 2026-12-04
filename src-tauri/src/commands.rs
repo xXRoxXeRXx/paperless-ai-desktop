@@ -163,6 +163,18 @@ pub fn get_sync_paused(app: AppHandle) -> bool {
 /// paused across restarts.
 #[tauri::command]
 pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
+    pause(&app).await
+}
+
+/// Resumes Synchronization and lets the queue runner look for work at once.
+#[tauri::command]
+pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
+    resume(&app).await
+}
+
+/// Pauses Synchronization (main window and tray): stored first, then the in-memory flag; the
+/// status board says Paused.
+pub(crate) async fn pause(app: &AppHandle) -> Result<(), String> {
     let pool = app.state::<SqlitePool>().inner().clone();
     let control = app.state::<SyncControl>().inner().clone();
     control
@@ -173,9 +185,8 @@ pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Resumes Synchronization and lets the queue runner look for work at once.
-#[tauri::command]
-pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
+/// Resumes Synchronization (main window and tray).
+pub(crate) async fn resume(app: &AppHandle) -> Result<(), String> {
     let pool = app.state::<SqlitePool>().inner().clone();
     let control = app.state::<SyncControl>().inner().clone();
     control
@@ -213,6 +224,7 @@ pub async fn retry_failed_synchronizations(
         .await
         .map_err(|error| error.to_string())?;
     app.state::<SyncControl>().wake();
+    crate::tray::refresh_failed(&app);
     Ok(count)
 }
 

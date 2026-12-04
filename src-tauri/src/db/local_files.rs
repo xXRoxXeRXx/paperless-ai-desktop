@@ -327,6 +327,13 @@ pub async fn list_failed(pool: &SqlitePool) -> Result<Vec<LocalFile>, sqlx::Erro
     .await
 }
 
+/// The number of Failed Synchronizations (the tray shows a problem while there are any).
+pub async fn count_failed(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM local_files WHERE state = 'failed'")
+        .fetch_one(pool)
+        .await
+}
+
 /// Puts Failed Synchronizations back to `pending` for another try: the given ids, or all when
 /// `ids` is `None`. Returns how many were reset.
 pub async fn retry_failed(pool: &SqlitePool, ids: Option<&[i64]>) -> Result<u64, sqlx::Error> {
@@ -575,6 +582,7 @@ mod tests {
 
         let failed = list_failed(&pool).await.unwrap();
         assert_eq!(failed.len(), 2);
+        assert_eq!(count_failed(&pool).await.unwrap(), 2);
         assert!(failed
             .iter()
             .all(|file| file.state == LocalFileState::Failed));
@@ -588,6 +596,7 @@ mod tests {
         assert_eq!(retry_failed(&pool, Some(&[])).await.unwrap(), 0);
         assert_eq!(retry_failed(&pool, None).await.unwrap(), 1);
         assert!(list_failed(&pool).await.unwrap().is_empty());
+        assert_eq!(count_failed(&pool).await.unwrap(), 0);
     }
 
     #[tokio::test]
