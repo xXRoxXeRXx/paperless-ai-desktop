@@ -296,6 +296,11 @@ pub async fn set_preferences(
     preferences: preferences::Preferences,
 ) -> Result<preferences::Preferences, String> {
     let pool = app.state::<SqlitePool>();
+    // The login item changes first: when the system refuses, nothing is stored and the window
+    // shows the previous value again.
+    if preferences::load(&pool).await.start_with_system != preferences.start_with_system {
+        crate::autostart::apply(&app, preferences.start_with_system)?;
+    }
     preferences::save(&pool, &preferences)
         .await
         .map_err(|error| error.to_string())?;

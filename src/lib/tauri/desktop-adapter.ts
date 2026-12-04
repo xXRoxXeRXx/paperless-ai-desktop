@@ -172,6 +172,8 @@ export interface Preferences {
   accent: AccentSetting;
   /** Uploads at the same time, 1 to 8. */
   uploadParallelism: number;
+  /** Start hidden in the tray when the user signs in to the computer (on by default). */
+  startWithSystem: boolean;
 }
 
 /** What happened to a Local File (Rust `db::activity::ActivityKind`). */

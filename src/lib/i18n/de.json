@@ -191,5 +191,7 @@
   "settings_licenses_rust": "Rust-Crates ({count})",
   "settings_licenses_npm": "npm-Pakete ({count})",
   "settings_licenses_none": "Keine Komponente passt.",
-  "settings_licenses_failed": "Die Lizenzliste konnte nicht geladen werden."
+  "settings_licenses_failed": "Die Lizenzliste konnte nicht geladen werden.",
+  "settings_start_with_system": "Mit dem System starten",
+  "settings_start_with_system_hint": "Startet Paperless-AI Desktop im Infobereich, wenn du dich an diesem Computer anmeldest. So werden neue Dateien synchronisiert, ohne dass du das Fenster öffnest."
 }

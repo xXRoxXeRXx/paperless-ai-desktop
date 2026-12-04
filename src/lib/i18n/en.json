@@ -191,5 +191,7 @@
   "settings_licenses_rust": "Rust crates ({count})",
   "settings_licenses_npm": "npm packages ({count})",
   "settings_licenses_none": "No component matches.",
-  "settings_licenses_failed": "The license list could not be loaded."
+  "settings_licenses_failed": "The license list could not be loaded.",
+  "settings_start_with_system": "Start with the system",
+  "settings_start_with_system_hint": "Starts Paperless-AI Desktop in the tray when you sign in to this computer, so new files are synchronized without opening the window."
 }

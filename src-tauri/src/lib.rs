@@ -1,4 +1,5 @@
 pub mod account;
+pub mod autostart;
 pub mod binding;
 mod commands;
 pub mod credentials;
@@ -28,6 +29,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(autostart::HIDDEN_ARGUMENT)
+                .build(),
+        )
         .setup(|app| {
             let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
             // The Rust-side locale (tray menu) follows the Language setting from the start.
@@ -127,6 +133,7 @@ pub fn run() {
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             // The tray reads the status board, the control and the locale managed above.
             tray::setup(app)?;
+            show_window_unless_hidden(app.handle(), stored.start_with_system);
             commands::refresh_at_start(app.handle());
             Ok(())
         })
@@ -167,6 +174,27 @@ pub fn run() {
         .expect("error while running Paperless-AI Desktop");
 }
 
+/// The window starts invisible (`tauri.conf.json`). It shows unless the login item started the
+/// app with `--hidden` while an Account is signed in; then the app waits in the tray. Also makes
+/// the login item follow the setting (release builds only).
+fn show_window_unless_hidden(app: &tauri::AppHandle, start_with_system: bool) {
+    let args = std::env::args_os().collect::<Vec<_>>();
+    let signed_in = matches!(
+        app.state::<commands::SharedCredentialStore>().load(),
+        Ok(Some(_))
+    );
+    if !autostart::should_start_hidden(&args, signed_in) {
+        // Queued: `setup` runs before the event loop, and showing the window here blocks it.
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || tray::show_main_window(&handle));
+    }
+    if autostart::RECONCILE_AT_START {
+        if let Err(error) = autostart::apply(app, start_with_system) {
+            eprintln!("start with the system: {error}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +208,8 @@ mod tests {
             config["identifier"],
             "io.github.xxroxxerxx.paperless-ai-desktop"
         );
+        // Hidden until `show_window_unless_hidden` decides, so a start from the login item
+        // never flashes the window.
+        assert_eq!(config["app"]["windows"][0]["visible"], false);
     }
 }

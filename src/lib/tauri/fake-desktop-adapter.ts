@@ -200,6 +200,8 @@ export interface FakeDesktopState {
   openedDocuments: number[];
   /** Stored settings, as in `app_settings`. */
   preferences: Preferences;
+  /** The system refuses to change the login item ("Start with the system"). */
+  loginItemRefused: boolean;
   /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
   revealed: number[];
   missingFiles: number[];
@@ -237,6 +239,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       activity: [],
       openedDocuments: [],
       preferences: { ...DEFAULT_PREFERENCES },
+      loginItemRefused: false,
       revealed: [],
       missingFiles: [],
       watchedFolders: [],
@@ -502,12 +505,18 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return { ...this.state.preferences };
   }
 
-  /** Like the backend: a parallelism outside 1..8 is refused. */
+  /**
+   * Like the backend: a parallelism outside 1..8 is refused, and nothing is stored when the login
+   * item cannot be changed.
+   */
   async setPreferences(preferences: Preferences): Promise<Preferences> {
     await this.delay();
     const parallelism = preferences.uploadParallelism;
     if (!Number.isInteger(parallelism) || parallelism < 1 || parallelism > 8) {
       throw `upload parallelism must be between 1 and 8, not ${parallelism}`;
+    }
+    if (this.state.loginItemRefused && preferences.startWithSystem !== this.state.preferences.startWithSystem) {
+      throw "the system did not turn on starting with the system";
     }
     this.state.preferences = { ...preferences };
     return { ...preferences };

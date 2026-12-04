@@ -6,6 +6,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   theme: "system",
   accent: "iris",
   uploadParallelism: 3,
+  startWithSystem: true,
 };
 
 export const LANGUAGE_OPTIONS = ["system", "de", "en"] as const;

@@ -221,6 +221,28 @@
           </div>
           <p class="hint mt-2">{$_("settings_parallelism_hint")}</p>
         </fieldset>
+        <label class="flex cursor-pointer items-start gap-4 border-t border-border p-4">
+          <span class="min-w-0 flex-1">
+            <span class="label block" id="settings-start-with-system">{$_("settings_start_with_system")}</span>
+            <span class="hint mt-1 block" id="settings-start-with-system-hint">
+              {$_("settings_start_with_system_hint")}
+            </span>
+          </span>
+          <input
+            class="peer sr-only"
+            type="checkbox"
+            role="switch"
+            checked={controller.preferences.startWithSystem}
+            aria-labelledby="settings-start-with-system"
+            aria-describedby="settings-start-with-system-hint"
+            onchange={(event) => controller.update({ startWithSystem: event.currentTarget.checked })}
+            data-testid="settings-start-with-system"
+          />
+          <span
+            class="relative mt-0.5 h-6 w-10 shrink-0 rounded-full border border-border-strong bg-surface-3 transition-colors peer-checked:border-accent peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent after:absolute after:top-0.5 after:left-0.5 after:size-[18px] after:rounded-full after:bg-surface after:shadow-xs dark:after:bg-fg after:transition-transform peer-checked:after:translate-x-4"
+            aria-hidden="true"
+          ></span>
+        </label>
       </div>
     </section>
 

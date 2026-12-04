@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { get } from "svelte/store";
 import { locale } from "svelte-i18n";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,7 +65,7 @@ describe("SettingsController", () => {
     fakeDarkScheme(false);
     const element = root();
     const fake = new FakeDesktopAdapter({
-      preferences: { language: "de", theme: "dark", accent: "orange", uploadParallelism: 5 },
+      preferences: { language: "de", theme: "dark", accent: "orange", uploadParallelism: 5, startWithSystem: true },
     });
     const controller = new SettingsController(fake, element);
     await controller.load();
@@ -220,7 +220,7 @@ describe("SettingsScreen", () => {
 
     expect(element.dataset.theme).toBe("dark");
     expect(element.dataset.accent).toBe("green");
-    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6 });
+    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6, startWithSystem: true });
     expect(await screen.findByRole("heading", { name: de.settings_title })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: de.settings_theme_dark })).toBeChecked();
   });
@@ -233,5 +233,33 @@ describe("SettingsScreen", () => {
     await controller.update({});
     expect(await screen.findByTestId("settings-save-failed")).toHaveTextContent(de.settings_save_failed);
     expect(screen.getByRole("radio", { name: de.settings_accent_iris })).toBeChecked();
+  });
+
+  it("turns starting with the system off and on, on by default", async () => {
+    const fake = new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "en" } });
+    const { controller } = await renderWith(fake);
+    const toggle = screen.getByRole("switch", { name: en.settings_start_with_system });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(en.settings_start_with_system_hint);
+
+    await fireEvent.click(toggle);
+    await controller.update({});
+    expect(fake.state.preferences.startWithSystem).toBe(false);
+    expect(toggle).not.toBeChecked();
+
+    await fireEvent.click(toggle);
+    await controller.update({});
+    expect(fake.state.preferences.startWithSystem).toBe(true);
+  });
+
+  it("switches back when the system refuses the change, in German", async () => {
+    const fake = new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "de" }, loginItemRefused: true });
+    const { controller } = await renderWith(fake);
+    const toggle = screen.getByRole("switch", { name: de.settings_start_with_system });
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(controller.saving).toBe(false));
+    expect(await screen.findByTestId("settings-save-failed")).toHaveTextContent(de.settings_save_failed);
+    expect(toggle).toBeChecked();
+    expect(fake.state.preferences.startWithSystem).toBe(true);
   });
 });

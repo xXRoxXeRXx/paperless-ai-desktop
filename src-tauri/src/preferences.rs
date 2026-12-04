@@ -11,6 +11,8 @@ use sqlx::SqlitePool;
 pub const LANGUAGE_SETTING: &str = "ui.language";
 pub const THEME_SETTING: &str = "ui.theme";
 pub const ACCENT_SETTING: &str = "ui.accent";
+/// Start with the system (login item), on unless the user turned it off.
+pub const START_WITH_SYSTEM_SETTING: &str = "app.start_with_system";
 
 /// UI language: the system's, or a fixed one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -50,6 +52,8 @@ pub struct Preferences {
     pub accent: Accent,
     /// Uploads at the same time, 1 to 8.
     pub upload_parallelism: u8,
+    /// Start hidden in the tray when the user signs in to the computer.
+    pub start_with_system: bool,
 }
 
 impl Default for Preferences {
@@ -59,6 +63,7 @@ impl Default for Preferences {
             theme: Theme::default(),
             accent: Accent::default(),
             upload_parallelism: crate::sync::queue_runner::DEFAULT_UPLOAD_PARALLELISM as u8,
+            start_with_system: true,
         }
     }
 }
@@ -78,6 +83,11 @@ pub async fn load(pool: &SqlitePool) -> Preferences {
         theme: read(pool, THEME_SETTING).await,
         accent: read(pool, ACCENT_SETTING).await,
         upload_parallelism: upload_parallelism(pool).await as u8,
+        start_with_system: settings::get(pool, START_WITH_SYSTEM_SETTING)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(true),
     }
 }
 
@@ -95,6 +105,12 @@ pub async fn save(pool: &SqlitePool, preferences: &Preferences) -> Result<(), Pr
         pool,
         UPLOAD_PARALLELISM_SETTING,
         &i64::from(preferences.upload_parallelism),
+    )
+    .await?;
+    settings::set(
+        pool,
+        START_WITH_SYSTEM_SETTING,
+        &preferences.start_with_system,
     )
     .await?;
     Ok(())
@@ -123,6 +139,7 @@ mod tests {
                 theme: Theme::System,
                 accent: Accent::Iris,
                 upload_parallelism: 3,
+                start_with_system: true,
             }
         );
     }
@@ -135,6 +152,7 @@ mod tests {
             theme: Theme::Dark,
             accent: Accent::Orange,
             upload_parallelism: 8,
+            start_with_system: false,
         };
         save(&pool, &chosen).await.unwrap();
         assert_eq!(load(&pool).await, chosen);
@@ -166,7 +184,11 @@ mod tests {
         let pool = test_pool().await;
         settings::set(&pool, THEME_SETTING, "purple").await.unwrap();
         settings::set(&pool, ACCENT_SETTING, &42).await.unwrap();
+        settings::set(&pool, START_WITH_SYSTEM_SETTING, "yes")
+            .await
+            .unwrap();
         let loaded = load(&pool).await;
+        assert!(loaded.start_with_system, "unreadable means on");
         assert_eq!(loaded.theme, Theme::System);
         assert_eq!(loaded.accent, Accent::Iris);
     }
@@ -180,7 +202,8 @@ mod tests {
                 "language": "system",
                 "theme": "system",
                 "accent": "iris",
-                "uploadParallelism": 3
+                "uploadParallelism": 3,
+                "startWithSystem": true
             })
         );
     }
