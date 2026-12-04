@@ -8,6 +8,9 @@
 //! - `rejected`, `failed` and 415 make a Failed Synchronization that is not retried on its own.
 //!   Errors that may pass (network, 5xx, 429) and 401 leave the row as it is; the queue runner
 //!   decides when to try again or stops (US-034).
+//! - A changed Local File with a Linked Document becomes a Document Version of it (Built-in
+//!   Archive). When the Linked Document is gone (404), or the Instance offers no versions (409),
+//!   it is uploaded as a new Document and linked to that one (ADR-0003).
 
 use super::Action;
 use crate::db::{local_files, local_files::LocalFile, to_ms};
@@ -37,9 +40,10 @@ pub enum Processed {
     FileChanged,
     /// The Watched Folder was removed; nothing was sent.
     Cancelled,
-    /// A Document Version upload, which arrives with US-031. The row stays pending.
-    VersionNotHandled,
 }
+
+/// The comment every Document Version uploaded by this client carries.
+pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
 
 /// Carries out `action` for `file` (inside the Watched Folder at `folder_path`) whose content
 /// hashed to `hash`.
@@ -64,44 +68,76 @@ pub async fn process(
                 uploaded: false,
             })
         }
-        Action::UploadNew => upload_new(pool, client, folder_path, file, hash, cancel).await,
-        Action::UploadVersion(_) => Ok(Processed::VersionNotHandled),
+        Action::UploadNew | Action::UploadVersion(_) => {
+            if cancel.is_cancelled() {
+                return Ok(Processed::Cancelled);
+            }
+            let path = absolute_path(folder_path, &file.relative_path);
+            if !still_as_hashed(&path, hash) {
+                return Ok(Processed::FileChanged);
+            }
+            let filename = file_name(&file.relative_path);
+            match action {
+                Action::UploadVersion(document_id) => {
+                    upload_version(pool, client, file.id, &path, filename, hash, document_id).await
+                }
+                _ => upload_new(pool, client, file.id, &path, filename, hash).await,
+            }
+        }
     }
 }
 
 async fn upload_new(
     pool: &SqlitePool,
     client: &dyn InstanceClient,
-    folder_path: &str,
-    file: &LocalFile,
+    id: i64,
+    path: &Path,
+    filename: &str,
     hash: &FileHash,
-    cancel: &CancelToken,
 ) -> Result<Processed, sqlx::Error> {
-    if cancel.is_cancelled() {
-        return Ok(Processed::Cancelled);
-    }
-    let path = absolute_path(folder_path, &file.relative_path);
-    if !still_as_hashed(&path, hash) {
-        return Ok(Processed::FileChanged);
-    }
-    let filename = file_name(&file.relative_path);
-    match client.upload(&path, filename, &hash.sha256).await {
-        Ok(result) => record_upload(pool, file.id, &hash.sha256, result).await,
-        Err(error) => record_error(pool, file.id, error).await,
+    match client.upload(path, filename, &hash.sha256).await {
+        Ok(result) => record_upload(pool, id, &hash.sha256, result, None).await,
+        Err(error) => record_error(pool, id, error).await,
     }
 }
 
-/// Records the Instance's answer to an upload of `sha256`.
+async fn upload_version(
+    pool: &SqlitePool,
+    client: &dyn InstanceClient,
+    id: i64,
+    path: &Path,
+    filename: &str,
+    hash: &FileHash,
+    document_id: i64,
+) -> Result<Processed, sqlx::Error> {
+    match client
+        .upload_version(document_id, path, filename, VERSION_COMMENT)
+        .await
+    {
+        Ok(result) => record_upload(pool, id, &hash.sha256, result, Some(document_id)).await,
+        // The Linked Document was deleted, or the Instance has no versions (any more): the content
+        // becomes a new Document, and the Local File is linked to it.
+        Err(InstanceError::NotFound | InstanceError::NotSupported(_)) => {
+            upload_new(pool, client, id, path, filename, hash).await
+        }
+        Err(error) => record_error(pool, id, error).await,
+    }
+}
+
+/// Records the Instance's answer to an upload of `sha256`. `linked` is the Document a Document
+/// Version was added to, used when the answer names none.
 async fn record_upload(
     pool: &SqlitePool,
     id: i64,
     sha256: &str,
     result: UploadResult,
+    linked: Option<i64>,
 ) -> Result<Processed, sqlx::Error> {
     // A file split at separator pages becomes several Documents: the first one is linked.
     let document_id = result
         .document_id
-        .or_else(|| result.document_ids.first().copied());
+        .or_else(|| result.document_ids.first().copied())
+        .or(linked);
     match result.status {
         UploadStatus::Stored | UploadStatus::Queued | UploadStatus::Forwarded => {
             local_files::mark_synchronized(
@@ -626,6 +662,188 @@ mod tests {
 
         assert_eq!(fs::read(&path).unwrap(), b"keep me");
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+    }
+
+    /// Changes the content of a synchronized Local File and records and hashes it again, as the
+    /// watcher and the hasher do.
+    async fn change(fixture: &Fixture, file: &LocalFile, content: &[u8]) -> (LocalFile, FileHash) {
+        let path = absolute_path(&fixture.folder_path(), &file.relative_path);
+        fs::write(&path, content).unwrap();
+        // Make sure the mtime moves even on coarse file systems.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        let row = local_files::upsert_discovered(
+            &fixture.pool,
+            fixture.folder_id,
+            &file.relative_path,
+            metadata.len() as i64,
+            to_ms(metadata.modified().unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.state, LocalFileState::Pending);
+        let hash = Hasher::default()
+            .sha256_of(
+                &fixture.pool,
+                &fixture.folder_path(),
+                &row,
+                &CancelToken::default(),
+            )
+            .await
+            .unwrap();
+        (fixture.row(file.id).await, hash)
+    }
+
+    #[tokio::test]
+    async fn builtin_a_changed_file_becomes_a_version_of_the_same_document() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+        fixture.sync(&file, &hash).await;
+        let document = fixture.fake.documents()[0].id;
+
+        let (changed, new_hash) = change(&fixture, &file, b"signed version").await;
+        let outcome = fixture.sync(&changed, &new_hash).await;
+
+        assert_eq!(
+            outcome,
+            Processed::Synchronized {
+                document_id: Some(document)
+            }
+        );
+        let documents = fixture.fake.documents();
+        assert_eq!(documents.len(), 1, "no new Document");
+        assert_eq!(documents[0].versions, 2);
+        assert_eq!(
+            documents[0].sha256.as_deref(),
+            Some(new_hash.sha256.as_str())
+        );
+        assert!(fixture.fake.calls().contains(&Call::UploadVersion {
+            document_id: document,
+            filename: "contract.pdf".into(),
+            comment: VERSION_COMMENT.into(),
+        }));
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.state, LocalFileState::Synchronized);
+        assert_eq!(row.linked_document_id, Some(document));
+        assert_eq!(
+            row.last_uploaded_sha256.as_deref(),
+            Some(new_hash.sha256.as_str())
+        );
+
+        // The same content is not sent again.
+        assert_eq!(
+            fixture.sync(&fixture.row(file.id).await, &new_hash).await,
+            Processed::Skipped
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 1);
+    }
+
+    #[tokio::test]
+    async fn companion_a_changed_file_becomes_a_new_document() {
+        let fixture = Fixture::new(FakeInstance::companion()).await;
+        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+        fixture.sync(&file, &hash).await;
+
+        let (changed, new_hash) = change(&fixture, &file, b"signed version").await;
+        let outcome = fixture.sync(&changed, &new_hash).await;
+
+        assert_eq!(outcome, Processed::Synchronized { document_id: None });
+        assert_eq!(fixture.fake.documents().len(), 2);
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 0);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.state, LocalFileState::Synchronized);
+        assert_eq!(
+            row.last_uploaded_sha256.as_deref(),
+            Some(new_hash.sha256.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_linked_document_falls_back_to_a_new_upload() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+        fixture.sync(&file, &hash).await;
+        let old = fixture.row(file.id).await.linked_document_id.unwrap();
+        assert!(fixture.fake.delete_document(old));
+
+        let (changed, new_hash) = change(&fixture, &file, b"signed version").await;
+        let outcome = fixture.sync(&changed, &new_hash).await;
+
+        let documents = fixture.fake.documents();
+        assert_eq!(documents.len(), 1);
+        let new = documents[0].id;
+        assert_ne!(new, old);
+        assert_eq!(
+            outcome,
+            Processed::Synchronized {
+                document_id: Some(new)
+            }
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 1);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.linked_document_id, Some(new));
+        assert_eq!(row.state, LocalFileState::Synchronized);
+    }
+
+    #[tokio::test]
+    async fn a_version_refused_by_the_archive_becomes_a_new_document() {
+        // The Instance switched to Companion Mode after the file was linked.
+        let fixture = Fixture::new(FakeInstance::companion()).await;
+        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+
+        let outcome = fixture.run(&file, &hash, Action::UploadVersion(3)).await;
+
+        assert_eq!(outcome, Processed::Synchronized { document_id: None });
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+    }
+
+    #[tokio::test]
+    async fn version_upload_errors_follow_the_upload_rules() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+        fixture.sync(&file, &hash).await;
+        let document = fixture.row(file.id).await.linked_document_id.unwrap();
+        let (changed, new_hash) = change(&fixture, &file, b"signed version").await;
+
+        fixture.fake.fail_next(
+            CallKind::UploadVersion,
+            InstanceError::Server { status: 502 },
+        );
+        let outcome = fixture
+            .run(&changed, &new_hash, Action::UploadVersion(document))
+            .await;
+        assert_eq!(
+            outcome,
+            Processed::Interrupted(InstanceError::Server { status: 502 })
+        );
+        assert_eq!(fixture.row(file.id).await, changed);
+
+        fixture.fake.fail_next(
+            CallKind::UploadVersion,
+            InstanceError::UnsupportedFile {
+                reason: "not a PDF".into(),
+            },
+        );
+        let outcome = fixture
+            .run(&changed, &new_hash, Action::UploadVersion(document))
+            .await;
+        assert_eq!(
+            outcome,
+            Processed::Failed {
+                reason: "not a PDF".into()
+            }
+        );
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.state, LocalFileState::Failed);
+        assert_eq!(row.linked_document_id, Some(document), "the link stays");
+        assert_eq!(fixture.fake.documents()[0].versions, 1);
     }
 
     #[test]
