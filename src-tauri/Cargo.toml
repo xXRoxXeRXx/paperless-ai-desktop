@@ -1,0 +1,67 @@
+[package]
+name = "paperless-ai-desktop"
+version = "0.1.0"
+description = "Desktop sync client that uploads Local Files from Watched Folders into a Paperless-AI Instance"
+license = "MIT"
+repository = "https://github.com/xXRoxXeRXx/paperless-ai-desktop"
+authors = ["xXRoxXeRXx"]
+edition = "2021"
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name, which Windows needs
+# (https://github.com/rust-lang/cargo/issues/8519).
+name = "paperless_ai_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+async-trait = "0.1"
+keyring = "2.3"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+# rustls with the platform verifier: certificates from the OS trust store (private CAs at home).
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "multipart", "query", "stream", "http2", "charset", "system-proxy"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+url = "2"
+gethostname = "1"
+tauri-plugin-dialog = "2"
+globset = "0.4"
+walkdir = "2"
+notify = "9"
+tauri-plugin-opener = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+sys-locale = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+# Removable drive detection (ported from Lymic's removable/windows.rs).
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+base64 = "0.22"
+memory-stats = "1"
+tempfile = "3"
+wiremock = "0.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+# Unoptimised SHA-256 makes hashing large files in tests (and debug builds) very slow.
+[profile.dev.package.sha2]
+opt-level = 3

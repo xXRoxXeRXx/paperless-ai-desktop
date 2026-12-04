@@ -1,0 +1,384 @@
+/*
+ * Ported 1:1 from the Paperless-AI web UI (clusterzx/paperless-ai, src/web/styles.css).
+ * Changes from the original:
+ * - Accents use the desktop names: blue = web 'ocean', green = web 'emerald', orange = web 'amber'.
+ *   The web 'rose' accent is not offered on the desktop.
+ * - The chat-only rules (.prose-chat, .typing-caret, .text-shimmer) and the gradient text
+ *   (.text-gradient) are left out: the desktop app uses solid text colours.
+ */
+@import 'tailwindcss';
+@import '@fontsource-variable/geist/wght.css';
+@import '@fontsource-variable/geist-mono/wght.css';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/*
+ * Design tokens. Neutral "ink" palette with one accent colour (selectable, see [data-accent]).
+ * Text colours keep ≥ 4.5:1 contrast on the surfaces they are used on.
+ */
+:root {
+  --canvas: #f1f1f4;
+  --sheet: #fbfbfc;
+  --surface: #ffffff;
+  --surface-2: #f7f7fa;
+  --surface-3: #ececf1;
+  --border: #e6e6ec;
+  --border-strong: #d2d2db;
+  --text: #0d0d14;
+  --muted: #5b5b6a;
+  --faint: #696977;
+  --danger: #d02c3c;
+  --danger-soft: #fdecee;
+  --warn: #965a00;
+  --warn-soft: #fdf2df;
+  --info: #2160d6;
+  --info-soft: #e9f0fe;
+  --success: #12804f;
+  --success-soft: #e4f6ec;
+  --shadow-sm: 0 1px 2px rgb(16 16 30 / 0.05);
+  --shadow: 0 1px 2px rgb(16 16 30 / 0.04), 0 4px 12px -4px rgb(16 16 30 / 0.07);
+  --shadow-lg: 0 28px 56px -16px rgb(16 16 30 / 0.22), 0 10px 20px -10px rgb(16 16 30 / 0.1);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  color-scheme: light;
+
+  /* Accent: iris (default) */
+  --accent: #5b3ff3;
+  --accent-strong: #4a2fdb;
+  --accent-soft: #efecfe;
+  --accent-text: #4a2fdb;
+  --accent-2: #0ea5e9;
+  --on-accent: #ffffff;
+}
+
+[data-theme='dark'] {
+  --canvas: #08080b;
+  --sheet: #0e0e12;
+  --surface: #141419;
+  --surface-2: #1a1a21;
+  --surface-3: #23232b;
+  --border: #25252f;
+  --border-strong: #33333f;
+  --text: #ededf3;
+  --muted: #a2a2b2;
+  --faint: #8d8d9d;
+  --danger: #ff6b78;
+  --danger-soft: #3a1419;
+  --warn: #f5b84c;
+  --warn-soft: #36270d;
+  --info: #6ea2ff;
+  --info-soft: #14223e;
+  --success: #4cd68f;
+  --success-soft: #0f2c1e;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 6px 16px -6px rgb(0 0 0 / 0.5);
+  --shadow-lg: 0 32px 64px -16px rgb(0 0 0 / 0.75), 0 0 0 1px rgb(255 255 255 / 0.04);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.12);
+  color-scheme: dark;
+
+  --accent: #8f7dff;
+  --accent-strong: #a899ff;
+  --accent-soft: #211c45;
+  --accent-text: #b3a8ff;
+  --accent-2: #38bdf8;
+  --on-accent: #0c0824;
+}
+
+/* Iris named explicitly, so an element (e.g. a swatch in the accent setting) can show it inside
+   another accent. Same values as :root. */
+[data-accent='iris'] {
+  --accent: #5b3ff3;
+  --accent-strong: #4a2fdb;
+  --accent-soft: #efecfe;
+  --accent-text: #4a2fdb;
+  --accent-2: #0ea5e9;
+  --on-accent: #ffffff;
+}
+
+/* Web UI accent 'ocean' */
+[data-accent='blue'] {
+  --accent: #1d5fe0;
+  --accent-strong: #174dbb;
+  --accent-soft: #e8effe;
+  --accent-text: #174dbb;
+  --accent-2: #06b6d4;
+  --on-accent: #ffffff;
+}
+[data-theme='dark'][data-accent='blue'],
+[data-accent='blue'] [data-theme='dark'] {
+  --accent: #5e9bff;
+  --accent-strong: #84b3ff;
+  --accent-soft: #13254a;
+  --accent-text: #93bcff;
+  --accent-2: #22d3ee;
+  --on-accent: #06142e;
+}
+/* Web UI accent 'emerald' */
+[data-accent='green'] {
+  --accent: #04805a;
+  --accent-strong: #036a4a;
+  --accent-soft: #e2f6ee;
+  --accent-text: #036a4a;
+  --accent-2: #84cc16;
+  --on-accent: #ffffff;
+}
+[data-theme='dark'][data-accent='green'],
+[data-accent='green'] [data-theme='dark'] {
+  --accent: #34d39b;
+  --accent-strong: #5ee2b4;
+  --accent-soft: #0f3326;
+  --accent-text: #6ee7b7;
+  --accent-2: #a3e635;
+  --on-accent: #03140d;
+}
+/* Web UI accent 'amber' */
+[data-accent='orange'] {
+  --accent: #b4500a;
+  --accent-strong: #933f06;
+  --accent-soft: #fdf0e3;
+  --accent-text: #933f06;
+  --accent-2: #eab308;
+  --on-accent: #ffffff;
+}
+[data-theme='dark'][data-accent='orange'],
+[data-accent='orange'] [data-theme='dark'] {
+  --accent: #fb9f45;
+  --accent-strong: #fdb876;
+  --accent-soft: #3a240f;
+  --accent-text: #fdba74;
+  --accent-2: #facc15;
+  --on-accent: #1f1003;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-sheet: var(--sheet);
+  --color-bg: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-text: var(--accent-text);
+  --color-accent-2: var(--accent-2);
+  --color-on-accent: var(--on-accent);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow-xs: var(--shadow-sm);
+  --shadow-card: var(--shadow);
+  --shadow-pop: var(--shadow-lg);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--canvas);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.018em;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--accent);
+  }
+  details > summary {
+    @apply flex cursor-pointer list-none items-center gap-2;
+  }
+  details > summary::-webkit-details-marker {
+    display: none;
+  }
+  details > summary::after {
+    content: '';
+    @apply ml-auto size-4 shrink-0 bg-current opacity-45 transition-transform duration-200;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+  }
+  details[open] > summary::after {
+    transform: rotate(180deg);
+  }
+}
+
+@layer components {
+  .input {
+    @apply h-10 w-full rounded-[10px] border border-border bg-surface px-3 text-sm text-fg shadow-xs transition outline-none placeholder:text-faint;
+    @apply hover:border-border-strong focus:border-accent focus:ring-4 focus:ring-accent/15;
+    @apply disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  textarea.input {
+    @apply h-auto py-2.5 leading-relaxed;
+  }
+  .label {
+    @apply mb-1.5 block text-[13px] font-medium text-fg;
+  }
+  .hint {
+    @apply mt-1.5 text-xs leading-relaxed text-muted;
+  }
+  .kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border bg-surface px-1 font-mono text-[10.5px] font-medium text-muted shadow-xs;
+  }
+  /* Buttons, ported from buttonClass() in the web UI's components/ui.tsx (size md). */
+  .btn {
+    @apply inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-[10px] px-3.5 text-sm font-medium whitespace-nowrap transition duration-150 select-none;
+    @apply disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply border border-transparent bg-accent bg-linear-to-b from-white/14 to-transparent text-on-accent hover:bg-accent-strong active:translate-y-px;
+    @apply shadow-[var(--highlight),0_1px_2px_rgb(0_0_0/0.18),0_4px_12px_-4px_color-mix(in_srgb,var(--accent)_55%,transparent)];
+  }
+  .btn-secondary {
+    @apply border border-border bg-surface text-fg shadow-xs hover:border-border-strong hover:bg-surface-2 active:translate-y-px;
+  }
+  .btn-ghost {
+    @apply border border-transparent text-muted hover:bg-surface-3/70 hover:text-fg;
+  }
+  .btn-danger {
+    @apply border border-transparent bg-danger bg-linear-to-b from-white/12 to-transparent text-white shadow-[var(--highlight),0_1px_2px_rgb(0_0_0/0.18)] hover:brightness-110 active:translate-y-px dark:text-[#2a0509];
+  }
+  /* A text link that is a button, as the web UI's `text-accent-text hover:underline` buttons. */
+  .link-button {
+    @apply rounded-sm text-[13px] font-medium text-accent-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent;
+    @apply disabled:pointer-events-none disabled:opacity-50;
+  }
+  /* Alerts, ported from Alert in the web UI's components/ui.tsx. */
+  .alert {
+    @apply flex gap-3 rounded-xl border px-4 py-3 text-sm;
+  }
+  .alert-success {
+    @apply border-success/15 bg-success-soft text-success;
+  }
+  .alert-danger {
+    @apply border-danger/15 bg-danger-soft text-danger;
+  }
+  .alert-warn {
+    @apply border-warn/15 bg-warn-soft text-warn;
+  }
+  /* Soft accent glow used behind heroes (login, empty states) */
+  .aurora {
+    background:
+      radial-gradient(60% 50% at 15% 10%, color-mix(in srgb, var(--accent) 28%, transparent) 0%, transparent 70%),
+      radial-gradient(50% 45% at 90% 20%, color-mix(in srgb, var(--accent-2) 22%, transparent) 0%, transparent 70%),
+      radial-gradient(70% 60% at 50% 110%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 70%);
+  }
+  .fade-bottom {
+    mask-image: linear-gradient(to bottom, black 40%, transparent);
+  }
+  /* Faint dotted grid texture */
+  .dot-grid {
+    background-image: radial-gradient(color-mix(in srgb, var(--text) 9%, transparent) 1px, transparent 1px);
+    background-size: 18px 18px;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-in {
+  animation: fade-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-pop {
+  animation: pop-in 0.24s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-slide-in {
+  animation: slide-in 0.26s cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+@keyframes backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+.animate-backdrop {
+  animation: backdrop-in 0.2s ease-out;
+}
+
+/* Pulsing status dot */
+@keyframes ping-soft {
+  75%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+.status-dot {
+  @apply relative inline-flex size-2 rounded-full;
+}
+.status-dot.live::before {
+  content: '';
+  @apply absolute inset-0 rounded-full bg-inherit;
+  animation: ping-soft 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

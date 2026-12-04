@@ -1,0 +1,116 @@
+//! What the queue does when a call to the Instance does not get through (FR-26).
+//!
+//! - Network errors and 5xx: the file stays `pending` and is due again after a back-off of
+//!   5 s, 30 s, 2 min, 10 min, then every 30 min; never a Failed Synchronization. The Instance
+//!   counts as Offline and the runner waits with the same schedule.
+//! - 429: every upload waits the `Retry-After` seconds; the file is not charged an attempt.
+//! - 401: the runner stops until the user signs in again; no row changes.
+
+use crate::instance::InstanceError;
+use std::time::Duration;
+
+/// The back-off steps; the last one repeats.
+pub const BACKOFF: [Duration; 5] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(30 * 60),
+];
+
+/// The wait after a 429 without a `Retry-After` header.
+pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// The wait before attempt number `failures + 1`, after `failures` failed attempts in a row
+/// (counted from 1; 0 is treated as 1).
+pub fn backoff(failures: u32) -> Duration {
+    let index = usize::try_from(failures.saturating_sub(1)).unwrap_or(usize::MAX);
+    BACKOFF[index.min(BACKOFF.len() - 1)]
+}
+
+/// How an error that stopped a run is handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interruption {
+    /// Network error or 5xx: back off.
+    Offline,
+    /// 429: wait this long before any further upload.
+    RateLimited(Duration),
+    /// 401: wait for the user to sign in again.
+    SignInRequired,
+}
+
+impl Interruption {
+    /// `None` for errors that do not stop the queue (they become Failed Synchronizations).
+    pub fn of(error: &InstanceError) -> Option<Self> {
+        match error {
+            InstanceError::Network(_) | InstanceError::Server { .. } => Some(Self::Offline),
+            InstanceError::RateLimited { retry_after_secs } => Some(Self::RateLimited(
+                retry_after_secs
+                    .map(Duration::from_secs)
+                    .unwrap_or(DEFAULT_RETRY_AFTER),
+            )),
+            InstanceError::Unauthorized { .. } => Some(Self::SignInRequired),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_back_off_goes_5s_30s_2min_10min_then_30min() {
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(backoff(0), Duration::from_secs(5));
+        assert_eq!(backoff(1), Duration::from_secs(5));
+        assert_eq!(backoff(2), Duration::from_secs(30));
+        assert_eq!(backoff(3), minutes(2));
+        assert_eq!(backoff(4), minutes(10));
+        assert_eq!(backoff(5), minutes(30));
+        assert_eq!(backoff(6), minutes(30));
+        assert_eq!(backoff(u32::MAX), minutes(30));
+    }
+
+    #[test]
+    fn errors_map_to_interruptions() {
+        assert_eq!(
+            Interruption::of(&InstanceError::Network("down".into())),
+            Some(Interruption::Offline)
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::Server { status: 503 }),
+            Some(Interruption::Offline)
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::RateLimited {
+                retry_after_secs: Some(12)
+            }),
+            Some(Interruption::RateLimited(Duration::from_secs(12)))
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::RateLimited {
+                retry_after_secs: None
+            }),
+            Some(Interruption::RateLimited(DEFAULT_RETRY_AFTER))
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::Unauthorized {
+                code: None,
+                message: None
+            }),
+            Some(Interruption::SignInRequired)
+        );
+        for error in [
+            InstanceError::NotFound,
+            InstanceError::Forbidden {
+                code: None,
+                message: None,
+            },
+            InstanceError::UnsupportedFile { reason: "x".into() },
+            InstanceError::Other("x".into()),
+        ] {
+            assert_eq!(Interruption::of(&error), None, "{error:?}");
+        }
+    }
+}

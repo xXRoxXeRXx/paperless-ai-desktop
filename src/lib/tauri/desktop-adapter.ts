@@ -1,0 +1,534 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
+
+/** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
+export type ArchiveMode = "builtin" | "paperless";
+
+/** The outcome of checking an Instance address (Rust `InstanceCheck`). */
+export type InstanceCheck =
+  | { kind: "connected"; url: string; archiveMode: ArchiveMode; encrypted: boolean; version: string }
+  | { kind: "versionTooOld"; found: string }
+  | { kind: "archiveNotSetUp" }
+  | { kind: "httpRefused" }
+  | { kind: "notFound" };
+
+/** The signed-in Account (Rust `AccountSummary`). */
+export interface Account {
+  instanceUrl: string;
+  /** The user's id on the Instance, as text. */
+  userId: string;
+  /** The display name, or the username when the Account has none. */
+  displayName: string;
+}
+
+/** The Account the app starts with (Rust `AccountStatus`). */
+export type AccountStatus =
+  | { kind: "signedOut" }
+  | { kind: "signedIn"; account: Account }
+  /** Signed in, but the local Synchronization state belongs to another Account: ask to reset. */
+  | { kind: "accountChanged"; account: Account };
+
+/** Why a sign-in step failed (Rust `SignInFailure`). */
+export type SignInFailure =
+  | "wrongCredentials"
+  | "wrongCode"
+  | "ticketExpired"
+  | "passwordLoginDisabled"
+  | "forbidden"
+  | "rateLimited"
+  | "unreachable"
+  | "refused"
+  | "invalidKey"
+  | "notPersonalKey"
+  | "keyringUnavailable"
+  | "other";
+
+/** The answer of one sign-in step (Rust `SignInOutcome`). */
+export type SignInOutcome =
+  | { kind: "signedIn"; account: Account }
+  | { kind: "accountChanged"; account: Account }
+  | { kind: "twoFactor"; ticket: string }
+  | { kind: "failed"; reason: SignInFailure; message: string | null };
+
+export interface PasswordSignIn {
+  /** The normalised Instance address from `checkInstance`. */
+  url: string;
+  username: string;
+  password: string;
+  deviceName: string;
+}
+
+export interface CodeSignIn {
+  url: string;
+  /** The ticket from the `twoFactor` answer. */
+  ticket: string;
+  code: string;
+  deviceName: string;
+}
+
+export interface ApiKeySignIn {
+  url: string;
+  /** A personal API Key, created in Paperless-AI under Settings → API keys. */
+  apiKey: string;
+}
+
+/** Number of Local Files per state (Rust `StateCounts`). */
+export interface StateCounts {
+  pending: number;
+  synchronized: number;
+  duplicate: number;
+  failed: number;
+}
+
+/** A Watched Folder with its counts (Rust `WatchedFolderSummary`). */
+export interface WatchedFolder {
+  id: number;
+  /** The canonical absolute path, in the form of the OS (`C:\Scans`, `/home/me/Scans`). */
+  path: string;
+  /** Glob patterns relative to the folder, as stored (normalised). */
+  exclusionPatterns: string[];
+  counts: StateCounts;
+  /**
+   * False while the folder cannot be reached (unplugged drive, share offline): shown as
+   * "Not available". It is checked again every 30 seconds.
+   */
+  available: boolean;
+}
+
+/** Why Exclusion Patterns were not saved (Rust `ExclusionError`). */
+export type ExclusionRefusal =
+  | { kind: "notRelative"; pattern: string }
+  | { kind: "negation"; pattern: string }
+  | { kind: "invalidGlob"; pattern: string; message: string }
+  | { kind: "folderNotFound" }
+  | { kind: "database"; message: string };
+
+export type ExclusionOutcome =
+  | { kind: "saved"; patterns: string[] }
+  | { kind: "refused"; refusal: ExclusionRefusal };
+
+/** Why a folder could not be added (Rust `AddFolderError`). */
+export type AddFolderRefusal =
+  | { kind: "invalidPath"; path: string }
+  | { kind: "notFound"; path: string }
+  | { kind: "notADirectory"; path: string }
+  | { kind: "unreadable"; path: string; message: string }
+  | { kind: "alreadyWatched"; path: string }
+  | { kind: "insideWatchedFolder"; path: string; existingPath: string }
+  | { kind: "containsWatchedFolder"; path: string; existingPath: string }
+  | { kind: "database"; message: string };
+
+export type AddFolderOutcome =
+  | { kind: "added"; folder: WatchedFolder }
+  | { kind: "refused"; refusal: AddFolderRefusal };
+
+/**
+ * The only way the frontend reaches the backend. Screens and controllers depend on this
+ * interface, so they run in a plain browser (`npm run dev`) and in tests with the fake.
+ */
+/**
+ * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
+ * again with back-off; `signInRequired`: the Instance answered 401 and nothing runs until the
+ * user signs in again.
+ */
+export type SyncStatus = "synchronized" | "synchronizing" | "paused" | "offline" | "signInRequired";
+
+/** Progress of the running Synchronization (Rust `SyncProgress`, event `sync-progress`). */
+export interface SyncProgress {
+  /** Path of the Local File being worked on inside its Watched Folder; `null` when idle. */
+  currentFile: string | null;
+  /** Local Files finished in this run. */
+  done: number;
+  /** `done` plus the Local Files still due. */
+  total: number;
+  bytesPerSecond: number;
+}
+
+/** A Failed Synchronization (Rust `problems::FailedSynchronization`). */
+export interface FailedSynchronization {
+  id: number;
+  watchedFolderId: number;
+  /** The Watched Folder's path. */
+  folderPath: string;
+  /** Path inside the Watched Folder, with `/`. */
+  relativePath: string;
+  fileName: string;
+  /** Why it failed, from the Instance or the client; empty when none was given. */
+  reason: string;
+  /** Unix milliseconds. */
+  failedAt: number;
+}
+
+export type LanguageSetting = "system" | "de" | "en";
+export type ThemeSetting = "system" | "light" | "dark";
+export type AccentSetting = "iris" | "blue" | "green" | "orange";
+
+/** How the app looks and behaves (Rust `preferences::Preferences`). */
+export interface Preferences {
+  language: LanguageSetting;
+  theme: ThemeSetting;
+  accent: AccentSetting;
+  /** Uploads at the same time, 1 to 8. */
+  uploadParallelism: number;
+  /** Start hidden in the tray when the user signs in to the computer (on by default). */
+  startWithSystem: boolean;
+  /** Check for updates at start and every 24 hours (on by default). */
+  checkForUpdates: boolean;
+}
+
+/** A newer version announced by the GitHub Releases `latest.json`. */
+export interface AvailableUpdate {
+  version: string;
+  /** The release notes; empty when the release has none. */
+  notes: string;
+  /** Publish date as RFC 3339 text, when the release names one. */
+  date: string | null;
+}
+
+/** Progress of downloading an update. */
+export type UpdateDownloadEvent =
+  | { kind: "started"; contentLength: number | null }
+  | { kind: "progress"; chunkLength: number }
+  | { kind: "finished" };
+
+/** What happened to a Local File (Rust `db::activity::ActivityKind`). */
+export type ActivityKind = "uploaded" | "duplicate" | "versionUploaded" | "failed";
+
+/** One entry of the Activity log (Rust `db::activity::ActivityEntry`). */
+export interface ActivityEntry {
+  id: number;
+  /** Unix milliseconds. */
+  occurredAt: number;
+  kind: ActivityKind;
+  /** The Watched Folder's path at the time. */
+  folderPath: string;
+  /** Path inside the Watched Folder, with `/`. */
+  relativePath: string;
+  /** The Document on the Instance; `null` for failures and Companion Mode `forwarded` uploads. */
+  documentId: number | null;
+  /** Why it failed. */
+  reason: string | null;
+}
+
+/** What the app last read about the signed-in Instance (Rust `instance_settings::InstanceInfo`). */
+export interface InstanceInfo {
+  archiveMode: ArchiveMode | null;
+  /** The Paperless-AI version, e.g. `4.9.0`; `null` until the Instance was asked once. */
+  version: string | null;
+}
+
+/** The answer of "Show in folder" (Rust `RevealError` on failure). */
+export type RevealOutcome = { kind: "shown" } | { kind: "notFound" } | { kind: "failed"; message: string };
+
+export interface DesktopAdapter {
+  /** The version of the running app, as the Rust package declares it. */
+  getAppVersion(): Promise<string>;
+  /** Normalises an address the user typed and checks whether the app can work with it. */
+  checkInstance(url: string): Promise<InstanceCheck>;
+  /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
+  getDefaultDeviceName(): Promise<string>;
+  /** The Account in the OS keyring and whether the local state belongs to it. */
+  getAccount(): Promise<AccountStatus>;
+  /** Signs in with username and password; saves the issued API Key on success. */
+  signIn(request: PasswordSignIn): Promise<SignInOutcome>;
+  /** The second step for Accounts with two-factor authentication. */
+  signInWithCode(request: CodeSignIn): Promise<SignInOutcome>;
+  /** Signs in with a pasted API Key, after checking it with an authenticated request. */
+  signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome>;
+  /**
+   * After `accountChanged`, the user confirmed: forget the Synchronization history of every
+   * Watched Folder and bind the state to the signed-in Account.
+   */
+  resetSyncHistory(): Promise<Account>;
+  /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
+  signOut(): Promise<void>;
+  /** Opens the native folder picker; `null` when the user cancels. */
+  pickFolder(title: string): Promise<string | null>;
+  /** Every Watched Folder with the number of its Local Files per state, oldest first. */
+  listWatchedFolders(): Promise<WatchedFolder[]>;
+  /** Adds a Watched Folder; refused when it equals, lies inside or contains an existing one. */
+  addWatchedFolder(path: string): Promise<AddFolderOutcome>;
+  /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
+  removeWatchedFolder(id: number): Promise<void>;
+  /**
+   * Calls `handler` whenever the backend changed a Watched Folder on its own (it became available
+   * or not available, or moved to another drive letter). Resolves to a function that stops it.
+   */
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void>;
+  /**
+   * Replaces the Exclusion Patterns of a Watched Folder. Local Files that become excluded are
+   * forgotten locally (their Documents stay on the Instance) and the folder is scanned again.
+   */
+  setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome>;
+  /**
+   * Whether adding a Watched Folder must first warn that files already in the archive are added
+   * again: only in Companion Mode, until the user chose "Don't show again".
+   */
+  companionWarningNeeded(): Promise<boolean>;
+  /** Remembers "Don't show again" for the Companion Mode warning. */
+  dismissCompanionWarning(): Promise<void>;
+  /** Whether Synchronization is paused. The pause is stored and survives a restart. */
+  getSyncPaused(): Promise<boolean>;
+  /** Pauses Synchronization: no new Local File starts; uploads already running finish. */
+  pauseSync(): Promise<void>;
+  /** Resumes Synchronization. */
+  resumeSync(): Promise<void>;
+  /** The overall Synchronization state. */
+  getSyncStatus(): Promise<SyncStatus>;
+  /** Calls `handler` with each new overall state. Resolves to a function that stops it. */
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void>;
+  /** Calls `handler` with the progress of the running Synchronization. Resolves to a stop function. */
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void>;
+  /** The archive mode of the signed-in Instance as last read; `null` until it is known. */
+  getArchiveMode(): Promise<ArchiveMode | null>;
+  /** Archive mode and Paperless-AI version of the signed-in Instance, as last read. */
+  getInstanceInfo(): Promise<InstanceInfo>;
+  /** Opens the app's source repository in the browser. */
+  openRepository(): Promise<void>;
+  /** Asks GitHub Releases for a newer version; `null` when this one is the latest. */
+  checkForUpdate(): Promise<AvailableUpdate | null>;
+  /**
+   * Pauses Synchronization for the update and waits until running uploads finish (rejects after
+   * five minutes). Remembers whether it ran, so the restarted app resumes it.
+   */
+  prepareUpdate(): Promise<void>;
+  /** Downloads and installs the update found by the last `checkForUpdate`. */
+  installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void>;
+  /** The update did not install: resumes Synchronization if `prepareUpdate` paused it. */
+  abandonUpdate(): Promise<void>;
+  /** Restarts the app (into the installed update). */
+  relaunch(): Promise<void>;
+  /** Every Failed Synchronization, most recent first. */
+  listFailedSynchronizations(): Promise<FailedSynchronization[]>;
+  /** Puts the given Failed Synchronizations (all without `ids`) back in the queue; returns how many. */
+  retryFailedSynchronizations(ids?: number[]): Promise<number>;
+  /** Shows the Local File in Explorer / Finder / the file manager (its folder when the file is gone). */
+  revealLocalFile(id: number): Promise<RevealOutcome>;
+  /** The Activity log, newest first (at most 500 entries). */
+  listActivity(): Promise<ActivityEntry[]>;
+  /** Opens `<Instance>/documents/<id>` of the signed-in Instance in the browser. */
+  openDocument(documentId: number): Promise<void>;
+  /** The stored language, theme, accent and upload parallelism. */
+  getPreferences(): Promise<Preferences>;
+  /** Stores them; the backend applies its part (tray locale, parallelism) at once. */
+  setPreferences(preferences: Preferences): Promise<Preferences>;
+}
+
+/** Talks to the Rust backend through Tauri commands. */
+export class TauriDesktopAdapter implements DesktopAdapter {
+  getAppVersion(): Promise<string> {
+    return invoke<string>("get_app_version");
+  }
+
+  checkInstance(url: string): Promise<InstanceCheck> {
+    return invoke<InstanceCheck>("check_instance", { url });
+  }
+
+  getDefaultDeviceName(): Promise<string> {
+    return invoke<string>("default_device_name");
+  }
+
+  getAccount(): Promise<AccountStatus> {
+    return invoke<AccountStatus>("get_account");
+  }
+
+  resetSyncHistory(): Promise<Account> {
+    return invoke<Account>("reset_sync_history");
+  }
+
+  signOut(): Promise<void> {
+    return invoke<void>("sign_out");
+  }
+
+  signIn(request: PasswordSignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in", { ...request });
+  }
+
+  signInWithCode(request: CodeSignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in_with_code", { ...request });
+  }
+
+  signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in_with_api_key", { ...request });
+  }
+
+  async pickFolder(title: string): Promise<string | null> {
+    const selected = await open({ directory: true, multiple: false, title });
+    return typeof selected === "string" ? selected : null;
+  }
+
+  listWatchedFolders(): Promise<WatchedFolder[]> {
+    return invoke<WatchedFolder[]>("list_watched_folders");
+  }
+
+  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
+    try {
+      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { path }) };
+    } catch (error) {
+      // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
+      if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
+      throw error;
+    }
+  }
+
+  async removeWatchedFolder(id: number): Promise<void> {
+    await invoke<boolean>("remove_watched_folder", { id });
+  }
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
+    return listen("watched-folders-changed", () => handler());
+  }
+
+
+  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
+    try {
+      return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { folderId, patterns }) };
+    } catch (error) {
+      if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
+      throw error;
+    }
+  }
+
+  companionWarningNeeded(): Promise<boolean> {
+    return invoke<boolean>("companion_warning_needed");
+  }
+
+  dismissCompanionWarning(): Promise<void> {
+    return invoke<void>("dismiss_companion_warning");
+  }
+
+  getSyncPaused(): Promise<boolean> {
+    return invoke<boolean>("get_sync_paused");
+  }
+
+  pauseSync(): Promise<void> {
+    return invoke<void>("pause_sync");
+  }
+
+  resumeSync(): Promise<void> {
+    return invoke<void>("resume_sync");
+  }
+
+  getSyncStatus(): Promise<SyncStatus> {
+    return invoke<SyncStatus>("get_sync_status");
+  }
+
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
+    return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
+  }
+
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
+    return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
+  }
+
+  getArchiveMode(): Promise<ArchiveMode | null> {
+    return invoke<ArchiveMode | null>("get_archive_mode");
+  }
+
+  getInstanceInfo(): Promise<InstanceInfo> {
+    return invoke<InstanceInfo>("get_instance_info");
+  }
+
+  openRepository(): Promise<void> {
+    return invoke<void>("open_repository");
+  }
+
+  async checkForUpdate(): Promise<AvailableUpdate | null> {
+    const update = await check();
+    // Only the latest answer is kept; its Rust resource is released when it is replaced.
+    void this.#pendingUpdate?.close();
+    this.#pendingUpdate = update;
+    if (!update) return null;
+    return { version: update.version, notes: update.body?.trim() ?? "", date: update.date ?? null };
+  }
+
+  prepareUpdate(): Promise<void> {
+    return invoke<void>("prepare_update");
+  }
+
+  async installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
+    if (!this.#pendingUpdate) throw new Error("no update to install: check for updates first");
+    await this.#pendingUpdate.downloadAndInstall((event) => {
+      if (event.event === "Started") onEvent({ kind: "started", contentLength: event.data.contentLength ?? null });
+      else if (event.event === "Progress") onEvent({ kind: "progress", chunkLength: event.data.chunkLength });
+      else onEvent({ kind: "finished" });
+    });
+  }
+
+  abandonUpdate(): Promise<void> {
+    return invoke<void>("abandon_update");
+  }
+
+  relaunch(): Promise<void> {
+    return relaunch();
+  }
+
+  #pendingUpdate: Update | null = null;
+
+  listFailedSynchronizations(): Promise<FailedSynchronization[]> {
+    return invoke<FailedSynchronization[]>("list_failed_synchronizations");
+  }
+
+  retryFailedSynchronizations(ids?: number[]): Promise<number> {
+    return invoke<number>("retry_failed_synchronizations", { ids: ids ?? null });
+  }
+
+  async revealLocalFile(id: number): Promise<RevealOutcome> {
+    try {
+      await invoke<void>("reveal_local_file", { id });
+      return { kind: "shown" };
+    } catch (error) {
+      if (hasKind(error) && error.kind === "notFound") return { kind: "notFound" };
+      const message = hasKind(error) ? String((error as { message?: unknown }).message ?? "") : String(error);
+      return { kind: "failed", message };
+    }
+  }
+
+  listActivity(): Promise<ActivityEntry[]> {
+    return invoke<ActivityEntry[]>("list_activity");
+  }
+
+  openDocument(documentId: number): Promise<void> {
+    return invoke<void>("open_document", { documentId });
+  }
+
+  getPreferences(): Promise<Preferences> {
+    return invoke<Preferences>("get_preferences");
+  }
+
+  setPreferences(preferences: Preferences): Promise<Preferences> {
+    return invoke<Preferences>("set_preferences", { preferences });
+  }
+}
+
+/** A serialized Rust error enum: an object with a `kind`. */
+function hasKind(value: unknown): value is { kind: string } {
+  return typeof value === "object" && value !== null && typeof (value as { kind?: unknown }).kind === "string";
+}
+
+/** True when the page runs inside the Tauri webview rather than a plain browser. */
+export function isTauriRuntime(target: object | undefined = globalThis.window): boolean {
+  return target !== undefined && "__TAURI_INTERNALS__" in target;
+}
+
+/** Picks the Tauri adapter inside the app and the in-memory fake everywhere else. */
+export function createDesktopAdapter(target: object | undefined = globalThis.window): DesktopAdapter {
+  // In a browser the fake answers with a short delay, so loading states are visible.
+  if (isTauriRuntime(target)) return new TauriDesktopAdapter();
+  const fake = new FakeDesktopAdapter({
+    latencyMs: 400,
+    watchedFolders: DEMO_WATCHED_FOLDERS,
+    failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
+    activity: DEMO_ACTIVITY,
+  });
+  // Lets the browser console (and UI checks) play backend events, e.g.
+  // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.emitSyncProgress({...})`.
+  if (target) (target as { __desktopFake?: FakeDesktopAdapter }).__desktopFake = fake;
+  return fake;
+}
+
+/** The adapter chosen once at startup. */
+export const desktopAdapter: DesktopAdapter = createDesktopAdapter();

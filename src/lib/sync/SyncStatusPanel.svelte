@@ -1,0 +1,118 @@
+<script lang="ts">
+  import LoaderCircle from "lucide-svelte/icons/loader-circle";
+  import LogIn from "lucide-svelte/icons/log-in";
+  import Pause from "lucide-svelte/icons/pause";
+  import Play from "lucide-svelte/icons/play";
+  import { onMount } from "svelte";
+  import { _, locale } from "svelte-i18n";
+  import { formatRate, instanceHost, type SyncStatusController } from "./sync-status-controller.svelte";
+
+  let {
+    controller,
+    instanceUrl,
+    onSignInAgain,
+  }: {
+    controller: SyncStatusController;
+    instanceUrl: string;
+    onSignInAgain?: () => void;
+  } = $props();
+
+  onMount(() => {
+    void controller.load();
+    return controller.watch();
+  });
+
+  const view = $derived(controller.view);
+  const host = $derived(instanceHost(instanceUrl));
+
+  /** Dot and text colour per state (tokens --success, --info, --warn, --danger). */
+  const TONE: Record<string, { dot: string; text: string }> = {
+    loading: { dot: "bg-faint", text: "text-muted" },
+    synchronized: { dot: "bg-success", text: "text-success" },
+    synchronizing: { dot: "bg-info live", text: "text-info" },
+    paused: { dot: "bg-warn", text: "text-warn" },
+    offline: { dot: "bg-warn", text: "text-warn" },
+    signInRequired: { dot: "bg-danger", text: "text-danger" },
+  };
+  const tone = $derived(TONE[view.kind]);
+</script>
+
+<section class="flex items-start gap-3" aria-live="polite" data-testid="sync-status" data-status={view.kind}>
+  <span class="status-dot mt-[7px] shrink-0 {tone.dot}" aria-hidden="true"></span>
+  <div class="min-w-0 flex-1">
+    <p class="text-[15px] font-semibold {tone.text}" data-testid="sync-status-title">
+      {#if view.kind === "loading"}
+        {$_("status_loading")}
+      {:else if view.kind === "synchronized"}
+        {$_("status_synchronized")}
+      {:else if view.kind === "synchronizing"}
+        {#if view.done !== null && view.total !== null && view.total > 0}
+          {$_("status_synchronizing_count", { values: { done: Math.min(view.done + 1, view.total), total: view.total } })}
+        {:else}
+          {$_("status_synchronizing")}
+        {/if}
+      {:else if view.kind === "paused"}
+        {$_("status_paused")}
+      {:else if view.kind === "offline"}
+        {$_("status_offline")}
+      {:else}
+        {$_("status_sign_in_required")}
+      {/if}
+    </p>
+
+    {#if view.kind === "synchronizing"}
+      {#if view.currentFile}
+        <p class="mt-0.5 truncate font-mono text-[0.8rem] text-fg" title={view.currentFile} data-testid="sync-current-file">
+          {view.currentFile}
+        </p>
+      {/if}
+      {#if view.remaining !== null}
+        <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-details">
+          <span data-testid="sync-remaining">{$_("status_remaining", { values: { count: view.remaining } })}</span>
+          {#if view.bytesPerSecond > 0}
+            <span aria-hidden="true"> · </span>
+            <span class="tabular-nums" data-testid="sync-rate">{formatRate(view.bytesPerSecond, $locale ?? "en")}</span>
+          {/if}
+        </p>
+      {/if}
+    {:else if view.kind === "synchronized"}
+      <p class="mt-0.5 text-[0.8rem] text-muted">{$_("status_synchronized_hint")}</p>
+    {:else if view.kind === "paused"}
+      <p class="mt-0.5 text-[0.8rem] text-muted">{$_("status_paused_hint")}</p>
+    {:else if view.kind === "offline"}
+      <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-offline-hint">
+        {$_("status_offline_hint", { values: { host } })}
+      </p>
+    {:else if view.kind === "signInRequired"}
+      <p class="mt-0.5 text-[0.8rem] text-muted">{$_("status_sign_in_required_hint", { values: { host } })}</p>
+    {/if}
+
+    {#if controller.toggleFailed}
+      <p class="mt-1 text-[0.8rem] text-danger" role="alert">{$_("status_toggle_failed")}</p>
+    {/if}
+  </div>
+
+  {#if view.kind === "signInRequired"}
+    <button class="btn btn-primary shrink-0" type="button" onclick={() => onSignInAgain?.()}>
+      <LogIn class="size-4" aria-hidden="true" />
+      {$_("status_sign_in_again")}
+    </button>
+  {:else if view.kind !== "loading"}
+    <button
+      class="btn btn-secondary shrink-0"
+      type="button"
+      disabled={controller.toggling}
+      onclick={() => void controller.togglePause()}
+      data-testid="sync-toggle"
+    >
+      {#if controller.toggling}
+        <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+      {:else if controller.paused}
+        <Play class="size-4" aria-hidden="true" />
+      {:else}
+        <Pause class="size-4" aria-hidden="true" />
+      {/if}
+      {controller.paused ? $_("status_resume") : $_("status_pause")}
+    </button>
+  {/if}
+</section>

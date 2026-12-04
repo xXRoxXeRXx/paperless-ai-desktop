@@ -1,0 +1,189 @@
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { locale } from "svelte-i18n";
+import { describe, expect, it, vi } from "vitest";
+import de from "#lib/i18n/de.json";
+import en from "#lib/i18n/en.json";
+import { DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
+import ProblemsSection from "./ProblemsSection.svelte";
+import { formatFailedAt, locationOf, ProblemsController } from "./problems-controller.svelte";
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const demo = () =>
+  new FakeDesktopAdapter({ failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS, watchedFolders: DEMO_WATCHED_FOLDERS });
+
+describe("ProblemsController", () => {
+  it("loads every Failed Synchronization", async () => {
+    const controller = new ProblemsController(demo());
+    expect(controller.loaded).toBe(false);
+    await controller.load();
+    expect(controller.loaded).toBe(true);
+    expect(controller.items.map((item) => item.fileName)).toEqual([
+      "Mietvertrag-2026.docx",
+      "2026-11-28_scan_0042.pdf",
+    ]);
+  });
+
+  it("retries one file and tells the caller", async () => {
+    const fake = demo();
+    const onRetried = vi.fn();
+    const controller = new ProblemsController(fake, onRetried);
+    await controller.load();
+
+    await controller.retry(101);
+
+    expect(controller.items.map((item) => item.id)).toEqual([102]);
+    expect(fake.state.failedSynchronizations.map((item) => item.id)).toEqual([102]);
+    expect(fake.state.watchedFolders[0].counts).toMatchObject({ failed: 1, pending: 8 });
+    expect(onRetried).toHaveBeenCalledOnce();
+    expect(controller.retrying).toEqual([]);
+  });
+
+  it("retries all", async () => {
+    const fake = demo();
+    const retry = vi.spyOn(fake, "retryFailedSynchronizations");
+    const controller = new ProblemsController(fake);
+    await controller.load();
+
+    await controller.retryAll();
+
+    expect(retry).toHaveBeenCalledWith(undefined);
+    expect(controller.items).toEqual([]);
+    expect(controller.retryingAll).toBe(false);
+  });
+
+  it("keeps the list and reports when retrying fails", async () => {
+    const fake = demo();
+    fake.retryFailedSynchronizations = () => Promise.reject(new Error("db locked"));
+    const onRetried = vi.fn();
+    const controller = new ProblemsController(fake, onRetried);
+    await controller.load();
+
+    await controller.retry(101);
+
+    expect(controller.error).toEqual({ kind: "retryFailed" });
+    expect(controller.items).toHaveLength(2);
+    expect(onRetried).not.toHaveBeenCalled();
+  });
+
+  it("reveals a file and reports a missing one", async () => {
+    const fake = demo();
+    fake.state.missingFiles = [102];
+    const controller = new ProblemsController(fake);
+    await controller.load();
+
+    await controller.reveal(controller.items[0]);
+    expect(fake.state.revealed).toEqual([101]);
+    expect(controller.error).toBeNull();
+
+    await controller.reveal(controller.items[1]);
+    expect(controller.error).toEqual({ kind: "revealNotFound", fileName: "2026-11-28_scan_0042.pdf" });
+
+    fake.revealLocalFile = async () => ({ kind: "failed", message: "no file manager" });
+    await controller.reveal(controller.items[0]);
+    expect(controller.error).toEqual({
+      kind: "revealFailed",
+      fileName: "Mietvertrag-2026.docx",
+      message: "no file manager",
+    });
+  });
+
+  it("reports a list that cannot be loaded", async () => {
+    const fake = demo();
+    fake.listFailedSynchronizations = () => Promise.reject(new Error("db"));
+    const controller = new ProblemsController(fake);
+    await controller.load();
+    expect(controller.error).toEqual({ kind: "loadFailed" });
+    expect(controller.loaded).toBe(true);
+  });
+
+  it("reloads when the overall state changes, until stopped", async () => {
+    const fake = demo();
+    const controller = new ProblemsController(fake);
+    const stop = controller.watch();
+    await controller.load();
+    await tick();
+    fake.state.failedSynchronizations = [];
+    fake.setSyncStatus("synchronizing");
+    await tick();
+    expect(controller.items).toEqual([]);
+
+    stop();
+    fake.state.failedSynchronizations = structuredClone(DEMO_FAILED_SYNCHRONIZATIONS);
+    fake.setSyncStatus("synchronized");
+    await tick();
+    expect(controller.items).toEqual([]);
+  });
+});
+
+describe("helpers", () => {
+  it("joins the sub-folder of a file to its Watched Folder", () => {
+    const item = DEMO_FAILED_SYNCHRONIZATIONS[0];
+    expect(locationOf(item)).toBe("/home/anna/Documents/Paperless/Verträge");
+    expect(locationOf({ ...item, folderPath: "C:\\Scans\\", relativePath: "2026/11/a.pdf" })).toBe("C:\\Scans\\2026\\11");
+    expect(locationOf({ ...item, folderPath: "/", relativePath: "a.pdf" })).toBe("/");
+  });
+
+  it("formats the time in the user's language", () => {
+    const time = Date.UTC(2026, 11, 4, 9, 12);
+    expect(formatFailedAt(time, "en")).toMatch(/Dec 4, 2026/);
+    expect(formatFailedAt(time, "de")).toMatch(/04\.12\.2026/);
+  });
+});
+
+describe("ProblemsSection", () => {
+  it("lists file name, Watched Folder, reason and time", async () => {
+    await locale.set("en");
+    render(ProblemsSection, { controller: new ProblemsController(demo()) });
+    const rows = await screen.findAllByTestId("failed-synchronization");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByTestId("failed-file-name")).toHaveTextContent("Mietvertrag-2026.docx");
+    expect(within(rows[0]).getByTestId("failed-folder")).toHaveTextContent("/home/anna/Documents/Paperless/Verträge");
+    expect(within(rows[0]).getByTestId("failed-reason")).toHaveTextContent("password-protected");
+    expect(within(rows[0]).getByTestId("failed-at")).toHaveAttribute("datetime", "2026-12-04T09:12:00.000Z");
+    expect(within(rows[1]).getByTestId("failed-reason")).toHaveTextContent(en.problems_no_reason);
+    expect(screen.getByTestId("problems-count")).toHaveTextContent("2");
+  });
+
+  it("is hidden when nothing failed", async () => {
+    await locale.set("en");
+    const controller = new ProblemsController(new FakeDesktopAdapter());
+    render(ProblemsSection, { controller });
+    await tick();
+    expect(controller.loaded).toBe(true);
+    expect(screen.queryByTestId("problems")).not.toBeInTheDocument();
+  });
+
+  it("retries one, then the section disappears after Retry all", async () => {
+    await locale.set("en");
+    const fake = demo();
+    render(ProblemsSection, { controller: new ProblemsController(fake) });
+    await fireEvent.click(await screen.findByRole("button", { name: "Retry Mietvertrag-2026.docx" }));
+    expect(await screen.findAllByTestId("failed-synchronization")).toHaveLength(1);
+    // One left: no "Retry all".
+    expect(screen.queryByRole("button", { name: en.problems_retry_all })).not.toBeInTheDocument();
+
+    fake.state.failedSynchronizations = structuredClone(DEMO_FAILED_SYNCHRONIZATIONS);
+    // A run ended (the overall state changed): the list is read again.
+    fake.setSyncStatus("synchronizing");
+    await fireEvent.click(await screen.findByRole("button", { name: en.problems_retry_all }));
+    await vi.waitFor(() => expect(screen.queryByTestId("problems")).not.toBeInTheDocument());
+    expect(fake.state.failedSynchronizations).toEqual([]);
+  });
+
+  it("shows a file in its folder and explains a missing one, in German", async () => {
+    await locale.set("de");
+    const fake = demo();
+    fake.state.missingFiles = [102];
+    render(ProblemsSection, { controller: new ProblemsController(fake) });
+    expect(await screen.findByRole("heading", { name: new RegExp(de.problems_title) })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Mietvertrag-2026.docx im Ordner zeigen" }));
+    expect(fake.state.revealed).toEqual([101]);
+
+    await fireEvent.click(screen.getByRole("button", { name: "2026-11-28_scan_0042.pdf im Ordner zeigen" }));
+    expect(await screen.findByTestId("problems-error")).toHaveTextContent(
+      "2026-11-28_scan_0042.pdf und sein Ordner existieren nicht mehr.",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: de.problems_dismiss }));
+    expect(screen.queryByTestId("problems-error")).not.toBeInTheDocument();
+  });
+});

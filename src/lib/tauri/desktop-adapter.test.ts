@@ -1,0 +1,469 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const tauri = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn(), check: vi.fn(), relaunch: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.open }));
+vi.mock("@tauri-apps/plugin-updater", () => ({ check: tauri.check }));
+vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: tauri.relaunch }));
+
+import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
+import {
+  DEMO_ACTIVITY,
+  DEMO_WATCHED_FOLDERS,
+  EXPIRING_CODE,
+  FAKE_PASSWORD,
+  FakeDesktopAdapter,
+  demoCheck,
+  normaliseUrl,
+} from "./fake-desktop-adapter";
+
+describe("FakeDesktopAdapter", () => {
+  it("returns a development version by default", async () => {
+    await expect(new FakeDesktopAdapter().getAppVersion()).resolves.toBe("0.0.0-dev");
+  });
+
+  it("returns the version it was given", async () => {
+    await expect(new FakeDesktopAdapter({ appVersion: "1.2.3" }).getAppVersion()).resolves.toBe("1.2.3");
+  });
+
+  it("answers checkInstance from fixed answers by normalised address", async () => {
+    const fake = new FakeDesktopAdapter({ instances: { "https://nas.example": { kind: "archiveNotSetUp" } } });
+    await expect(fake.checkInstance(" nas.example/ ")).resolves.toEqual({ kind: "archiveNotSetUp" });
+  });
+
+  it("normalises like the Rust side", () => {
+    expect(normaliseUrl("  paperless.example.com/ ")).toBe("https://paperless.example.com");
+    expect(normaliseUrl("http://nas:8080//")).toBe("http://nas:8080");
+    expect(normaliseUrl("https://host/paperless/")).toBe("https://host/paperless");
+  });
+
+  it("signs in demo users, with a code for bob", async () => {
+    const fake = new FakeDesktopAdapter();
+    const base = { url: "paperless.example.com/", deviceName: "pc" };
+    await expect(fake.signIn({ ...base, username: "anna", password: "nope" })).resolves.toMatchObject({
+      kind: "failed", reason: "wrongCredentials",
+    });
+    const step = await fake.signIn({ ...base, username: "bob", password: FAKE_PASSWORD });
+    expect(step.kind).toBe("twoFactor");
+    const ticket = step.kind === "twoFactor" ? step.ticket : "";
+    await expect(fake.signInWithCode({ ...base, ticket, code: EXPIRING_CODE })).resolves.toMatchObject({
+      reason: "ticketExpired",
+    });
+    expect(fake.state.account).toBeNull();
+    await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
+      kind: "signedIn", account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+    });
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { displayName: "Anna" } });
+    expect(fake.state.binding).toEqual({ instanceUrl: "https://paperless.example.com", userId: "1" });
+
+    await fake.signOut();
+    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    const other = await fake.signInWithApiKey({ url: base.url, apiKey: "pai_demo_bob" });
+    expect(other.kind).toBe("accountChanged");
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "accountChanged" });
+    await expect(fake.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
+    expect(fake.state.syncHistoryResets).toBe(1);
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn" });
+  });
+
+  it("has a demo answer for every outcome", () => {
+    expect(demoCheck("https://paperless.example.com")).toEqual({
+      kind: "connected", url: "https://paperless.example.com", archiveMode: "builtin", encrypted: true, version: "4.9.0",
+    });
+    expect(demoCheck("http://192.168.1.5:3000")).toMatchObject({ kind: "connected", encrypted: false });
+    expect(demoCheck("https://companion.example")).toMatchObject({ kind: "connected", archiveMode: "paperless" });
+    expect(demoCheck("https://old.example")).toEqual({ kind: "versionTooOld", found: "4.8.2" });
+    expect(demoCheck("https://setup.example")).toEqual({ kind: "archiveNotSetUp" });
+    expect(demoCheck("http://paperless.example.com")).toEqual({ kind: "httpRefused" });
+    expect(demoCheck("https://missing.example")).toEqual({ kind: "notFound" });
+    expect(demoCheck("https://")).toEqual({ kind: "notFound" });
+  });
+});
+
+describe("FakeDesktopAdapter Watched Folders", () => {
+  it("adds, refuses overlaps like the Rust side, and removes", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.listWatchedFolders()).resolves.toEqual([]);
+    const added = await fake.addWatchedFolder("/home/anna/Scans/");
+    expect(added).toEqual({
+      kind: "added",
+      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 }, available: true },
+    });
+    await expect(fake.addWatchedFolder("/home/anna/Scans")).resolves.toMatchObject({
+      refusal: { kind: "alreadyWatched" },
+    });
+    await expect(fake.addWatchedFolder("/home/anna/Scans/2026")).resolves.toMatchObject({
+      refusal: { kind: "insideWatchedFolder", existingPath: "/home/anna/Scans" },
+    });
+    await expect(fake.addWatchedFolder("/home")).resolves.toMatchObject({
+      refusal: { kind: "containsWatchedFolder", existingPath: "/home/anna/Scans" },
+    });
+    await expect(fake.addWatchedFolder("/home/anna/Scans-2026")).resolves.toMatchObject({ kind: "added" });
+    await expect(fake.addWatchedFolder("/home/anna/scans")).resolves.toMatchObject({ kind: "added" });
+    await fake.removeWatchedFolder(1);
+    expect((await fake.listWatchedFolders()).map((folder) => folder.id)).toEqual([2, 3]);
+  });
+
+  it("compares Windows-style paths without case and with either separator", async () => {
+    const fake = new FakeDesktopAdapter();
+    await fake.addWatchedFolder("C:\\Users\\Anna\\Scans");
+    await expect(fake.addWatchedFolder("c:/users/anna/scans/2026")).resolves.toMatchObject({
+      refusal: { kind: "insideWatchedFolder" },
+    });
+  });
+
+  it("pauses and resumes Synchronization", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.getSyncPaused()).resolves.toBe(false);
+    await fake.pauseSync();
+    await expect(fake.getSyncPaused()).resolves.toBe(true);
+    await fake.resumeSync();
+    await expect(fake.getSyncPaused()).resolves.toBe(false);
+    await expect(new FakeDesktopAdapter({ syncPaused: true }).getSyncPaused()).resolves.toBe(true);
+  });
+
+  it("reports sync status changes once to listeners", async () => {
+    const fake = new FakeDesktopAdapter();
+    const handler = vi.fn();
+    const stop = await fake.onSyncStatusChanged(handler);
+    await expect(fake.getSyncStatus()).resolves.toBe("synchronized");
+    fake.setSyncStatus("offline");
+    fake.setSyncStatus("offline");
+    await fake.pauseSync();
+    expect(handler.mock.calls).toEqual([["offline"], ["paused"]]);
+    stop();
+    await fake.resumeSync();
+    expect(handler).toHaveBeenCalledTimes(2);
+    await expect(fake.getSyncStatus()).resolves.toBe("synchronized");
+  });
+
+  it("learns the archive mode at sign-in and remembers a dismissed Companion Mode warning", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.companionWarningNeeded()).resolves.toBe(false);
+    await fake.signIn({ url: "companion.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
+    expect(fake.state.archiveMode).toBe("paperless");
+    await expect(fake.companionWarningNeeded()).resolves.toBe(true);
+    await fake.dismissCompanionWarning();
+    await expect(fake.companionWarningNeeded()).resolves.toBe(false);
+
+    const builtin = new FakeDesktopAdapter();
+    await builtin.signIn({ url: "paperless.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
+    expect(builtin.state.archiveMode).toBe("builtin");
+    await expect(builtin.companionWarningNeeded()).resolves.toBe(false);
+  });
+
+  it("normalises and refuses Exclusion Patterns like the Rust side", async () => {
+    const fake = new FakeDesktopAdapter();
+    const { folder } = (await fake.addWatchedFolder("/scans")) as { folder: { id: number } };
+    await expect(
+      fake.setExclusionPatterns(folder.id, [" **/tmp/** ", "", "./Archive\\2020/", "*.draft.pdf", "*.DRAFT.pdf"]),
+    ).resolves.toEqual({ kind: "saved", patterns: ["**/tmp/**", "Archive/2020", "*.draft.pdf"] });
+    for (const [pattern, kind] of [["/etc/*", "notRelative"], ["C:/x", "notRelative"], ["../x", "notRelative"],
+      ["!x", "negation"], ["[a", "invalidGlob"], ["{a,b", "invalidGlob"]]) {
+      await expect(fake.setExclusionPatterns(folder.id, [pattern])).resolves.toMatchObject({ refusal: { kind } });
+    }
+    expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["**/tmp/**", "Archive/2020", "*.draft.pdf"]);
+    await expect(fake.setExclusionPatterns(99, [])).resolves.toEqual({
+      kind: "refused", refusal: { kind: "folderNotFound" },
+    });
+  });
+
+  it("does not change the shared demo folders", async () => {
+    const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
+    await fake.removeWatchedFolder(DEMO_WATCHED_FOLDERS[0].id);
+    expect(DEMO_WATCHED_FOLDERS).toHaveLength(2);
+  });
+
+  it("shows a demo folder that is not available", () => {
+    expect(DEMO_WATCHED_FOLDERS.map((folder) => folder.available)).toEqual([true, false]);
+  });
+
+  it("tells listeners when a folder's availability changes", async () => {
+    const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
+    const handler = vi.fn();
+    const stop = await fake.onWatchedFoldersChanged(handler);
+    fake.setFolderAvailable(2, false);
+    expect(handler).not.toHaveBeenCalled();
+    fake.setFolderAvailable(2, true);
+    expect(handler).toHaveBeenCalledOnce();
+    await expect(fake.listWatchedFolders()).resolves.toMatchObject([{ available: true }, { available: true }]);
+    stop();
+    fake.setFolderAvailable(2, false);
+    expect(handler).toHaveBeenCalledOnce();
+  });
+});
+
+describe("TauriDesktopAdapter", () => {
+  beforeEach(() => {
+    tauri.invoke.mockReset();
+    tauri.open.mockReset();
+    tauri.listen.mockReset();
+  });
+
+  it("listens for the backend's watched-folders-changed event", async () => {
+    const adapter = new TauriDesktopAdapter();
+    const unlisten = vi.fn();
+    tauri.listen.mockResolvedValue(unlisten);
+    const handler = vi.fn();
+    await expect(adapter.onWatchedFoldersChanged(handler)).resolves.toBe(unlisten);
+    expect(tauri.listen).toHaveBeenCalledWith("watched-folders-changed", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "watched-folders-changed", id: 1, payload: null });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("reads the sync status and listens for the sync-status event", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue("offline");
+    await expect(adapter.getSyncStatus()).resolves.toBe("offline");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_status");
+
+    const unlisten = vi.fn();
+    tauri.listen.mockResolvedValue(unlisten);
+    const handler = vi.fn();
+    await expect(adapter.onSyncStatusChanged(handler)).resolves.toBe(unlisten);
+    expect(tauri.listen).toHaveBeenCalledWith("sync-status", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "sync-status", id: 1, payload: "signInRequired" });
+    expect(handler).toHaveBeenCalledWith("signInRequired");
+  });
+
+  it("listens for sync-progress and reads the archive mode", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+    await adapter.onSyncProgress(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("sync-progress", expect.any(Function));
+    const progress = { currentFile: "a.pdf", done: 1, total: 3, bytesPerSecond: 10 };
+    tauri.listen.mock.calls.at(-1)![1]({ event: "sync-progress", id: 2, payload: progress });
+    expect(handler).toHaveBeenCalledWith(progress);
+
+    tauri.invoke.mockResolvedValue("builtin");
+    await expect(adapter.getArchiveMode()).resolves.toBe("builtin");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_archive_mode");
+  });
+
+  it("checks, installs and restarts through the updater and process plugins", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.check.mockResolvedValueOnce(null);
+    await expect(adapter.checkForUpdate()).resolves.toBeNull();
+    await expect(adapter.installUpdate(() => {})).rejects.toThrow("check for updates first");
+
+    const close = vi.fn().mockResolvedValue(undefined);
+    const downloadAndInstall = vi.fn(async (onEvent: (event: unknown) => void) => {
+      onEvent({ event: "Started", data: { contentLength: 10 } });
+      onEvent({ event: "Progress", data: { chunkLength: 10 } });
+      onEvent({ event: "Finished" });
+    });
+    tauri.check.mockResolvedValueOnce({ version: "0.2.0", body: " Notes \n", date: undefined, downloadAndInstall, close });
+    await expect(adapter.checkForUpdate()).resolves.toEqual({ version: "0.2.0", notes: "Notes", date: null });
+
+    const events: unknown[] = [];
+    await adapter.installUpdate((event) => events.push(event));
+    expect(events).toEqual([{ kind: "started", contentLength: 10 }, { kind: "progress", chunkLength: 10 }, { kind: "finished" }]);
+
+    tauri.check.mockResolvedValueOnce(null);
+    await adapter.checkForUpdate();
+    expect(close, "the previous answer is released").toHaveBeenCalledOnce();
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.prepareUpdate();
+    expect(tauri.invoke).toHaveBeenCalledWith("prepare_update");
+    await adapter.abandonUpdate();
+    expect(tauri.invoke).toHaveBeenCalledWith("abandon_update");
+    await adapter.relaunch();
+    expect(tauri.relaunch).toHaveBeenCalledOnce();
+  });
+
+  it("reads the Instance info and opens the repository through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ archiveMode: "paperless", version: "4.9.0" });
+    await expect(adapter.getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
+    expect(tauri.invoke).toHaveBeenCalledWith("get_instance_info");
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.openRepository();
+    expect(tauri.invoke).toHaveBeenCalledWith("open_repository");
+  });
+
+  it("fake takes archive mode and version from the Instance at sign-in", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: null, version: null });
+    await fake.signIn({ url: "https://companion.example", username: "anna", password: "correct horse", deviceName: "PC" });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
+  });
+
+  it("lists, retries and reveals Failed Synchronizations through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue([]);
+    await expect(adapter.listFailedSynchronizations()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_failed_synchronizations");
+
+    tauri.invoke.mockResolvedValue(2);
+    await expect(adapter.retryFailedSynchronizations()).resolves.toBe(2);
+    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { ids: null });
+    await adapter.retryFailedSynchronizations([7]);
+    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { ids: [7] });
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "shown" });
+    expect(tauri.invoke).toHaveBeenCalledWith("reveal_local_file", { id: 7 });
+    tauri.invoke.mockRejectedValue({ kind: "notFound" });
+    await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "notFound" });
+    tauri.invoke.mockRejectedValue({ kind: "failed", message: "no file manager" });
+    await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "failed", message: "no file manager" });
+  });
+
+  it("reads and stores the preferences through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    const preferences = { language: "de", theme: "dark", accent: "green", uploadParallelism: 5, startWithSystem: true, checkForUpdates: true } as const;
+    tauri.invoke.mockResolvedValue(preferences);
+    await expect(adapter.getPreferences()).resolves.toEqual(preferences);
+    expect(tauri.invoke).toHaveBeenCalledWith("get_preferences");
+    await expect(adapter.setPreferences(preferences)).resolves.toEqual(preferences);
+    expect(tauri.invoke).toHaveBeenCalledWith("set_preferences", { preferences });
+  });
+
+  it("lists the Activity log and opens a Document through commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue([]);
+    await expect(adapter.listActivity()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_activity");
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.openDocument(42);
+    expect(tauri.invoke).toHaveBeenCalledWith("open_document", { documentId: 42 });
+  });
+
+  it("fake clears the Activity log when the Synchronization history is reset", async () => {
+    const fake = new FakeDesktopAdapter({
+      account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+      activity: DEMO_ACTIVITY,
+    });
+    await expect(fake.listActivity()).resolves.toHaveLength(DEMO_ACTIVITY.length);
+    await fake.openDocument(7);
+    expect(fake.state.openedDocuments).toEqual([7]);
+    await fake.resetSyncHistory();
+    await expect(fake.listActivity()).resolves.toEqual([]);
+  });
+
+  it("opens the native folder picker for one folder", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.open.mockResolvedValue("C:\\Scans");
+    await expect(adapter.pickFolder("Choose")).resolves.toBe("C:\\Scans");
+    expect(tauri.open).toHaveBeenCalledWith({ directory: true, multiple: false, title: "Choose" });
+    tauri.open.mockResolvedValue(null);
+    await expect(adapter.pickFolder("Choose")).resolves.toBeNull();
+  });
+
+  it("manages Watched Folders through their commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    const folder = { id: 3, path: "/scans", exclusionPatterns: [], counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 }, available: true };
+    tauri.invoke.mockResolvedValue([folder]);
+    await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders");
+
+    tauri.invoke.mockResolvedValue(folder);
+    await expect(adapter.addWatchedFolder("/scans")).resolves.toEqual({ kind: "added", folder });
+    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { path: "/scans" });
+
+    const refusal = { kind: "containsWatchedFolder", path: "/", existingPath: "/scans" };
+    tauri.invoke.mockRejectedValue(refusal);
+    await expect(adapter.addWatchedFolder("/")).resolves.toEqual({ kind: "refused", refusal });
+    tauri.invoke.mockRejectedValue("ipc broke");
+    await expect(adapter.addWatchedFolder("/")).rejects.toBe("ipc broke");
+
+    tauri.invoke.mockResolvedValue(true);
+    await adapter.removeWatchedFolder(3);
+    expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { id: 3 });
+
+    tauri.invoke.mockResolvedValue(["**/tmp/**"]);
+    await expect(adapter.setExclusionPatterns(3, [" **/tmp/** "])).resolves.toEqual({
+      kind: "saved", patterns: ["**/tmp/**"],
+    });
+    expect(tauri.invoke).toHaveBeenCalledWith("set_exclusion_patterns", { folderId: 3, patterns: [" **/tmp/** "] });
+    tauri.invoke.mockRejectedValue({ kind: "negation", pattern: "!x" });
+    await expect(adapter.setExclusionPatterns(3, ["!x"])).resolves.toEqual({
+      kind: "refused", refusal: { kind: "negation", pattern: "!x" },
+    });
+
+    tauri.invoke.mockResolvedValue(true);
+    await expect(adapter.companionWarningNeeded()).resolves.toBe(true);
+    expect(tauri.invoke).toHaveBeenCalledWith("companion_warning_needed");
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.dismissCompanionWarning();
+    expect(tauri.invoke).toHaveBeenCalledWith("dismiss_companion_warning");
+
+    tauri.invoke.mockResolvedValue(true);
+    await expect(adapter.getSyncPaused()).resolves.toBe(true);
+    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_paused");
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.pauseSync();
+    expect(tauri.invoke).toHaveBeenCalledWith("pause_sync");
+    await adapter.resumeSync();
+    expect(tauri.invoke).toHaveBeenCalledWith("resume_sync");
+  });
+
+  it("reads the version through the get_app_version command", async () => {
+    tauri.invoke.mockResolvedValue("0.1.0");
+    await expect(new TauriDesktopAdapter().getAppVersion()).resolves.toBe("0.1.0");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_app_version");
+  });
+
+  it("checks an address through the check_instance command", async () => {
+    tauri.invoke.mockResolvedValue({ kind: "notFound" });
+    await expect(new TauriDesktopAdapter().checkInstance("nas.local")).resolves.toEqual({ kind: "notFound" });
+    expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local" });
+  });
+
+  it("signs in through the sign_in and sign_in_with_code commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ kind: "twoFactor", ticket: "t-1" });
+    await adapter.signIn({ url: "https://x", username: "anna", password: "pw", deviceName: "pc" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in", {
+      url: "https://x", username: "anna", password: "pw", deviceName: "pc",
+    });
+    await adapter.signInWithCode({ url: "https://x", ticket: "t-1", code: "123456", deviceName: "pc" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_code", {
+      url: "https://x", ticket: "t-1", code: "123456", deviceName: "pc",
+    });
+  });
+
+  it("signs in with an API key through the sign_in_with_api_key command", async () => {
+    tauri.invoke.mockResolvedValue({ kind: "failed", reason: "invalidKey", message: null });
+    await new TauriDesktopAdapter().signInWithApiKey({ url: "https://x", apiKey: "pai_k" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
+  });
+
+  it("reads the Account and the device name", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ kind: "signedOut" });
+    await expect(adapter.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    expect(tauri.invoke).toHaveBeenCalledWith("get_account");
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.signOut();
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_out");
+    tauri.invoke.mockResolvedValue({ instanceUrl: "https://x", userId: "2", displayName: "bob" });
+    await expect(adapter.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
+    expect(tauri.invoke).toHaveBeenCalledWith("reset_sync_history");
+    tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");
+    await expect(adapter.getDefaultDeviceName()).resolves.toBe("Paperless-AI Desktop (pc)");
+    expect(tauri.invoke).toHaveBeenCalledWith("default_device_name");
+  });
+});
+
+describe("createDesktopAdapter", () => {
+  it("uses the fake in a plain browser", () => {
+    expect(isTauriRuntime({})).toBe(false);
+    expect(createDesktopAdapter({})).toBeInstanceOf(FakeDesktopAdapter);
+  });
+
+  it("uses Tauri when the Tauri internals exist", () => {
+    const tauriWindow = { __TAURI_INTERNALS__: {} };
+    expect(isTauriRuntime(tauriWindow)).toBe(true);
+    expect(createDesktopAdapter(tauriWindow)).toBeInstanceOf(TauriDesktopAdapter);
+  });
+
+  it("uses the fake when there is no window", () => {
+    expect(createDesktopAdapter(undefined)).toBeInstanceOf(FakeDesktopAdapter);
+  });
+});
