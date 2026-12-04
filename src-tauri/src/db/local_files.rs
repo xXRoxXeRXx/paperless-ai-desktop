@@ -152,6 +152,28 @@ pub async fn set_sha256(pool: &SqlitePool, id: i64, sha256: &str) -> Result<(), 
     Ok(())
 }
 
+/// Stores the hash only while the row still has the size and mtime that were hashed. Returns
+/// `false` when the row changed meanwhile (or is gone), so a stale hash is never stored.
+pub async fn set_sha256_if_unchanged(
+    pool: &SqlitePool,
+    id: i64,
+    size: i64,
+    mtime: i64,
+    sha256: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE local_files SET sha256 = ?, updated_at = ? WHERE id = ? AND size = ? AND mtime = ?",
+    )
+    .bind(sha256)
+    .bind(now_ms())
+    .bind(id)
+    .bind(size)
+    .bind(mtime)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Pending Local Files whose retry is due at `now` (or that never failed), oldest first.
 pub async fn list_due_pending(
     pool: &SqlitePool,

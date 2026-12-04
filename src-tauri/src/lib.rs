@@ -4,6 +4,7 @@ mod commands;
 pub mod credentials;
 pub mod db;
 pub mod file_types;
+pub mod hashing;
 pub mod instance;
 pub mod instance_settings;
 pub mod removable;
@@ -40,6 +41,8 @@ pub fn run() {
             let volumes = removable::ActiveRemovableVolumes::default();
             app.manage(availability.clone());
             app.manage(volumes.clone());
+            // One shared limit of parallel hashes for every caller (the queue runner).
+            app.manage(hashing::Hasher::default());
             let handle = app.handle().clone();
             let on_change: watched_folders::availability::ChangeListener =
                 std::sync::Arc::new(move || {
