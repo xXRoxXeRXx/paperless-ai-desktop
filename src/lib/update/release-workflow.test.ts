@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
-import ciWorkflow from "../../../.github/workflows/ci.yml?raw";
-import releaseWorkflow from "../../../.github/workflows/release.yml?raw";
+import ciWorkflowFile from "../../../.github/workflows/ci.yml?raw";
+import releaseWorkflowFile from "../../../.github/workflows/release.yml?raw";
 import cargoToml from "../../../src-tauri/Cargo.toml?raw";
 import tauriConf from "../../../src-tauri/tauri.conf.json?raw";
 import packageJson from "../../../package.json?raw";
 import readme from "../../../README.md?raw";
+
+// Windows checkouts may turn LF into CRLF; the assertions below compare multi-line text.
+const lf = (text: string) => text.replaceAll("\r\n", "\n");
+const ciWorkflow = lf(ciWorkflowFile);
+const releaseWorkflow = lf(releaseWorkflowFile);
 
 // The release workflow is only run by GitHub on a tag; these checks catch the mistakes that would
 // otherwise surface there: a missing platform, unsigned updates, a published (not draft) release,
