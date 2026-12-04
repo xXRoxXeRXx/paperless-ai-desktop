@@ -17,7 +17,9 @@ use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 /// The username and password the fake accepts.
 pub const FAKE_USERNAME: &str = "anna";
@@ -128,6 +130,10 @@ struct State {
 
 pub struct FakeInstance {
     state: Mutex<State>,
+    /// How long each upload takes (before the call is recorded); zero by default.
+    upload_delay: Duration,
+    uploads_in_flight: AtomicUsize,
+    most_uploads_in_flight: AtomicUsize,
 }
 
 impl FakeInstance {
@@ -158,6 +164,9 @@ impl FakeInstance {
                 upload_answers: VecDeque::new(),
                 calls: Vec::new(),
             }),
+            upload_delay: Duration::ZERO,
+            uploads_in_flight: AtomicUsize::new(0),
+            most_uploads_in_flight: AtomicUsize::new(0),
         }
     }
 
@@ -253,6 +262,28 @@ impl FakeInstance {
             .entry(kind)
             .or_default()
             .push_back(error);
+    }
+
+    /// Every upload and Document Version upload takes `delay`, so tests can see how many run at
+    /// once ([`Self::most_uploads_in_flight`]).
+    pub fn with_upload_delay(mut self, delay: Duration) -> Self {
+        self.upload_delay = delay;
+        self
+    }
+
+    /// The most uploads that were running at the same time.
+    pub fn most_uploads_in_flight(&self) -> usize {
+        self.most_uploads_in_flight.load(Ordering::SeqCst)
+    }
+
+    async fn in_flight_delay(&self) {
+        if self.upload_delay.is_zero() {
+            return;
+        }
+        let now = self.uploads_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_uploads_in_flight.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(self.upload_delay).await;
+        self.uploads_in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// The next upload answers `result` as it is (after the API Key and file type checks), e.g.
@@ -489,6 +520,7 @@ impl InstanceClient for FakeInstance {
         filename: &str,
         idempotency_key: &str,
     ) -> Result<UploadResult, InstanceError> {
+        self.in_flight_delay().await;
         let mut state = self.begin(Call::Upload {
             filename: filename.to_owned(),
             idempotency_key: idempotency_key.to_owned(),
@@ -538,6 +570,7 @@ impl InstanceClient for FakeInstance {
         filename: &str,
         comment: &str,
     ) -> Result<UploadResult, InstanceError> {
+        self.in_flight_delay().await;
         let mut state = self.begin(Call::UploadVersion {
             document_id,
             filename: filename.to_owned(),

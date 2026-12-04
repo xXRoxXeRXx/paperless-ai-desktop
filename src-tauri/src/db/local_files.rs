@@ -191,6 +191,30 @@ pub async fn list_due_pending(
     .await
 }
 
+/// How many pending Local Files are due at `now`.
+pub async fn count_due_pending(pool: &SqlitePool, now: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_files          WHERE state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
+    )
+    .bind(now)
+    .fetch_one(pool)
+    .await
+}
+
+/// Puts a pending Local File aside until `until` without counting an attempt or giving a reason
+/// (the file is still being written, or its Watched Folder is not available).
+pub async fn defer(pool: &SqlitePool, id: i64, until: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET next_attempt_at = ?, updated_at = ? WHERE id = ? AND state = 'pending'",
+    )
+    .bind(until)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The earliest scheduled retry among pending Local Files, if any.
 pub async fn next_retry_at(pool: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(

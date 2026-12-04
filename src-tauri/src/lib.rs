@@ -44,7 +44,8 @@ pub fn run() {
             app.manage(availability.clone());
             app.manage(volumes.clone());
             // One shared limit of parallel hashes for every caller (the queue runner).
-            app.manage(hashing::Hasher::default());
+            let hasher = hashing::Hasher::default();
+            app.manage(hasher.clone());
             // The remote checksum index: refreshed before each full scan (commands::scan_all)
             // and every 10 minutes while the app runs.
             let remote_index = remote_index::RemoteIndex::default();
@@ -77,6 +78,25 @@ pub fn run() {
                     volumes,
                     on_change,
                 ),
+            ));
+            // Queued Synchronization: works through the pending Local Files while signed in.
+            let progress_app = app.handle().clone();
+            let progress: sync::progress::ProgressSink = std::sync::Arc::new(move |event| {
+                let _ = progress_app.emit(sync::progress::SYNC_PROGRESS_EVENT, event);
+            });
+            let queue_app = app.handle().clone();
+            tauri::async_runtime::spawn(sync::queue_runner::run_service(
+                scan_pool.clone(),
+                hasher,
+                cancellations.clone(),
+                app.state::<watched_folders::availability::FolderAvailability>()
+                    .inner()
+                    .clone(),
+                progress,
+                move || {
+                    let app = queue_app.clone();
+                    async move { commands::bound_client(&app).await }
+                },
             ));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             commands::refresh_at_start(app.handle());
