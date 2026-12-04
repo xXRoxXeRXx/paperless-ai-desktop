@@ -91,7 +91,7 @@ impl FolderWatcher {
     pub async fn watch_all(&self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         for folder in folders::get_folders(pool).await? {
             if let Err(error) = self.watch(&folder.path) {
-                eprintln!("cannot watch '{}': {error}", folder.path);
+                log::warn!("cannot watch '{}': {error}", folder.path);
             }
         }
         Ok(())
@@ -168,7 +168,7 @@ async fn settle(
                 let Some(batch) = batch else { break };
                 match KnownFolders::load(&pool).await {
                     Ok(known) => known.apply(&batch, &scans, &mut tracker),
-                    Err(error) => eprintln!("watcher cannot read the watched folders: {error}"),
+                    Err(error) => log::warn!("watcher cannot read the watched folders: {error}"),
                 }
             }
             _ = sleep_until(due), if due.is_some() => {
@@ -207,9 +207,15 @@ async fn record(pool: SqlitePool, mut queued: mpsc::UnboundedReceiver<QueuedFile
             file.mtime,
         )
         .await;
-        // Fails only when the folder was removed meanwhile (foreign key) or the database is gone.
-        if let Err(error) = recorded {
-            eprintln!("cannot record '{}': {error}", file.relative_path);
+        match recorded {
+            Ok(_) => log::debug!(
+                "watcher: '{}' in Watched Folder {} is pending",
+                file.relative_path,
+                file.watched_folder_id
+            ),
+            // Fails only when the folder was removed meanwhile (foreign key) or the database is
+            // gone.
+            Err(error) => log::warn!("cannot record '{}': {error}", file.relative_path),
         }
     }
 }

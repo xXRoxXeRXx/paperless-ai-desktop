@@ -289,6 +289,8 @@ export interface DesktopAdapter {
   getInstanceInfo(): Promise<InstanceInfo>;
   /** Opens the app's source repository in the browser. */
   openRepository(): Promise<void>;
+  /** Opens the folder with the app's log files in the file manager. */
+  openLogFolder(): Promise<void>;
   /** Asks GitHub Releases for a newer version; `null` when this one is the latest. */
   checkForUpdate(): Promise<AvailableUpdate | null>;
   /**
@@ -434,6 +436,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   openRepository(): Promise<void> {
     return invoke<void>("open_repository");
+  }
+
+  openLogFolder(): Promise<void> {
+    return invoke<void>("open_log_folder");
   }
 
   async checkForUpdate(): Promise<AvailableUpdate | null> {

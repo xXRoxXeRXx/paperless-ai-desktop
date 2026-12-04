@@ -59,6 +59,7 @@ pub async fn refresh(
     client: &dyn InstanceClient,
 ) -> Result<RefreshOutcome, RefreshError> {
     if instance_settings::archive_mode(pool).await != Some(ArchiveMode::Builtin) {
+        log::debug!("remote checksum index: not a Built-in Archive, nothing to refresh");
         return Ok(RefreshOutcome::Skipped);
     }
     let started = Instant::now();
@@ -111,6 +112,11 @@ pub async fn refresh(
         };
         sync_state::set_remote_index_synced_at(pool, Some(&next)).await?;
     }
+    log::info!(
+        "remote checksum index refreshed ({}): {upserted} Documents written, {deleted} removed, {} ms",
+        if full { "full" } else { "incremental" },
+        started.elapsed().as_millis()
+    );
     Ok(RefreshOutcome::Refreshed {
         full,
         upserted,
@@ -179,7 +185,7 @@ impl RemoteIndex {
                 continue;
             };
             if let Err(error) = self.refresh_if_due(&pool, client.as_ref(), interval).await {
-                eprintln!("cannot refresh the remote checksum index: {error}");
+                log::warn!("cannot refresh the remote checksum index: {error}");
             }
         }
     }

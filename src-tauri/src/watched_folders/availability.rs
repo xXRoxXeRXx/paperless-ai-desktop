@@ -70,11 +70,11 @@ pub async fn check_all(
         changed = true;
         if available {
             if let Err(error) = watcher.watch(&folder.path) {
-                eprintln!("cannot watch '{}': {error}", folder.path);
+                log::warn!("cannot watch '{}': {error}", folder.path);
             }
             scans.request(folder.id);
         } else if let Err(error) = watcher.unwatch(&folder.path) {
-            eprintln!("cannot stop watching '{}': {error}", folder.path);
+            log::warn!("cannot stop watching '{}': {error}", folder.path);
         }
     }
     Ok(changed)
@@ -114,7 +114,7 @@ async fn run_every(
         match check_all(&pool, &availability, watcher.as_ref(), &scans).await {
             Ok(true) => on_change(),
             Ok(false) => {}
-            Err(error) => eprintln!("cannot check the watched folders: {error}"),
+            Err(error) => log::warn!("cannot check the watched folders: {error}"),
         }
     }
 }

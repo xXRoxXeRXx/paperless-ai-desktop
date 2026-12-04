@@ -4,6 +4,7 @@
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import CircleX from "lucide-svelte/icons/circle-x";
   import ExternalLink from "lucide-svelte/icons/external-link";
+  import FolderOpen from "lucide-svelte/icons/folder-open";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LogOut from "lucide-svelte/icons/log-out";
   import Monitor from "lucide-svelte/icons/monitor";
@@ -244,6 +245,12 @@
           <div class="min-w-0 flex-1 font-medium text-fg">{$_("settings_about_open_failed")}</div>
         </div>
       {/if}
+      {#if about.logFolderFailed}
+        <div class="alert alert-danger mt-3" role="alert" data-testid="settings-log-folder-failed">
+          <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div class="min-w-0 flex-1 font-medium text-fg">{$_("settings_about_log_folder_failed")}</div>
+        </div>
+      {/if}
       <div class="mt-3 rounded-xl border border-border bg-sheet shadow-card">
         <dl class="divide-y divide-border">
           <div class={row}>
@@ -269,6 +276,20 @@
               >
                 <span class="truncate">{displayUrl(REPOSITORY_URL)}</span>
                 <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            </dd>
+          </div>
+          <div class={row}>
+            <dt class={term}>{$_("settings_about_log")}</dt>
+            <dd class={value}>
+              <button
+                class="link-button inline-flex max-w-full items-center gap-1.5 text-left"
+                type="button"
+                onclick={() => about.openLogFolder()}
+                data-testid="settings-log-folder"
+              >
+                <span class="truncate">{$_("settings_about_log_open")}</span>
+                <FolderOpen class="size-3.5 shrink-0" aria-hidden="true" />
               </button>
             </dd>
           </div>

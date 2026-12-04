@@ -345,7 +345,7 @@ async fn toggle_pause(app: &AppHandle) {
         TrayToggle::Resume => crate::commands::resume(app).await,
     };
     if let Err(error) = result {
-        eprintln!("tray: pause/resume failed: {error}");
+        log::warn!("tray: pause/resume failed: {error}");
     }
 }
 

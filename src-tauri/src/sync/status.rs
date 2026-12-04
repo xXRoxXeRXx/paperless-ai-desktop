@@ -52,13 +52,12 @@ impl SyncStatusBoard {
 
     /// Sets the state; tells the listener only when it changed.
     pub fn set(&self, status: SyncStatus) {
-        let changed = {
+        let previous = {
             let mut current = self.lock();
-            let changed = *current != status;
-            *current = status;
-            changed
+            std::mem::replace(&mut *current, status)
         };
-        if changed {
+        if previous != status {
+            log::info!("Synchronization state: {previous:?} -> {status:?}");
             (self.listener)(status);
         }
     }
@@ -74,6 +73,11 @@ impl SyncStatusBoard {
             was
         };
         if cleared {
+            log::info!(
+                "Synchronization state: {:?} -> {:?} (signed in again)",
+                SyncStatus::SignInRequired,
+                SyncStatus::Synchronized
+            );
             (self.listener)(SyncStatus::Synchronized);
         }
         cleared

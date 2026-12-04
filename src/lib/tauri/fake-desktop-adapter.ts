@@ -191,6 +191,8 @@ export interface FakeDesktopState {
   instanceVersion: string | null;
   /** How often "Repository" in Settings → About was opened. */
   repositoryOpened: number;
+  /** How often "Open log folder" was used. */
+  logFolderOpened: number;
   /** "Don't show again" was chosen in the Companion Mode warning. */
   companionWarningDismissed: boolean;
   /** Synchronization is paused. */
@@ -244,6 +246,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       archiveMode: null,
       instanceVersion: null,
       repositoryOpened: 0,
+      logFolderOpened: 0,
       companionWarningDismissed: false,
       syncPaused: false,
       syncStatus: "synchronized",
@@ -482,6 +485,10 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async openRepository(): Promise<void> {
     this.state.repositoryOpened += 1;
+  }
+
+  async openLogFolder(): Promise<void> {
+    this.state.logFolderOpened += 1;
   }
 
   async checkForUpdate(): Promise<AvailableUpdate | null> {
