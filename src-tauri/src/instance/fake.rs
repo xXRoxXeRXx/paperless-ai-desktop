@@ -122,6 +122,7 @@ struct State {
     idempotent: HashMap<String, UploadResult>,
     page_size: usize,
     failures: HashMap<CallKind, VecDeque<InstanceError>>,
+    upload_answers: VecDeque<UploadResult>,
     calls: Vec<Call>,
 }
 
@@ -154,6 +155,7 @@ impl FakeInstance {
                 idempotent: HashMap::new(),
                 page_size: DEFAULT_PAGE_SIZE,
                 failures: HashMap::new(),
+                upload_answers: VecDeque::new(),
                 calls: Vec::new(),
             }),
         }
@@ -251,6 +253,13 @@ impl FakeInstance {
             .entry(kind)
             .or_default()
             .push_back(error);
+    }
+
+    /// The next upload answers `result` as it is (after the API Key and file type checks), e.g.
+    /// `rejected`, `failed`, `queued` or a file split into several Documents. Several answers
+    /// apply in order.
+    pub fn answer_next_upload(&self, result: UploadResult) {
+        self.state().upload_answers.push_back(result);
     }
 
     /// Every call so far, oldest first.
@@ -487,6 +496,9 @@ impl InstanceClient for FakeInstance {
         state.require_key()?;
         state.check_file_type(filename)?;
         let sha256 = read_sha256(path)?;
+        if let Some(answer) = state.upload_answers.pop_front() {
+            return Ok(answer);
+        }
 
         match state.mode {
             ArchiveMode::Builtin => {

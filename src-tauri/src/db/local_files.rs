@@ -224,6 +224,20 @@ pub async fn mark_synchronized(
     Ok(())
 }
 
+/// A Local File went back to `pending` (e.g. only its mtime changed) but its content is the one
+/// this client last uploaded: it is synchronized again, with its Linked Document kept. Rows that
+/// are not pending or failed stay as they are.
+pub async fn settle_unchanged(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'synchronized', failure_reason = NULL, attempts = 0,          next_attempt_at = NULL, updated_at = ? WHERE id = ? AND state IN ('pending', 'failed')",
+    )
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The Instance already holds the content as `document_id`. `uploaded_sha256` is set when the
 /// Instance answered `duplicate` to an upload, and `None` when the remote checksum index found it.
 pub async fn mark_duplicate(

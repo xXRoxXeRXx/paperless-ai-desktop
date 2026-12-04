@@ -1,5 +1,7 @@
 //! Synchronization: what happens to each Local File once it is hashed.
 
 pub mod decide;
+pub mod process;
 
 pub use decide::{decide, Action};
+pub use process::{process, Processed};
