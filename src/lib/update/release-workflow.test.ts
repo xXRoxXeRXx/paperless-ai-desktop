@@ -4,6 +4,7 @@ import releaseWorkflow from "../../../.github/workflows/release.yml?raw";
 import cargoToml from "../../../src-tauri/Cargo.toml?raw";
 import tauriConf from "../../../src-tauri/tauri.conf.json?raw";
 import packageJson from "../../../package.json?raw";
+import readme from "../../../README.md?raw";
 
 // The release workflow is only run by GitHub on a tag; these checks catch the mistakes that would
 // otherwise surface there: a missing platform, unsigned updates, a published (not draft) release,
@@ -51,5 +52,28 @@ describe("release workflow", () => {
     const version = JSON.parse(tauriConf).version;
     expect(JSON.parse(packageJson).version).toBe(version);
     expect(cargoToml).toMatch(new RegExp(`^version = "${version.replaceAll(".", "\\.")}"$`, "m"));
+  });
+});
+
+describe("README", () => {
+  it("names the release assets the workflow builds", () => {
+    for (const asset of ["_x64-setup.exe", "_universal.dmg", "_amd64.deb", "_amd64.AppImage"]) {
+      expect(readme).toContain(`Paperless-AI Desktop_<version>${asset}`);
+    }
+  });
+
+  it("explains the warnings, the requirement and the Companion Mode duplicates", () => {
+    expect(readme).toContain("**More info**, then **Run anyway**");
+    expect(readme).toContain("xattr -dr com.apple.quarantine");
+    expect(readme).toContain("version 4.9.0 or newer");
+    expect(readme).toContain("PAPERLESS_CONSUMER_DELETE_DUPLICATES=true");
+  });
+
+  it("links the glossary, the ADRs and the upstream issues", () => {
+    expect(readme).toContain("](GLOSSARY.md)");
+    expect(readme).toContain("](docs/adr/)");
+    for (const issue of [1080, 1081, 1082]) {
+      expect(readme).toContain(`https://github.com/clusterzx/paperless-ai/issues/${issue}`);
+    }
   });
 });

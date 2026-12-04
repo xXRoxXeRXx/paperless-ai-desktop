@@ -711,8 +711,8 @@
         "Typecheck passes"
       ],
       "priority": 44,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Install steps not yet followed with a real release (none published yet); check asset names and the macOS/Linux steps against the first draft release."
     }
   ]
 }

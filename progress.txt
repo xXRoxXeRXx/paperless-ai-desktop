@@ -474,3 +474,10 @@ Entry format, appended once per iteration:
 - Files: .github/workflows/{release.yml,ci.yml}, src-tauri/{tauri.conf.json,src/lib.rs}, src/lib/update/release-workflow.test.ts
 - Open: the workflow has not run on GitHub; add the two secrets before the first tag and check the draft (dmg/app.tar.gz, deb, AppImage, nsis + .sig, latest.json with darwin-aarch64/-x86_64, linux-x86_64, windows-x86_64) and then a real update from it. THIRD-PARTY-NOTICES with full licence texts (from US-039) is still not bundled. No Linux arm64 build.
 ---
+
+## 2026-12-04 – US-044 README with install instructions
+- README.md rewritten for users first: what the app does (one-way, Local Files never changed, Duplicates, Document Versions), requirements (Paperless-AI >= 4.9.0, both archive modes, https except home network), supported files, install per OS (Windows SmartScreen More info -> Run anyway; macOS right-click -> Open, Privacy & Security -> Open Anyway, `xattr -dr com.apple.quarantine`; Linux deb via apt, AppImage with chmod + libfuse2, GNOME AppIndicator extension; only the AppImage self-updates), getting started (sign-in, keyring, Watched Folders), Companion Mode duplicates with PAPERLESS_CONSUMER_DELETE_DUPLICATES=true and the #1080/#1081/#1082 limits; developer section linking GLOSSARY.md, docs/adr/, the PRD and the upstream issues, commands, release steps; MIT licence.
+- Tests: 3 new frontend (237 total) in src/lib/update/release-workflow.test.ts: README names the asset files the workflow builds, contains the warning steps/requirement/duplicates setting, links glossary/ADRs/issues. Rust unchanged (350).
+- Files: README.md, src/lib/update/release-workflow.test.ts
+- Open: asset names follow Tauri's `<productName>_<version>_<arch>` pattern; confirm them (esp. the .deb) against the first draft release. Install steps not tried on macOS/Linux.
+---
