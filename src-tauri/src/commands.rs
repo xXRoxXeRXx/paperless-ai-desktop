@@ -9,6 +9,7 @@ use crate::instance_settings;
 use crate::remote_index::RemoteIndex;
 use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
+use crate::sync::control::SyncControl;
 use crate::watched_folders::availability::FolderAvailability;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
@@ -142,6 +143,35 @@ pub async fn companion_warning_needed(app: AppHandle) -> bool {
 pub async fn dismiss_companion_warning(app: AppHandle) -> Result<(), String> {
     let pool = app.state::<SqlitePool>();
     instance_settings::dismiss_companion_warning(&pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Whether Synchronization is paused.
+#[tauri::command]
+pub fn get_sync_paused(app: AppHandle) -> bool {
+    app.state::<SyncControl>().is_paused()
+}
+
+/// Pauses Synchronization: no new Local File starts; uploads already running finish. Stays
+/// paused across restarts.
+#[tauri::command]
+pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
+    let pool = app.state::<SqlitePool>().inner().clone();
+    let control = app.state::<SyncControl>().inner().clone();
+    control
+        .pause(&pool)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Resumes Synchronization and lets the queue runner look for work at once.
+#[tauri::command]
+pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
+    let pool = app.state::<SqlitePool>().inner().clone();
+    let control = app.state::<SyncControl>().inner().clone();
+    control
+        .resume(&pool)
         .await
         .map_err(|error| error.to_string())
 }

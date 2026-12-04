@@ -84,6 +84,10 @@ pub fn run() {
             let progress: sync::progress::ProgressSink = std::sync::Arc::new(move |event| {
                 let _ = progress_app.emit(sync::progress::SYNC_PROGRESS_EVENT, event);
             });
+            // Pause/resume: the stored flag survives restarts (sync_state.paused).
+            let sync_control =
+                tauri::async_runtime::block_on(sync::control::SyncControl::load(&scan_pool))?;
+            app.manage(sync_control.clone());
             let queue_app = app.handle().clone();
             tauri::async_runtime::spawn(sync::queue_runner::run_service(
                 scan_pool.clone(),
@@ -93,6 +97,7 @@ pub fn run() {
                     .inner()
                     .clone(),
                 progress,
+                sync_control,
                 move || {
                     let app = queue_app.clone();
                     async move { commands::bound_client(&app).await }
@@ -117,7 +122,10 @@ pub fn run() {
             commands::remove_watched_folder,
             commands::set_exclusion_patterns,
             commands::companion_warning_needed,
-            commands::dismiss_companion_warning
+            commands::dismiss_companion_warning,
+            commands::get_sync_paused,
+            commands::pause_sync,
+            commands::resume_sync
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

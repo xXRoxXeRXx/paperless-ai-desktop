@@ -1,0 +1,130 @@
+//! Pause and resume of Synchronization (Lymic: `sync/lifecycle.rs` pause/resume and the pause flag
+//! of `sync/runtime.rs`).
+//!
+//! `sync_state.paused` is the durable answer, so a restart keeps a paused sync paused. The
+//! in-memory flag lets the queue runner stop starting files at once instead of at the next block;
+//! files already running finish. Resuming wakes the waiting runner so it does not sit out its
+//! poll interval.
+//!
+//! There is no "in progress" state on disk: a Local File stays `pending` until its outcome is
+//! written, so work cut off by a crash or reboot is simply pending again at the next start. A
+//! new file that reached the Instance before the crash is answered from the `Idempotency-Key`
+//! (its SHA-256) when it is sent again (Built-in Archive).
+
+use crate::db::sync_state;
+use sqlx::SqlitePool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+
+/// Shared pause flag and wake-up signal of the queue runner. Cheap to clone.
+#[derive(Clone, Default)]
+pub struct SyncControl {
+    inner: Arc<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    paused: AtomicBool,
+    wake: Notify,
+}
+
+impl SyncControl {
+    /// The control as the database left it at the last run.
+    pub async fn load(pool: &SqlitePool) -> Result<Self, sqlx::Error> {
+        let control = Self::default();
+        control
+            .inner
+            .paused
+            .store(sync_state::get(pool).await?.paused, Ordering::SeqCst);
+        Ok(control)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::SeqCst)
+    }
+
+    /// Pauses Synchronization: stored first, so a crash right after still finds it paused.
+    pub async fn pause(&self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
+        sync_state::set_paused(pool, true).await?;
+        self.inner.paused.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Resumes Synchronization and wakes the runner.
+    pub async fn resume(&self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
+        sync_state::set_paused(pool, false).await?;
+        self.inner.paused.store(false, Ordering::SeqCst);
+        self.wake();
+        Ok(())
+    }
+
+    /// Lets a waiting runner look for work now.
+    pub fn wake(&self) {
+        self.inner.wake.notify_one();
+    }
+
+    /// Waits for `timeout` or until [`Self::wake`] is called, whichever comes first. A wake-up
+    /// that came while nobody waited is kept for the next wait.
+    pub async fn wait(&self, timeout: Duration) {
+        let _ = tokio::time::timeout(timeout, self.inner.wake.notified()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    #[tokio::test]
+    async fn pause_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = db::database_path(dir.path());
+
+        let pool = db::open(&path).await.unwrap();
+        let control = SyncControl::load(&pool).await.unwrap();
+        assert!(!control.is_paused());
+        control.pause(&pool).await.unwrap();
+        assert!(control.is_paused());
+        pool.close().await;
+
+        // Restart: a new pool and a new control read the stored flag.
+        let pool = db::open(&path).await.unwrap();
+        let control = SyncControl::load(&pool).await.unwrap();
+        assert!(control.is_paused());
+        assert!(sync_state::get(&pool).await.unwrap().paused);
+
+        control.resume(&pool).await.unwrap();
+        pool.close().await;
+        let pool = db::open(&path).await.unwrap();
+        assert!(!SyncControl::load(&pool).await.unwrap().is_paused());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn resume_wakes_a_waiting_runner() {
+        let pool = db::test_pool().await;
+        let control = SyncControl::load(&pool).await.unwrap();
+        control.pause(&pool).await.unwrap();
+
+        let waiter = control.clone();
+        let started = std::time::Instant::now();
+        let waiting = tokio::spawn(async move { waiter.wait(Duration::from_secs(30)).await });
+        tokio::task::yield_now().await;
+        control.resume(&pool).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("woken before the timeout")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn wait_ends_after_the_timeout_without_a_wake() {
+        let control = SyncControl::default();
+        let started = std::time::Instant::now();
+        control.wait(Duration::from_millis(50)).await;
+        assert!(started.elapsed() >= Duration::from_millis(45));
+    }
+}

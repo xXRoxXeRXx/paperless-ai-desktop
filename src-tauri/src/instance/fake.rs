@@ -132,8 +132,11 @@ pub struct FakeInstance {
     state: Mutex<State>,
     /// How long each upload takes (before the call is recorded); zero by default.
     upload_delay: Duration,
+    /// How long an upload's answer takes after the Instance stored the file; zero by default.
+    answer_delay: Duration,
     uploads_in_flight: AtomicUsize,
     most_uploads_in_flight: AtomicUsize,
+    idempotent_replays: AtomicUsize,
 }
 
 impl FakeInstance {
@@ -165,8 +168,10 @@ impl FakeInstance {
                 calls: Vec::new(),
             }),
             upload_delay: Duration::ZERO,
+            answer_delay: Duration::ZERO,
             uploads_in_flight: AtomicUsize::new(0),
             most_uploads_in_flight: AtomicUsize::new(0),
+            idempotent_replays: AtomicUsize::new(0),
         }
     }
 
@@ -271,6 +276,18 @@ impl FakeInstance {
         self
     }
 
+    /// Each upload's answer arrives `delay` after the Instance stored the file: the window in
+    /// which a client that dies has sent a file without learning the answer.
+    pub fn with_answer_delay(mut self, delay: Duration) -> Self {
+        self.answer_delay = delay;
+        self
+    }
+
+    /// How many uploads were answered from an earlier upload with the same `Idempotency-Key`.
+    pub fn idempotent_replays(&self) -> usize {
+        self.idempotent_replays.load(Ordering::SeqCst)
+    }
+
     /// The most uploads that were running at the same time.
     pub fn most_uploads_in_flight(&self) -> usize {
         self.most_uploads_in_flight.load(Ordering::SeqCst)
@@ -284,6 +301,56 @@ impl FakeInstance {
         self.most_uploads_in_flight.fetch_max(now, Ordering::SeqCst);
         tokio::time::sleep(self.upload_delay).await;
         self.uploads_in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// The Instance's side of an upload, done at once (the answer may still be delayed).
+    fn store_upload(
+        &self,
+        path: &Path,
+        filename: &str,
+        idempotency_key: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        let mut state = self.begin(Call::Upload {
+            filename: filename.to_owned(),
+            idempotency_key: idempotency_key.to_owned(),
+        })?;
+        state.require_key()?;
+        state.check_file_type(filename)?;
+        let sha256 = read_sha256(path)?;
+        if let Some(answer) = state.upload_answers.pop_front() {
+            return Ok(answer);
+        }
+
+        match state.mode {
+            ArchiveMode::Builtin => {
+                if let Some(earlier) = state.idempotent.get(idempotency_key) {
+                    self.idempotent_replays.fetch_add(1, Ordering::SeqCst);
+                    return Ok(earlier.clone());
+                }
+                let result = match state.find_by_checksum(&sha256) {
+                    Some(existing) => UploadResult {
+                        status: UploadStatus::Duplicate,
+                        ..stored(existing)
+                    },
+                    None => stored(state.create_document(filename.to_owned(), &sha256)),
+                };
+                state
+                    .idempotent
+                    .insert(idempotency_key.to_owned(), result.clone());
+                Ok(result)
+            }
+            ArchiveMode::Paperless => {
+                // Paperless-ngx consumes the file later and keeps duplicates; the answer says neither.
+                let id = state.create_document(filename.to_owned(), &sha256);
+                Ok(UploadResult {
+                    status: UploadStatus::Forwarded,
+                    document_id: None,
+                    document_ids: Vec::new(),
+                    task_id: Some(format!("task-{id}")),
+                    reason: None,
+                })
+            }
+        }
     }
 
     /// The next upload answers `result` as it is (after the API Key and file type checks), e.g.
@@ -521,46 +588,11 @@ impl InstanceClient for FakeInstance {
         idempotency_key: &str,
     ) -> Result<UploadResult, InstanceError> {
         self.in_flight_delay().await;
-        let mut state = self.begin(Call::Upload {
-            filename: filename.to_owned(),
-            idempotency_key: idempotency_key.to_owned(),
-        })?;
-        state.require_key()?;
-        state.check_file_type(filename)?;
-        let sha256 = read_sha256(path)?;
-        if let Some(answer) = state.upload_answers.pop_front() {
-            return Ok(answer);
+        let result = self.store_upload(path, filename, idempotency_key);
+        if result.is_ok() && !self.answer_delay.is_zero() {
+            tokio::time::sleep(self.answer_delay).await;
         }
-
-        match state.mode {
-            ArchiveMode::Builtin => {
-                if let Some(earlier) = state.idempotent.get(idempotency_key) {
-                    return Ok(earlier.clone());
-                }
-                let result = match state.find_by_checksum(&sha256) {
-                    Some(existing) => UploadResult {
-                        status: UploadStatus::Duplicate,
-                        ..stored(existing)
-                    },
-                    None => stored(state.create_document(filename.to_owned(), &sha256)),
-                };
-                state
-                    .idempotent
-                    .insert(idempotency_key.to_owned(), result.clone());
-                Ok(result)
-            }
-            ArchiveMode::Paperless => {
-                // Paperless-ngx consumes the file later and keeps duplicates; the answer says neither.
-                let id = state.create_document(filename.to_owned(), &sha256);
-                Ok(UploadResult {
-                    status: UploadStatus::Forwarded,
-                    document_id: None,
-                    document_ids: Vec::new(),
-                    task_id: Some(format!("task-{id}")),
-                    reason: None,
-                })
-            }
-        }
+        result
     }
 
     async fn upload_version(

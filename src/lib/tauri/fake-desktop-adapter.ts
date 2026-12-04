@@ -97,6 +97,8 @@ export interface FakeDesktopState {
   archiveMode: ArchiveMode | null;
   /** "Don't show again" was chosen in the Companion Mode warning. */
   companionWarningDismissed: boolean;
+  /** Synchronization is paused. */
+  syncPaused: boolean;
   watchedFolders: WatchedFolder[];
   /** What the folder picker returns; `null` acts as if the user cancelled. */
   pickedFolder: string | null;
@@ -121,6 +123,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       instances: {},
       archiveMode: null,
       companionWarningDismissed: false,
+      syncPaused: false,
       watchedFolders: [],
       pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
@@ -289,6 +292,18 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async dismissCompanionWarning(): Promise<void> {
     this.state.companionWarningDismissed = true;
+  }
+
+  async getSyncPaused(): Promise<boolean> {
+    return this.state.syncPaused;
+  }
+
+  async pauseSync(): Promise<void> {
+    this.state.syncPaused = true;
+  }
+
+  async resumeSync(): Promise<void> {
+    this.state.syncPaused = false;
   }
 
   /** Lets every open two-factor ticket expire, like the Instance after a few minutes. */

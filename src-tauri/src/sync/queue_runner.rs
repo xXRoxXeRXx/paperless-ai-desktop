@@ -11,6 +11,7 @@
 //!   setting is read again for each block. Hashing has its own limit (4, [`Hasher`]).
 //! - The runner talks to the Instance only through [`InstanceClient`] (FR-30).
 
+use super::control::SyncControl;
 use super::progress::{ProgressSink, ProgressTracker};
 use super::{decide, process, Processed};
 use crate::db::{
@@ -74,6 +75,7 @@ pub struct QueueContext {
     pub cancellations: FolderCancellations,
     pub availability: FolderAvailability,
     pub progress: ProgressSink,
+    pub control: SyncControl,
 }
 
 /// Counts of one run.
@@ -91,7 +93,7 @@ pub struct RunSummary {
 pub enum RunOutcome {
     /// Nothing is due any more.
     Idle(RunSummary),
-    /// Synchronization is paused (checked at each block).
+    /// Synchronization is paused (no new file starts once it is; running ones finish).
     Paused(RunSummary),
     /// A call did not get through (offline, 5xx, 429, 401); the rest stays pending.
     Interrupted(InstanceError, RunSummary),
@@ -121,7 +123,7 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
     let progress = ProgressTracker::new(context.progress.clone());
     let mut summary = RunSummary::default();
     loop {
-        if sync_state::get(pool).await?.paused {
+        if context.control.is_paused() || sync_state::get(pool).await?.paused {
             progress.idle();
             return Ok(RunOutcome::Paused(summary));
         }
@@ -162,7 +164,11 @@ async fn run_block(
     let mut interruption = None;
     let mut database_error = None;
     loop {
-        while interruption.is_none() && database_error.is_none() && running.len() < parallelism {
+        while interruption.is_none()
+            && database_error.is_none()
+            && !context.control.is_paused()
+            && running.len() < parallelism
+        {
             let Some(file) = pending.next() else { break };
             let Some(folder_path) = folders.get(&file.watched_folder_id).cloned() else {
                 // The folder was removed after the block was read; its rows are gone.
@@ -288,13 +294,15 @@ fn later(delay: Duration) -> i64 {
 }
 
 /// Runs for the life of the app: whenever `client_for` gives a client (signed in with the bound
-/// Account), works through the queue; then looks again every few seconds.
+/// Account), works through the queue; then looks again every few seconds, or at once when
+/// [`SyncControl::wake`] is called (resume).
 pub async fn run_service<F, Fut>(
     pool: SqlitePool,
     hasher: Hasher,
     cancellations: FolderCancellations,
     availability: FolderAvailability,
     progress: ProgressSink,
+    control: SyncControl,
     client_for: F,
 ) where
     F: Fn() -> Fut,
@@ -310,6 +318,7 @@ pub async fn run_service<F, Fut>(
                 cancellations: cancellations.clone(),
                 availability: availability.clone(),
                 progress: progress.clone(),
+                control: control.clone(),
             };
             match run_until_idle(&context).await {
                 Ok(RunOutcome::Interrupted(error, _)) => {
@@ -320,7 +329,7 @@ pub async fn run_service<F, Fut>(
                 Err(error) => eprintln!("synchronization failed: {error}"),
             }
         }
-        tokio::time::sleep(wait).await;
+        control.wait(wait).await;
     }
 }
 
@@ -341,6 +350,7 @@ mod tests {
         events: Arc<Mutex<Vec<SyncProgress>>>,
         availability: FolderAvailability,
         cancellations: FolderCancellations,
+        control: SyncControl,
     }
 
     impl Fixture {
@@ -362,6 +372,7 @@ mod tests {
                 events: Arc::new(Mutex::new(Vec::new())),
                 availability: FolderAvailability::default(),
                 cancellations: FolderCancellations::default(),
+                control: SyncControl::default(),
             }
         }
 
@@ -374,6 +385,7 @@ mod tests {
                 cancellations: self.cancellations.clone(),
                 availability: self.availability.clone(),
                 progress: Arc::new(move |event| events.lock().unwrap().push(event)),
+                control: self.control.clone(),
             }
         }
 
@@ -695,5 +707,203 @@ mod tests {
         run_until_idle(&fixture.context()).await.unwrap();
 
         assert_eq!(snapshot(fixture.dir.path()), before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pausing_stops_new_files_and_resuming_finishes_them() {
+        let fixture =
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(20)))
+                .await;
+        fixture.add_many(30).await;
+        let context = fixture.context();
+        let running = tokio::spawn(async move { run_until_idle(&context).await });
+        while fixture.fake.call_count(CallKind::Upload) < 3 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+
+        fixture.control.pause(&fixture.pool).await.unwrap();
+        let outcome = running.await.unwrap().unwrap();
+
+        assert!(matches!(outcome, RunOutcome::Paused(_)), "{outcome:?}");
+        assert!(sync_state::get(&fixture.pool).await.unwrap().paused);
+        let uploads = fixture.fake.call_count(CallKind::Upload);
+        assert!(uploads < 30, "{uploads} uploads after pausing");
+        // The files that were running finished; the rest is still pending.
+        let rows = fixture.rows().await;
+        let synchronized = rows
+            .iter()
+            .filter(|row| row.state == LocalFileState::Synchronized)
+            .count();
+        assert_eq!(synchronized, uploads);
+        assert_eq!(rows.len() - synchronized, 30 - uploads);
+        // A paused run starts nothing.
+        assert_eq!(
+            run_until_idle(&fixture.context()).await.unwrap(),
+            RunOutcome::Paused(RunSummary::default())
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), uploads);
+
+        fixture.control.resume(&fixture.pool).await.unwrap();
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+        assert!(matches!(outcome, RunOutcome::Idle(_)), "{outcome:?}");
+        assert_eq!(fixture.fake.documents().len(), 30);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 30);
+    }
+
+    #[tokio::test]
+    async fn the_service_wakes_up_on_resume() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        fixture.add("scan.pdf", b"x").await;
+        fixture.control.pause(&fixture.pool).await.unwrap();
+        let client: Arc<dyn InstanceClient> = fixture.fake.clone();
+        let service = tokio::spawn(run_service(
+            fixture.pool.clone(),
+            Hasher::default(),
+            fixture.cancellations.clone(),
+            fixture.availability.clone(),
+            Arc::new(|_| {}),
+            fixture.control.clone(),
+            move || {
+                let client = client.clone();
+                async move { Some(client) }
+            },
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+
+        fixture.control.resume(&fixture.pool).await.unwrap();
+        // Well before the 5 s poll interval.
+        let started = std::time::Instant::now();
+        while fixture.fake.documents().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(3), "not woken");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        service.abort();
+    }
+
+    /// A small deterministic random source, so a failing crash run can be repeated.
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn crashes_at_random_points_never_lose_or_duplicate_a_document() {
+        const RUNS: u64 = 20;
+        const FILES: usize = 200;
+        const CRASHES: usize = 3;
+        let mut replays = 0;
+        for run in 0..RUNS {
+            let mut random = XorShift(0x9E37_79B9_7F4A_7C15 ^ (run + 1));
+            let dir = tempfile::tempdir().unwrap();
+            let files = dir.path().join("Scans");
+            let database = crate::db::database_path(&dir.path().join("data"));
+            // Every upload is stored halfway through and answered later, so a crash can land
+            // between "stored on the Instance" and "recorded locally".
+            let fake = Arc::new(
+                FakeInstance::builtin()
+                    .with_upload_delay(Duration::from_millis(1))
+                    .with_answer_delay(Duration::from_millis(2)),
+            );
+
+            let mut pool = crate::db::open(&database).await.unwrap();
+            fs::create_dir_all(&files).unwrap();
+            let folder_id = folders::add_folder(&pool, &files.display().to_string(), None)
+                .await
+                .unwrap();
+            settings::set(
+                &pool,
+                instance_settings::ARCHIVE_MODE_SETTING,
+                &Some(ArchiveMode::Builtin),
+            )
+            .await
+            .unwrap();
+            for index in 0..FILES {
+                let relative = format!("{index:03}.pdf");
+                let path = files.join(&relative);
+                fs::write(&path, format!("run {run} document {index}")).unwrap();
+                let metadata = fs::metadata(&path).unwrap();
+                local_files::upsert_discovered(
+                    &pool,
+                    folder_id,
+                    &relative,
+                    metadata.len() as i64,
+                    to_ms(metadata.modified().unwrap()),
+                )
+                .await
+                .unwrap();
+            }
+
+            let start = |pool: &SqlitePool, control: SyncControl| QueueContext {
+                pool: pool.clone(),
+                client: fake.clone(),
+                hasher: Hasher::default(),
+                cancellations: FolderCancellations::default(),
+                availability: FolderAvailability::default(),
+                progress: Arc::new(|_| {}),
+                control,
+            };
+            for _ in 0..CRASHES {
+                let context = start(&pool, SyncControl::load(&pool).await.unwrap());
+                let running = tokio::spawn(async move { run_until_idle(&context).await });
+                tokio::time::sleep(Duration::from_millis(random.below(150))).await;
+                // The process dies: the run stops wherever it was, and nothing more reaches the
+                // database.
+                running.abort();
+                let _ = running.await;
+                pool.close().await;
+
+                // Restart.
+                pool = crate::db::open(&database).await.unwrap();
+                let rows = local_files::list_for_folder(&pool, folder_id)
+                    .await
+                    .unwrap();
+                assert_eq!(rows.len(), FILES, "run {run}");
+                assert!(
+                    rows.iter().all(|row| matches!(
+                        row.state,
+                        LocalFileState::Pending | LocalFileState::Synchronized
+                    )),
+                    "run {run}: work cut off must be pending again"
+                );
+            }
+
+            let context = start(&pool, SyncControl::load(&pool).await.unwrap());
+            let outcome = run_until_idle(&context).await.unwrap();
+
+            assert!(
+                matches!(outcome, RunOutcome::Idle(_)),
+                "run {run}: {outcome:?}"
+            );
+            assert_eq!(fake.documents().len(), FILES, "run {run}");
+            let rows = local_files::list_for_folder(&pool, folder_id)
+                .await
+                .unwrap();
+            let mut linked: Vec<i64> = rows
+                .iter()
+                .map(|row| {
+                    // Synchronized, not Duplicate: a resent file got the first answer back.
+                    assert_eq!(row.state, LocalFileState::Synchronized, "run {run}");
+                    assert_eq!(row.last_uploaded_sha256, row.sha256, "run {run}");
+                    let document = fake.document(row.linked_document_id.unwrap()).unwrap();
+                    assert_eq!(document.sha256, row.sha256, "run {run}");
+                    document.id
+                })
+                .collect();
+            linked.sort_unstable();
+            linked.dedup();
+            assert_eq!(linked.len(), FILES, "run {run}");
+            replays += fake.idempotent_replays();
+            pool.close().await;
+        }
+        // The crashes did land between storing and recording.
+        assert!(replays > 0, "no upload was ever resent");
     }
 }

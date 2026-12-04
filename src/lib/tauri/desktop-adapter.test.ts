@@ -110,6 +110,16 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     });
   });
 
+  it("pauses and resumes Synchronization", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.getSyncPaused()).resolves.toBe(false);
+    await fake.pauseSync();
+    await expect(fake.getSyncPaused()).resolves.toBe(true);
+    await fake.resumeSync();
+    await expect(fake.getSyncPaused()).resolves.toBe(false);
+    await expect(new FakeDesktopAdapter({ syncPaused: true }).getSyncPaused()).resolves.toBe(true);
+  });
+
   it("learns the archive mode at sign-in and remembers a dismissed Companion Mode warning", async () => {
     const fake = new FakeDesktopAdapter();
     await expect(fake.companionWarningNeeded()).resolves.toBe(false);
@@ -230,6 +240,15 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.dismissCompanionWarning();
     expect(tauri.invoke).toHaveBeenCalledWith("dismiss_companion_warning");
+
+    tauri.invoke.mockResolvedValue(true);
+    await expect(adapter.getSyncPaused()).resolves.toBe(true);
+    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_paused");
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.pauseSync();
+    expect(tauri.invoke).toHaveBeenCalledWith("pause_sync");
+    await adapter.resumeSync();
+    expect(tauri.invoke).toHaveBeenCalledWith("resume_sync");
   });
 
   it("reads the version through the get_app_version command", async () => {

@@ -175,6 +175,12 @@ export interface DesktopAdapter {
   companionWarningNeeded(): Promise<boolean>;
   /** Remembers "Don't show again" for the Companion Mode warning. */
   dismissCompanionWarning(): Promise<void>;
+  /** Whether Synchronization is paused. The pause is stored and survives a restart. */
+  getSyncPaused(): Promise<boolean>;
+  /** Pauses Synchronization: no new Local File starts; uploads already running finish. */
+  pauseSync(): Promise<void>;
+  /** Resumes Synchronization. */
+  resumeSync(): Promise<void>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -257,6 +263,18 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   dismissCompanionWarning(): Promise<void> {
     return invoke<void>("dismiss_companion_warning");
+  }
+
+  getSyncPaused(): Promise<boolean> {
+    return invoke<boolean>("get_sync_paused");
+  }
+
+  pauseSync(): Promise<void> {
+    return invoke<void>("pause_sync");
+  }
+
+  resumeSync(): Promise<void> {
+    return invoke<void>("resume_sync");
   }
 }
 

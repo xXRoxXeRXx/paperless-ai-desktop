@@ -1,5 +1,6 @@
 //! Synchronization: what happens to each Local File once it is hashed.
 
+pub mod control;
 pub mod decide;
 pub mod process;
 pub mod progress;
