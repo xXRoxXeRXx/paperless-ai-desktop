@@ -10,6 +10,7 @@ pub mod instance_settings;
 pub mod remote_index;
 pub mod removable;
 pub mod scanner;
+pub mod sync;
 pub mod watched_folders;
 pub mod watcher;
 
