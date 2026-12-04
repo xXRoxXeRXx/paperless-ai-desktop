@@ -1,0 +1,151 @@
+//! The overall Synchronization state the main window and the tray show.
+
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+
+/// The app event that carries each change of [`SyncStatus`].
+pub const SYNC_STATUS_EVENT: &str = "sync-status";
+
+/// Overall state of Synchronization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncStatus {
+    /// Nothing is due.
+    #[default]
+    Synchronized,
+    /// Local Files are being worked on (also while waiting out a 429).
+    Synchronizing,
+    Paused,
+    /// The Instance cannot be reached (network error or 5xx); the runner waits and tries again.
+    Offline,
+    /// The Instance answered 401; nothing runs until the user signs in again.
+    SignInRequired,
+}
+
+/// Called with the new state on every change.
+pub type StatusListener = Arc<dyn Fn(SyncStatus) + Send + Sync>;
+
+/// The current [`SyncStatus`], shared between the queue runner and the commands. Cheap to clone.
+#[derive(Clone)]
+pub struct SyncStatusBoard {
+    current: Arc<Mutex<SyncStatus>>,
+    listener: StatusListener,
+}
+
+impl Default for SyncStatusBoard {
+    fn default() -> Self {
+        Self::new(Arc::new(|_| {}))
+    }
+}
+
+impl SyncStatusBoard {
+    pub fn new(listener: StatusListener) -> Self {
+        Self {
+            current: Arc::new(Mutex::new(SyncStatus::default())),
+            listener,
+        }
+    }
+
+    pub fn get(&self) -> SyncStatus {
+        *self.lock()
+    }
+
+    /// Sets the state; tells the listener only when it changed.
+    pub fn set(&self, status: SyncStatus) {
+        let changed = {
+            let mut current = self.lock();
+            let changed = *current != status;
+            *current = status;
+            changed
+        };
+        if changed {
+            (self.listener)(status);
+        }
+    }
+
+    /// After a sign-in: a pending "Sign-in required" no longer holds. Returns whether it did.
+    pub fn clear_sign_in_required(&self) -> bool {
+        let cleared = {
+            let mut current = self.lock();
+            let was = *current == SyncStatus::SignInRequired;
+            if was {
+                *current = SyncStatus::Synchronized;
+            }
+            was
+        };
+        if cleared {
+            (self.listener)(SyncStatus::Synchronized);
+        }
+        cleared
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SyncStatus> {
+        self.current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recording() -> (SyncStatusBoard, Arc<Mutex<Vec<SyncStatus>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        (
+            SyncStatusBoard::new(Arc::new(move |status| sink.lock().unwrap().push(status))),
+            seen,
+        )
+    }
+
+    #[test]
+    fn changes_are_reported_once() {
+        let (board, seen) = recording();
+        assert_eq!(board.get(), SyncStatus::Synchronized);
+        board.set(SyncStatus::Synchronizing);
+        board.set(SyncStatus::Synchronizing);
+        board.set(SyncStatus::Offline);
+        board.set(SyncStatus::Synchronized);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                SyncStatus::Synchronizing,
+                SyncStatus::Offline,
+                SyncStatus::Synchronized
+            ]
+        );
+    }
+
+    #[test]
+    fn only_sign_in_required_is_cleared_by_a_sign_in() {
+        let (board, seen) = recording();
+        board.set(SyncStatus::Offline);
+        assert!(!board.clear_sign_in_required());
+        assert_eq!(board.get(), SyncStatus::Offline);
+
+        board.set(SyncStatus::SignInRequired);
+        assert!(board.clear_sign_in_required());
+        assert_eq!(board.get(), SyncStatus::Synchronized);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                SyncStatus::Offline,
+                SyncStatus::SignInRequired,
+                SyncStatus::Synchronized
+            ]
+        );
+    }
+
+    #[test]
+    fn serializes_in_camel_case() {
+        assert_eq!(
+            serde_json::to_value(SyncStatus::SignInRequired).unwrap(),
+            "signInRequired"
+        );
+        assert_eq!(
+            serde_json::to_value(SyncStatus::Offline).unwrap(),
+            "offline"
+        );
+    }
+}

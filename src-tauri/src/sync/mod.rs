@@ -5,6 +5,8 @@ pub mod decide;
 pub mod process;
 pub mod progress;
 pub mod queue_runner;
+pub mod retry;
+pub mod status;
 
 pub use decide::{decide, Action};
 pub use process::{process, Processed};

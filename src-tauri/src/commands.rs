@@ -10,6 +10,7 @@ use crate::remote_index::RemoteIndex;
 use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
 use crate::sync::control::SyncControl;
+use crate::sync::status::{SyncStatus, SyncStatusBoard};
 use crate::watched_folders::availability::FolderAvailability;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
@@ -176,6 +177,12 @@ pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// The overall Synchronization state; changes arrive as the `sync-status` event.
+#[tauri::command]
+pub fn get_sync_status(app: AppHandle) -> SyncStatus {
+    app.state::<SyncStatusBoard>().get()
+}
+
 /// Signs out (also to cancel signing in to a different Account): revokes the API Key on the
 /// Instance when it can be reached and removes it from the keyring. Watched Folders, Local Files
 /// and the binding stay.
@@ -287,6 +294,10 @@ pub fn refresh_at_start(app: &AppHandle) {
 /// asks the scanner to scan each folder (a full scan). The index comes first, so the files the
 /// scan finds are compared against the current archive.
 async fn scan_all(app: &AppHandle) {
+    // Signed in with the bound Account (again): a 401 that stopped the queue no longer holds.
+    if app.state::<SyncStatusBoard>().clear_sign_in_required() {
+        app.state::<SyncControl>().wake();
+    }
     let pool = app.state::<SqlitePool>().inner().clone();
     if let Err(error) = app.state::<FolderWatcher>().watch_all(&pool).await {
         eprintln!("cannot watch the watched folders: {error}");

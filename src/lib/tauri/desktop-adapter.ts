@@ -128,6 +128,13 @@ export type AddFolderOutcome =
  * The only way the frontend reaches the backend. Screens and controllers depend on this
  * interface, so they run in a plain browser (`npm run dev`) and in tests with the fake.
  */
+/**
+ * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
+ * again with back-off; `signInRequired`: the Instance answered 401 and nothing runs until the
+ * user signs in again.
+ */
+export type SyncStatus = "synchronized" | "synchronizing" | "paused" | "offline" | "signInRequired";
+
 export interface DesktopAdapter {
   /** The version of the running app, as the Rust package declares it. */
   getAppVersion(): Promise<string>;
@@ -181,6 +188,10 @@ export interface DesktopAdapter {
   pauseSync(): Promise<void>;
   /** Resumes Synchronization. */
   resumeSync(): Promise<void>;
+  /** The overall Synchronization state. */
+  getSyncStatus(): Promise<SyncStatus>;
+  /** Calls `handler` with each new overall state. Resolves to a function that stops it. */
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void>;
 }
 
 /** Talks to the Rust backend through Tauri commands. */
@@ -275,6 +286,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   resumeSync(): Promise<void> {
     return invoke<void>("resume_sync");
+  }
+
+  getSyncStatus(): Promise<SyncStatus> {
+    return invoke<SyncStatus>("get_sync_status");
+  }
+
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
+    return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
   }
 }
 

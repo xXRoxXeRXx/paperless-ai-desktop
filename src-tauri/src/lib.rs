@@ -88,21 +88,30 @@ pub fn run() {
             let sync_control =
                 tauri::async_runtime::block_on(sync::control::SyncControl::load(&scan_pool))?;
             app.manage(sync_control.clone());
+            // Overall state (Synchronized / Synchronizing / Paused / Offline / Sign-in required).
+            let status_app = app.handle().clone();
+            let sync_status =
+                sync::status::SyncStatusBoard::new(std::sync::Arc::new(move |status| {
+                    let _ = status_app.emit(sync::status::SYNC_STATUS_EVENT, status);
+                }));
+            app.manage(sync_status.clone());
             let queue_app = app.handle().clone();
-            tauri::async_runtime::spawn(sync::queue_runner::run_service(
-                scan_pool.clone(),
+            let service = sync::queue_runner::ServiceContext {
+                pool: scan_pool.clone(),
                 hasher,
-                cancellations.clone(),
-                app.state::<watched_folders::availability::FolderAvailability>()
+                cancellations: cancellations.clone(),
+                availability: app
+                    .state::<watched_folders::availability::FolderAvailability>()
                     .inner()
                     .clone(),
                 progress,
-                sync_control,
-                move || {
-                    let app = queue_app.clone();
-                    async move { commands::bound_client(&app).await }
-                },
-            ));
+                control: sync_control,
+                status: sync_status,
+            };
+            tauri::async_runtime::spawn(sync::queue_runner::run_service(service, move || {
+                let app = queue_app.clone();
+                async move { commands::bound_client(&app).await }
+            }));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             commands::refresh_at_start(app.handle());
             Ok(())
@@ -125,7 +134,8 @@ pub fn run() {
             commands::dismiss_companion_warning,
             commands::get_sync_paused,
             commands::pause_sync,
-            commands::resume_sync
+            commands::resume_sync,
+            commands::get_sync_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop");

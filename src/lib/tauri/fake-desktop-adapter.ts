@@ -11,6 +11,7 @@ import type {
   InstanceCheck,
   PasswordSignIn,
   SignInOutcome,
+  SyncStatus,
   WatchedFolder,
 } from "./desktop-adapter";
 
@@ -99,6 +100,8 @@ export interface FakeDesktopState {
   companionWarningDismissed: boolean;
   /** Synchronization is paused. */
   syncPaused: boolean;
+  /** The overall state; pausing and resuming change it, `setSyncStatus` too. */
+  syncStatus: SyncStatus;
   watchedFolders: WatchedFolder[];
   /** What the folder picker returns; `null` acts as if the user cancelled. */
   pickedFolder: string | null;
@@ -124,6 +127,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       archiveMode: null,
       companionWarningDismissed: false,
       syncPaused: false,
+      syncStatus: "synchronized",
       watchedFolders: [],
       pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
@@ -300,10 +304,30 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async pauseSync(): Promise<void> {
     this.state.syncPaused = true;
+    this.setSyncStatus("paused");
   }
 
   async resumeSync(): Promise<void> {
     this.state.syncPaused = false;
+    this.setSyncStatus("synchronized");
+  }
+
+  async getSyncStatus(): Promise<SyncStatus> {
+    return this.state.syncStatus;
+  }
+
+  readonly #statusListeners = new Set<(status: SyncStatus) => void>();
+
+  async onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
+    this.#statusListeners.add(handler);
+    return () => this.#statusListeners.delete(handler);
+  }
+
+  /** Test and demo hook: the backend reports a new overall state (e.g. `offline`). */
+  setSyncStatus(status: SyncStatus): void {
+    if (this.state.syncStatus === status) return;
+    this.state.syncStatus = status;
+    for (const listener of this.#statusListeners) listener(status);
   }
 
   /** Lets every open two-factor ticket expire, like the Instance after a few minutes. */

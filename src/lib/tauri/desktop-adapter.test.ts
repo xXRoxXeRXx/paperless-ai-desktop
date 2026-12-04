@@ -120,6 +120,21 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     await expect(new FakeDesktopAdapter({ syncPaused: true }).getSyncPaused()).resolves.toBe(true);
   });
 
+  it("reports sync status changes once to listeners", async () => {
+    const fake = new FakeDesktopAdapter();
+    const handler = vi.fn();
+    const stop = await fake.onSyncStatusChanged(handler);
+    await expect(fake.getSyncStatus()).resolves.toBe("synchronized");
+    fake.setSyncStatus("offline");
+    fake.setSyncStatus("offline");
+    await fake.pauseSync();
+    expect(handler.mock.calls).toEqual([["offline"], ["paused"]]);
+    stop();
+    await fake.resumeSync();
+    expect(handler).toHaveBeenCalledTimes(2);
+    await expect(fake.getSyncStatus()).resolves.toBe("synchronized");
+  });
+
   it("learns the archive mode at sign-in and remembers a dismissed Companion Mode warning", async () => {
     const fake = new FakeDesktopAdapter();
     await expect(fake.companionWarningNeeded()).resolves.toBe(false);
@@ -192,6 +207,21 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.listen).toHaveBeenCalledWith("watched-folders-changed", expect.any(Function));
     tauri.listen.mock.calls[0][1]({ event: "watched-folders-changed", id: 1, payload: null });
     expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("reads the sync status and listens for the sync-status event", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue("offline");
+    await expect(adapter.getSyncStatus()).resolves.toBe("offline");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_status");
+
+    const unlisten = vi.fn();
+    tauri.listen.mockResolvedValue(unlisten);
+    const handler = vi.fn();
+    await expect(adapter.onSyncStatusChanged(handler)).resolves.toBe(unlisten);
+    expect(tauri.listen).toHaveBeenCalledWith("sync-status", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "sync-status", id: 1, payload: "signInRequired" });
+    expect(handler).toHaveBeenCalledWith("signInRequired");
   });
 
   it("opens the native folder picker for one folder", async () => {
