@@ -21,7 +21,7 @@ import InfoView from "./InfoView.svelte";
 import SettingsView from "./SettingsView.svelte";
 import { SettingsController } from "./settings-controller.svelte";
 
-const ACCOUNT: Account = { instanceUrl: "https://paperless.example/ai", userId: "7", displayName: "Anna Schmidt" };
+const ACCOUNT: Account = { kind: "paperlessAi", instanceUrl: "https://paperless.example/ai", userId: "7", displayName: "Anna Schmidt" };
 
 const LICENSES: LicenseList = {
   rust: [

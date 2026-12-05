@@ -11,6 +11,7 @@ import type {
   ExclusionOutcome,
   ExclusionRefusal,
   FailedSynchronization,
+  InstanceKind,
   InstanceCheck,
   InstanceInfo,
   AvailableUpdate,
@@ -169,7 +170,8 @@ export interface FakeDesktopState {
   /** The Account "in the keyring". */
   account: Account | null;
   /** The Account the local Synchronization state belongs to (`account_binding`). */
-  binding: { instanceUrl: string; userId: string } | null;
+  /** `kind` absent = a binding from before the kind was stored, i.e. Paperless-AI. */
+  binding: { instanceUrl: string; userId: string; kind?: InstanceKind } | null;
   /** How often the Synchronization history was reset, for tests. */
   syncHistoryResets: number;
   users: FakeUser[];
@@ -303,7 +305,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     await this.delay();
     const account = this.state.account;
     if (!account) throw new Error("nobody is signed in");
-    this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
+    this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId, kind: account.kind };
     this.state.syncHistoryResets += 1;
     // Like the backend: the old Instance's Documents are no longer linked.
     this.state.activity = [];
@@ -608,6 +610,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   private signedIn(url: string, user: FakeUser): SignInOutcome {
     const account: Account = {
+      kind: "paperlessAi",
       instanceUrl: normaliseUrl(url),
       userId: String(user.id),
       displayName: user.displayName ?? user.username,
@@ -625,10 +628,13 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   private statusFor(account: Account): AccountStatus {
     const binding = this.state.binding;
     if (!binding) {
-      this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
+      this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId, kind: account.kind };
       return { kind: "signedIn", account };
     }
-    const same = binding.instanceUrl === account.instanceUrl && binding.userId === account.userId;
+    const same =
+      binding.instanceUrl === account.instanceUrl &&
+      binding.userId === account.userId &&
+      (binding.kind ?? "paperlessAi") === account.kind;
     return { kind: same ? "signedIn" : "accountChanged", account };
   }
 

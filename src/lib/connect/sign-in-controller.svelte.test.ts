@@ -45,7 +45,7 @@ describe("SignInController", () => {
 
     await controller.submitPassword(URL);
 
-    const account = { instanceUrl: URL, userId: "1", displayName: "Anna" };
+    const account = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
     expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
     expect(fake.state.account).toEqual(account);
     expect(fake.deviceNames).toEqual(["Paperless-AI Desktop (fake-pc)"]);
@@ -83,7 +83,7 @@ describe("SignInController", () => {
 
     controller.code = "123456";
     await controller.submitCode();
-    expect(signedIn).toHaveBeenCalledWith(signedInAs({ instanceUrl: URL, userId: "2", displayName: "bob" }));
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
     expect(fake.deviceNames).toHaveLength(3);
   });
 
@@ -172,7 +172,7 @@ describe("SignInController", () => {
     expect(controller.busy).toBe(true);
     expect(controller.canSubmitPassword).toBe(false);
     controller.cancel();
-    answer({ kind: "signedIn", account: { instanceUrl: URL, userId: "1", displayName: "Anna" } });
+    answer({ kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" } });
     await pending;
 
     expect(controller.busy).toBe(false);
@@ -204,7 +204,7 @@ describe("SignInController", () => {
 
     await controller.submitApiKey(URL);
 
-    expect(signedIn).toHaveBeenCalledWith(signedInAs({ instanceUrl: URL, userId: "2", displayName: "bob" }));
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
     expect(fake.state.account?.userId).toBe("2");
     expect(controller.apiKey).toBe("");
   });
@@ -245,7 +245,7 @@ describe("SignInController", () => {
 
     expect(signedIn).toHaveBeenCalledWith({
       kind: "accountChanged",
-      account: { instanceUrl: URL, userId: "2", displayName: "bob" },
+      account: { kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" },
     });
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");

@@ -1,10 +1,11 @@
 //! What the app remembers about the signed-in Instance, read from `GET /api/session` at start and
-//! after each sign-in: the archive mode and whether Office files can be uploaded. Also the
+//! after each sign-in: the kind of Instance, the archive mode and whether Office files can be
+//! uploaded; for a Paperless-ngx Instance also the negotiated API version. Also the
 //! Companion Mode warning shown before a Watched Folder is added (US-009 in the PRD).
 
 use crate::db::settings;
 use crate::file_types;
-use crate::instance::{ArchiveMode, InstanceClient};
+use crate::instance::{ArchiveMode, InstanceClient, InstanceKind};
 use sqlx::SqlitePool;
 
 /// `app_settings` key of the Instance's archive mode (`"builtin"`, `"paperless"` or `null`).
@@ -12,6 +13,13 @@ pub const ARCHIVE_MODE_SETTING: &str = "instance.archive_mode";
 
 /// `app_settings` key of the Paperless-AI version the Instance reported, e.g. `"4.9.0"`.
 pub const VERSION_SETTING: &str = "instance.version";
+
+/// `app_settings` key of the kind of Instance (`"paperlessAi"` or `"paperlessNgx"`).
+pub const KIND_SETTING: &str = "instance.kind";
+
+/// `app_settings` key of the API version negotiated with a Paperless-ngx Instance (`9` or `10`);
+/// `null` for a Paperless-AI Instance.
+pub const API_VERSION_SETTING: &str = "instance.api_version";
 
 /// `app_settings` key: the user chose "Don't show again" in the Companion Mode warning.
 pub const COMPANION_WARNING_DISMISSED_SETTING: &str = "ui.companion_warning_dismissed";
@@ -33,10 +41,37 @@ pub async fn refresh(pool: &SqlitePool, client: &dyn InstanceClient) {
         return;
     };
     file_types::store_office_enabled(pool, &session).await;
+    store_kind(pool, InstanceKind::PaperlessAi, None).await;
     let mode = session.archive.as_ref().map(|archive| archive.mode);
     // A failed write only means the value is read again next time.
     let _ = settings::set(pool, ARCHIVE_MODE_SETTING, &mode).await;
     let _ = settings::set(pool, VERSION_SETTING, &session.version).await;
+}
+
+/// Stores the kind of Instance and, for a Paperless-ngx Instance, the negotiated API version
+/// (`None` clears it). A failed write only means the values are stored again at the next refresh.
+pub async fn store_kind(pool: &SqlitePool, kind: InstanceKind, api_version: Option<u32>) {
+    let api_version = api_version.filter(|_| kind == InstanceKind::PaperlessNgx);
+    let _ = settings::set(pool, KIND_SETTING, &kind).await;
+    let _ = settings::set(pool, API_VERSION_SETTING, &api_version).await;
+}
+
+/// The kind of Instance stored by the last refresh; `None` before the first one.
+pub async fn kind(pool: &SqlitePool) -> Option<InstanceKind> {
+    settings::get::<InstanceKind>(pool, KIND_SETTING)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The API version negotiated with the Paperless-ngx Instance; `None` for a Paperless-AI Instance
+/// or before the first refresh.
+pub async fn api_version(pool: &SqlitePool) -> Option<u32> {
+    settings::get::<Option<u32>>(pool, API_VERSION_SETTING)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
 }
 
 /// The Paperless-AI version stored by the last [`refresh`].
@@ -107,6 +142,34 @@ mod tests {
         refresh(&pool, &FakeInstance::builtin()).await;
         assert_eq!(archive_mode(&pool).await, Some(ArchiveMode::Builtin));
         assert!(!file_types::office_enabled(&pool).await);
+    }
+
+    #[tokio::test]
+    async fn stores_the_kind_and_the_api_version() {
+        let pool = test_pool().await;
+        assert_eq!(kind(&pool).await, None);
+        assert_eq!(api_version(&pool).await, None);
+
+        store_kind(&pool, InstanceKind::PaperlessNgx, Some(10)).await;
+        assert_eq!(kind(&pool).await, Some(InstanceKind::PaperlessNgx));
+        assert_eq!(api_version(&pool).await, Some(10));
+
+        store_kind(&pool, InstanceKind::PaperlessAi, Some(9)).await;
+        assert_eq!(kind(&pool).await, Some(InstanceKind::PaperlessAi));
+        assert_eq!(
+            api_version(&pool).await,
+            None,
+            "Paperless-AI has no API version"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_of_a_paperless_ai_instance_stores_its_kind() {
+        let pool = test_pool().await;
+        store_kind(&pool, InstanceKind::PaperlessNgx, Some(9)).await;
+        refresh(&pool, &FakeInstance::builtin()).await;
+        assert_eq!(kind(&pool).await, Some(InstanceKind::PaperlessAi));
+        assert_eq!(api_version(&pool).await, None);
     }
 
     #[tokio::test]

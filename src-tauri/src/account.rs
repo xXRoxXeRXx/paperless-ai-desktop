@@ -5,7 +5,7 @@
 //! issues is saved.
 
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
-use crate::instance::{InstanceClient, InstanceError, SessionUser, SignInResult};
+use crate::instance::{InstanceClient, InstanceError, InstanceKind, SessionUser, SignInResult};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -56,6 +56,7 @@ pub fn clean_device_name(input: &str, fallback: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
+    pub kind: InstanceKind,
     pub instance_url: String,
     pub user_id: String,
     /// The display name, or the username when the Account has none.
@@ -65,6 +66,7 @@ pub struct AccountSummary {
 impl From<&StoredAccount> for AccountSummary {
     fn from(account: &StoredAccount) -> Self {
         AccountSummary {
+            kind: account.kind,
             instance_url: account.instance_url.clone(),
             user_id: account.user_id.clone(),
             display_name: account.display_name.clone().unwrap_or_default(),
@@ -282,6 +284,7 @@ async fn save(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(user.username);
     let account = StoredAccount {
+        kind: InstanceKind::PaperlessAi,
         instance_url: instance_url.to_owned(),
         api_key,
         user_id: user.id.to_string(),
@@ -388,6 +391,7 @@ mod tests {
             outcome,
             SignInOutcome::SignedIn {
                 account: AccountSummary {
+                    kind: InstanceKind::PaperlessAi,
                     instance_url: URL.into(),
                     user_id: "1".into(),
                     display_name: "Anna".into()
@@ -611,6 +615,7 @@ mod tests {
             outcome,
             SignInOutcome::SignedIn {
                 account: AccountSummary {
+                    kind: InstanceKind::PaperlessAi,
                     instance_url: URL.into(),
                     user_id: "1".into(),
                     display_name: "Anna".into()
@@ -693,6 +698,7 @@ mod tests {
 
     fn stored() -> StoredAccount {
         StoredAccount {
+            kind: InstanceKind::PaperlessAi,
             instance_url: URL.into(),
             api_key: "pai_fake_0".into(),
             user_id: "1".into(),
@@ -751,13 +757,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SignInOutcome::SignedIn {
                 account: AccountSummary {
+                    kind: InstanceKind::PaperlessAi,
                     instance_url: URL.into(),
                     user_id: "1".into(),
                     display_name: "Anna".into()
                 }
             })
             .unwrap(),
-            json!({ "kind": "signedIn", "account": { "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
+            json!({ "kind": "signedIn", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
         );
     }
 }

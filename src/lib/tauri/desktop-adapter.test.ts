@@ -52,10 +52,10 @@ describe("FakeDesktopAdapter", () => {
     });
     expect(fake.state.account).toBeNull();
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
-      kind: "signedIn", account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+      kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
     });
     await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { displayName: "Anna" } });
-    expect(fake.state.binding).toEqual({ instanceUrl: "https://paperless.example.com", userId: "1" });
+    expect(fake.state.binding).toEqual({ instanceUrl: "https://paperless.example.com", userId: "1", kind: "paperlessAi" });
 
     await fake.signOut();
     await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
@@ -336,7 +336,7 @@ describe("TauriDesktopAdapter", () => {
 
   it("fake clears the Activity log when the Synchronization history is reset", async () => {
     const fake = new FakeDesktopAdapter({
-      account: { instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+      account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
       activity: DEMO_ACTIVITY,
     });
     await expect(fake.listActivity()).resolves.toHaveLength(DEMO_ACTIVITY.length);
@@ -442,7 +442,7 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.signOut();
     expect(tauri.invoke).toHaveBeenCalledWith("sign_out");
-    tauri.invoke.mockResolvedValue({ instanceUrl: "https://x", userId: "2", displayName: "bob" });
+    tauri.invoke.mockResolvedValue({ kind: "paperlessAi", instanceUrl: "https://x", userId: "2", displayName: "bob" });
     await expect(adapter.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
     expect(tauri.invoke).toHaveBeenCalledWith("reset_sync_history");
     tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");

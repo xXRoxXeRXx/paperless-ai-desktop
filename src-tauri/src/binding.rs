@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 pub enum BindingCheck {
     /// Nothing was bound yet; the Account is bound now.
     Created,
-    /// The same Instance URL and user: the state is kept.
+    /// The same Instance URL, user and kind of Instance: the state is kept.
     Kept,
     /// A different Account: the user decides whether to reset the state.
     Different { previous: AccountBinding },
@@ -47,7 +47,7 @@ pub async fn check_binding(
             account_binding::set(pool, &binding_for(account)).await?;
             Ok(BindingCheck::Created)
         }
-        Some(bound) if bound.matches(&account.instance_url, &account.user_id) => {
+        Some(bound) if bound.matches(&account.instance_url, &account.user_id, account.kind) => {
             Ok(BindingCheck::Kept)
         }
         Some(previous) => Ok(BindingCheck::Different { previous }),
@@ -84,14 +84,7 @@ pub async fn reset_sync_history(
     sqlx::query("UPDATE sync_state SET remote_index_synced_at = NULL WHERE id = 1")
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "INSERT INTO account_binding (id, instance_url, user_id) VALUES (1, ?, ?) \
-         ON CONFLICT(id) DO UPDATE SET instance_url = excluded.instance_url, user_id = excluded.user_id",
-    )
-    .bind(&account.instance_url)
-    .bind(&account.user_id)
-    .execute(&mut *tx)
-    .await?;
+    account_binding::set(&mut *tx, &binding_for(account)).await?;
     tx.commit().await
 }
 
@@ -99,6 +92,7 @@ fn binding_for(account: &AccountSummary) -> AccountBinding {
     AccountBinding {
         instance_url: account.instance_url.clone(),
         user_id: account.user_id.clone(),
+        kind: account.kind,
     }
 }
 
@@ -107,10 +101,12 @@ mod tests {
     use super::*;
     use crate::db::remote_checksums::{self, RemoteChecksum};
     use crate::db::{folders, local_files, sync_state, test_pool};
+    use crate::instance::InstanceKind;
     use serde_json::json;
 
     fn account(url: &str, user_id: &str) -> AccountSummary {
         AccountSummary {
+            kind: InstanceKind::PaperlessAi,
             instance_url: url.into(),
             user_id: user_id.into(),
             display_name: "Anna".into(),
@@ -130,7 +126,8 @@ mod tests {
             account_binding::get(&pool).await.unwrap(),
             Some(AccountBinding {
                 instance_url: URL.into(),
-                user_id: "1".into()
+                user_id: "1".into(),
+                kind: InstanceKind::PaperlessAi,
             })
         );
         assert_eq!(
@@ -150,7 +147,8 @@ mod tests {
                 BindingCheck::Different {
                     previous: AccountBinding {
                         instance_url: URL.into(),
-                        user_id: "1".into()
+                        user_id: "1".into(),
+                        kind: InstanceKind::PaperlessAi,
                     }
                 }
             );
@@ -172,6 +170,41 @@ mod tests {
                 account: account(URL, "1")
             }
         );
+    }
+
+    #[tokio::test]
+    async fn the_kind_alone_makes_a_different_account() {
+        let pool = test_pool().await;
+        check_binding(&pool, &account(URL, "1")).await.unwrap();
+
+        let ngx = AccountSummary {
+            kind: InstanceKind::PaperlessNgx,
+            ..account(URL, "1")
+        };
+        assert!(matches!(
+            check_binding(&pool, &ngx).await.unwrap(),
+            BindingCheck::Different { .. }
+        ));
+        assert_eq!(
+            status_for(&pool, ngx.clone()).await.unwrap(),
+            AccountStatus::AccountChanged {
+                account: ngx.clone()
+            }
+        );
+
+        reset_sync_history(&pool, &ngx).await.unwrap();
+        assert_eq!(
+            account_binding::get(&pool).await.unwrap().unwrap().kind,
+            InstanceKind::PaperlessNgx
+        );
+        assert_eq!(
+            check_binding(&pool, &ngx).await.unwrap(),
+            BindingCheck::Kept
+        );
+        assert!(matches!(
+            check_binding(&pool, &account(URL, "1")).await.unwrap(),
+            BindingCheck::Different { .. }
+        ));
     }
 
     #[tokio::test]
@@ -246,7 +279,7 @@ mod tests {
                 account: account(URL, "2")
             })
             .unwrap(),
-            json!({ "kind": "accountChanged", "account": { "instanceUrl": URL, "userId": "2", "displayName": "Anna" } })
+            json!({ "kind": "accountChanged", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "2", "displayName": "Anna" } })
         );
     }
 }

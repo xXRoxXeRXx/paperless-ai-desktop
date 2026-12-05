@@ -172,7 +172,7 @@ describe("SettingsView", () => {
     const controller = new SettingsController(fake, element);
     await controller.load();
     const about = new AboutController(fake, async () => ({ rust: [], npm: [] }));
-    const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
+    const account = { kind: "paperlessAi" as const, instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
     const updates = new UpdateController(fake);
     render(SettingsView, { controller, about, updates, account });
     return { element, controller };

@@ -5,7 +5,7 @@ import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import AccountChangeDialog from "./AccountChangeDialog.svelte";
 
-const account = { instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob" };
+const account = { kind: "paperlessAi" as const, instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob" };
 
 function setup(props: { busy?: boolean; failed?: boolean } = {}) {
   const onConfirm = vi.fn();

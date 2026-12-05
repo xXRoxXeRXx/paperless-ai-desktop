@@ -8,11 +8,13 @@ pub mod connect;
 mod error;
 pub mod fake;
 pub mod http;
+mod kind;
 mod types;
 
 pub use error::InstanceError;
 pub use fake::FakeInstance;
 pub use http::HttpInstanceClient;
+pub use kind::InstanceKind;
 pub use types::{
     ArchiveInfo, ArchiveMode, DocumentPage, DocumentRow, SessionInfo, SessionUser, SignInResult,
     UploadResult, UploadStatus,

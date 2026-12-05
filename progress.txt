@@ -64,6 +64,7 @@
 - PowerShell: `[IO.File]::ReadAllText("relative")` resolves against the process directory, not `Set-Location`: always pass absolute paths (a relative write once created an empty Cargo.toml in the repo root and broke cargo).
 - Release: `.github/workflows/release.yml` on tags `v*`: verify (tag = version in tauri.conf.json, package.json and Cargo.toml; signing secret set) -> checks (ci.yml via `workflow_call`) -> create-release (one draft via github-script) -> publish matrix with tauri-action `releaseId`. Bump all three versions together before tagging; `src/lib/update/release-workflow.test.ts` checks they agree.
 - Do not use `#[tokio::test(start_paused = true)]` with `db::test_pool()`: the pool's acquire timeout fires at once under auto-advanced time. Make the period a parameter and test in real time instead.
+- Instance kind: `instance::InstanceKind {PaperlessAi (default), PaperlessNgx}` (serde + sqlx TEXT, `paperlessAi`/`paperlessNgx`). `StoredAccount.kind` (`#[serde(default)]`, v1 entries = PaperlessAi; `api_key` holds the API Key or the API Token, JSON name kept for compatibility), `AccountSummary.kind` (frontend `Account.kind`), `AccountBinding.kind` + `matches(url, user, kind)` (migration 0005). `account_binding::set` takes any `SqliteExecutor` (used inside `reset_sync_history`'s transaction). `instance_settings::{store_kind(pool, kind, api_version), kind, api_version}` (keys `instance.kind`, `instance.api_version`; the API version is only kept for Paperless-ngx); `refresh` stores PaperlessAi. Fake adapter binding has optional `kind` (absent = paperlessAi).
 ---
 
 <!--
@@ -78,3 +79,10 @@ Entry format, appended once per iteration:
 -->
 
 The v1 log (US-001 to US-044 of the sync client) is in archive/2026-12-05-desktop-sync-client-v1/progress.txt.
+
+## 2026-12-05 – US-001 Instance kind in the model
+- InstanceKind enum (src-tauri/src/instance/kind.rs), kind in StoredAccount (v1 keyring entry reads as PaperlessAi), AccountSummary, account_binding (migration 0005_instance_kind.sql, kind part of the same-Account check), instance_settings (kind + negotiated API version for Paperless-ngx). Frontend `Account.kind` / `InstanceKind` type, fake adapter binding compares the kind.
+- Files: src-tauri/src/{instance/kind.rs, instance/mod.rs, credentials.rs, account.rs, binding.rs, db/account_binding.rs, instance_settings.rs}, src-tauri/migrations/0005_instance_kind.sql, src/lib/tauri/{desktop-adapter.ts, fake-desktop-adapter.ts}, Account literals in frontend tests.
+- Learnings: sign-in still always stores PaperlessAi (US-008 sets PaperlessNgx); nothing calls `store_kind` with an API version yet (US-007). Migration number 0005 was used before by a reverted migration that no installation ran; a dev database that ran the old 0005 would fail sqlx's checksum check and must be deleted.
+- Open points: none (no UI change).
+---

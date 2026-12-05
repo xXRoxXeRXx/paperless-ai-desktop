@@ -4,8 +4,8 @@ import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { AppController } from "./app-controller.svelte";
 
 const URL = "https://paperless.example.com";
-const anna = { instanceUrl: URL, userId: "1", displayName: "Anna" };
-const bob = { instanceUrl: URL, userId: "2", displayName: "bob" };
+const anna = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
+const bob = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "2", displayName: "bob" };
 
 /** A fake whose state belongs to Anna while Bob is in the keyring. */
 function bobAfterAnna() {
@@ -63,7 +63,7 @@ describe("AppController", () => {
       await app.confirmReset();
 
       expect(fake.state.syncHistoryResets).toBe(1);
-      expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "2" });
+      expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "2", kind: "paperlessAi" });
       expect(app.pendingAccount).toBeNull();
       expect(app.view).toBe("main");
       expect(app.account).toEqual(bob);
@@ -109,7 +109,7 @@ describe("AppController", () => {
     await app.signOut();
     expect(app.view).toBe("connect");
     expect(fake.state.account).toBeNull();
-    expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "1" });
+    expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "1", kind: "paperlessAi" });
 
     const failing = Object.assign(new FakeDesktopAdapter({ account: anna }), {
       signOut: async () => {

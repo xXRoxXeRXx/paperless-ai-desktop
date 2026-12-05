@@ -38,7 +38,7 @@ describe("app shell", () => {
 
   it("signs out from Settings and lands on the connect screen", async () => {
     fake.state.preferences = { language: "en", theme: "light", accent: "iris", uploadParallelism: 3, startWithSystem: true, checkForUpdates: true };
-    const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
+    const account = { kind: "paperlessAi" as const, instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
     fake.state.account = account;
     fake.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
     render(Page);

@@ -16,8 +16,12 @@ export type InstanceCheck =
   | { kind: "httpRefused" }
   | { kind: "notFound" };
 
+/** The kind of Instance an Account belongs to (Rust `InstanceKind`). */
+export type InstanceKind = "paperlessAi" | "paperlessNgx";
+
 /** The signed-in Account (Rust `AccountSummary`). */
 export interface Account {
+  kind: InstanceKind;
   instanceUrl: string;
   /** The user's id on the Instance, as text. */
   userId: string;

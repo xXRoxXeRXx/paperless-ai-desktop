@@ -1,9 +1,10 @@
 //! The Account's credentials in the OS keyring (Windows Credential Manager, macOS Keychain,
 //! Secret Service on Linux): service `paperless-ai-desktop`, entry `account`, one JSON value.
 //!
-//! Only the API Key the Instance issued is stored. There is no password field anywhere, so the
+//! Only the API Key (Paperless-AI Instance) or API Token (Paperless-ngx Instance) is stored. There is no password field anywhere, so the
 //! user's password cannot be written by this module.
 
+use crate::instance::InstanceKind;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Mutex;
@@ -14,7 +15,11 @@ pub const ENTRY: &str = "account";
 /// What the client keeps about the signed-in Account.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredAccount {
+    /// The kind of Instance. An entry written by v1 has none and belongs to a Paperless-AI Instance.
+    #[serde(default)]
+    pub kind: InstanceKind,
     pub instance_url: String,
+    /// The API Key of a Paperless-AI Instance or the API Token of a Paperless-ngx Instance.
     pub api_key: String,
     /// The Instance's user id, as text (as in `account_binding`).
     pub user_id: String,
@@ -24,6 +29,7 @@ pub struct StoredAccount {
 impl fmt::Debug for StoredAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredAccount")
+            .field("kind", &self.kind)
             .field("instance_url", &self.instance_url)
             .field("api_key", &"<redacted>")
             .field("user_id", &self.user_id)
@@ -153,6 +159,7 @@ mod tests {
 
     fn account() -> StoredAccount {
         StoredAccount {
+            kind: InstanceKind::PaperlessAi,
             instance_url: "https://paperless.example".into(),
             api_key: "pai_secret".into(),
             user_id: "3".into(),
@@ -185,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn stores_exactly_the_four_fields_and_no_password() {
+    fn stores_exactly_the_five_fields_and_no_password() {
         let store = MemoryStore::default();
         store.save(&account()).unwrap();
         let json: serde_json::Value = serde_json::from_str(&store.raw().unwrap()).unwrap();
@@ -198,7 +205,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["api_key", "display_name", "instance_url", "user_id"]
+            vec!["api_key", "display_name", "instance_url", "kind", "user_id"]
         );
         assert!(!store.raw().unwrap().contains("password"));
     }
@@ -219,6 +226,27 @@ mod tests {
         let loaded = store.load().unwrap().unwrap();
         assert_eq!(loaded.display_name, None);
         assert_eq!(loaded.instance_url, "http://nas:3000");
+    }
+
+    #[test]
+    fn a_v1_entry_without_kind_reads_as_paperless_ai() {
+        let store = MemoryStore::with_raw(
+            r#"{"instance_url":"https://paperless.example","api_key":"pai_secret","user_id":"3","display_name":"Anna"}"#,
+        );
+        assert_eq!(store.load().unwrap(), Some(account()));
+    }
+
+    #[test]
+    fn keeps_the_kind_and_the_api_token_of_a_paperless_ngx_account() {
+        let store = MemoryStore::default();
+        let ngx = StoredAccount {
+            kind: InstanceKind::PaperlessNgx,
+            api_key: "0123456789abcdef".into(),
+            ..account()
+        };
+        store.save(&ngx).unwrap();
+        assert!(store.raw().unwrap().contains(r#""kind":"paperlessNgx""#));
+        assert_eq!(store.load().unwrap(), Some(ngx));
     }
 
     #[test]
