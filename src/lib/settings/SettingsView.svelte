@@ -11,6 +11,7 @@
   import type { Account, AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
   import type { UpdateController } from "../update/update-controller.svelte";
   import type { AboutController } from "./about-controller.svelte";
+  import SignOutDialog from "./SignOutDialog.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, MAX_PARALLELISM, MIN_PARALLELISM, THEME_OPTIONS } from "./preferences";
   import type { SettingsController } from "./settings-controller.svelte";
@@ -35,6 +36,19 @@
   onMount(() => void about.load());
 
   const archiveMode = $derived(about.instance?.archiveMode ?? null);
+
+  /** Signing out of Paperless-ngx asks first: its API Token stays valid there. */
+  let confirmingSignOut = $state(false);
+
+  function signOut() {
+    if (account.kind === "paperlessNgx") confirmingSignOut = true;
+    else onSignOut?.();
+  }
+
+  function confirmSignOut() {
+    confirmingSignOut = false;
+    onSignOut?.();
+  }
   const ngxVersion = $derived(about.instance?.kind === "paperlessNgx" ? (about.instance.version ?? "") : null);
 
   const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
@@ -107,7 +121,7 @@
           class="btn btn-secondary"
           type="button"
           disabled={signingOut}
-          onclick={() => onSignOut?.()}
+          onclick={signOut}
           data-testid="settings-sign-out"
         >
           {#if signingOut}
@@ -274,3 +288,7 @@
     </div>
   </section>
 </div>
+
+{#if confirmingSignOut}
+  <SignOutDialog onConfirm={confirmSignOut} onCancel={() => (confirmingSignOut = false)} />
+{/if}

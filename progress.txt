@@ -147,3 +147,11 @@ The v1 log (US-001 to US-044 of the sync client) is in archive/2026-12-05-deskto
 - Not re-run against a real server this time: the client calls it uses (`connect`, `current_user`) were verified against 2.16.3 / 3.5.1 in US-003..005.
 - Files: src-tauri/src/{account.rs, commands.rs, lib.rs, instance_settings.rs}, src/lib/tauri/{desktop-adapter.ts, fake-desktop-adapter.ts, desktop-adapter.test.ts}, src/lib/connect/{sign-in-controller.svelte.ts, ConnectScreen.svelte, *.test.ts}, src/lib/sync/{sync-status-controller.svelte.ts, SyncView.svelte}, src/lib/settings/{SettingsView.svelte, about-controller.svelte.test.ts}, src/lib/main/MainScreen.svelte.test.ts, src/lib/i18n/{en,de}.json.
 ---
+
+## 2026-12-05 – US-009 Sign out of a Paperless-ngx Instance
+- Rust: `commands::revoking_client(&StoredAccount)` (Paperless-AI -> client that revokes the API Key; Paperless-ngx -> None, so sign-out makes no request). Tests: only a Paperless-AI key is revoked; signing out of a Paperless-ngx Account removes the keyring entry and keeps Watched Folders and local_files; a 401 from the Paperless-ngx client (regenerated token) maps to SyncStatus::SignInRequired via `after_run`, the same path as v1. The whole service path for a Paperless-ngx Account is exercised once the queue runs for it (US-010/011; `bound_client` is None for it until then).
+- Frontend: `settings/SignOutDialog.svelte` (alertdialog, Cancel focused, Escape cancels) opens from Settings → Sign out for a Paperless-ngx Account only: "The API token stays valid in Paperless-ngx. To revoke it, generate a new one in My Profile." Paperless-AI signs out directly as in v1; "Please sign in again" signs out without the dialog. i18n `sign_out_ngx_title/_text/_cancel`.
+- Browser check (Playwright, light/dark, en/de): ngx3 + ngx_demo_anna -> Settings -> dialog -> Sign out -> connect screen.
+- For US-015: the Settings → Account row is still labelled "Archive mode" while it shows "Paperless-ngx <version>".
+- Files: src-tauri/src/{commands.rs, sync/queue_runner.rs}, src/lib/settings/{SignOutDialog.svelte, SettingsView.svelte, about-controller.svelte.test.ts}, src/lib/i18n/{en,de}.json.
+---

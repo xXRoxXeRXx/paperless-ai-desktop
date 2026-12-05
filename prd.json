@@ -153,7 +153,7 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 9,
-      "passes": false,
+      "passes": true,
       "notes": ""
     },
     {
@@ -252,7 +252,7 @@
       ],
       "priority": 15,
       "passes": false,
-      "notes": ""
+      "notes": "Found in US-009: Settings → Account labels the row 'Archive mode' while it shows 'Paperless-ngx <version>'; rename it for Paperless-ngx."
     },
     {
       "id": "US-016",

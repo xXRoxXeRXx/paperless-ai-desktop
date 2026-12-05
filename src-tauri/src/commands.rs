@@ -2,7 +2,7 @@
 
 use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
 use crate::binding::{self, AccountStatus};
-use crate::credentials::CredentialStore;
+use crate::credentials::{CredentialStore, StoredAccount};
 use crate::db;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{
@@ -392,18 +392,28 @@ pub fn get_sync_status(app: AppHandle) -> SyncStatus {
 #[tauri::command]
 pub async fn sign_out(app: AppHandle) -> Result<(), String> {
     let store = app.state::<SharedCredentialStore>().inner().clone();
-    let client = match store.load() {
-        Ok(Some(stored)) if stored.kind == InstanceKind::PaperlessAi => {
-            HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone())).ok()
-        }
-        _ => None,
-    };
+    let client = store
+        .load()
+        .ok()
+        .flatten()
+        .and_then(|stored| revoking_client(&stored));
     let client = client
         .as_ref()
         .map(|client| client as &dyn instance::PaperlessAiClient);
     account::sign_out(client, store.as_ref())
         .await
         .map_err(|error| error.to_string())
+}
+
+/// The client that revokes the stored credentials at sign-out: only a Paperless-AI Instance can
+/// revoke its API Key. Paperless-ngx has no API to revoke a token, so it is not asked at all.
+fn revoking_client(stored: &StoredAccount) -> Option<HttpInstanceClient> {
+    match stored.kind {
+        InstanceKind::PaperlessAi => {
+            HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone())).ok()
+        }
+        InstanceKind::PaperlessNgx => None,
+    }
 }
 
 /// Signs in with username and password. Answers `twoFactor` when a code is needed.
@@ -640,6 +650,58 @@ mod tests {
             .expect("valid tauri.conf.json");
         assert_eq!(get_app_version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(config["version"], get_app_version());
+    }
+
+    fn stored(kind: InstanceKind) -> StoredAccount {
+        StoredAccount {
+            kind,
+            instance_url: "https://paperless.example".into(),
+            api_key: "secret".into(),
+            user_id: "3".into(),
+            display_name: Some("Anna".into()),
+        }
+    }
+
+    #[test]
+    fn sign_out_revokes_only_a_paperless_ai_key() {
+        let client = revoking_client(&stored(InstanceKind::PaperlessAi)).expect("a client");
+        assert_eq!(client.base_url(), "https://paperless.example");
+        assert!(
+            revoking_client(&stored(InstanceKind::PaperlessNgx)).is_none(),
+            "no request may go to Paperless-ngx at sign-out"
+        );
+    }
+
+    #[tokio::test]
+    async fn signing_out_of_paperless_ngx_keeps_the_local_state() {
+        use crate::db::{folders, local_files, test_pool};
+        let pool = test_pool().await;
+        let folder = folders::add_folder(&pool, "/scans", None).await.unwrap();
+        local_files::upsert_discovered(&pool, folder, "a.pdf", 1, 1)
+            .await
+            .unwrap();
+        let store = crate::credentials::MemoryStore::default();
+        store.save(&stored(InstanceKind::PaperlessNgx)).unwrap();
+
+        let client = revoking_client(&store.load().unwrap().unwrap());
+        account::sign_out(
+            client
+                .as_ref()
+                .map(|c| c as &dyn instance::PaperlessAiClient),
+            &store,
+        )
+        .await
+        .unwrap();
+
+        assert!(store.load().unwrap().is_none());
+        assert_eq!(folders::get_folders(&pool).await.unwrap().len(), 1);
+        assert_eq!(
+            local_files::list_for_folder(&pool, folder)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

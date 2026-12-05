@@ -139,7 +139,12 @@ describe("generated licence list", () => {
 });
 
 describe("Settings account and Info", () => {
-  async function renderWith(fake: FakeDesktopAdapter, licenses: LicenseList = LICENSES, signingOut = false) {
+  async function renderWith(
+    fake: FakeDesktopAdapter,
+    licenses: LicenseList = LICENSES,
+    signingOut = false,
+    account: Account = ACCOUNT,
+  ) {
     // The stored language wins over the locale set before rendering.
     fake.state.preferences.language = get(locale) === "de" ? "de" : "en";
     const controller = new SettingsController(fake, document.createElement("html"));
@@ -147,7 +152,7 @@ describe("Settings account and Info", () => {
     const about = new AboutController(fake, async () => licenses);
     const onSignOut = vi.fn();
     const updates = new UpdateController(fake);
-    render(SettingsView, { controller, about, updates, account: ACCOUNT, signingOut, onSignOut });
+    render(SettingsView, { controller, about, updates, account, signingOut, onSignOut });
     return { about, onSignOut };
   }
 
@@ -180,6 +185,35 @@ describe("Settings account and Info", () => {
     await renderWith(signedInFake({ archiveMode: null }));
     expect(await screen.findByText(de.settings_account_mode_unknown)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: de.settings_account })).toBeInTheDocument();
+  });
+
+  it("asks before signing out of Paperless-ngx and says the token stays valid", async () => {
+    await locale.set("en");
+    const ngx: Account = { ...ACCOUNT, kind: "paperlessNgx", instanceUrl: "https://ngx3.example" };
+    const { onSignOut } = await renderWith(signedInFake(), LICENSES, false, ngx);
+
+    await fireEvent.click(screen.getByTestId("settings-sign-out"));
+    const dialog = screen.getByRole("alertdialog", { name: en.sign_out_ngx_title });
+    expect(dialog).toHaveTextContent(en.sign_out_ngx_text);
+    expect(within(dialog).getByRole("button", { name: en.sign_out_ngx_cancel })).toHaveFocus();
+    expect(onSignOut).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onSignOut).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByTestId("settings-sign-out"));
+    await fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: en.main_sign_out }));
+    expect(onSignOut).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("names the token in German", async () => {
+    await locale.set("de");
+    const ngx: Account = { ...ACCOUNT, kind: "paperlessNgx" };
+    await renderWith(signedInFake(), LICENSES, false, ngx);
+    await fireEvent.click(screen.getByTestId("settings-sign-out"));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(de.sign_out_ngx_text);
   });
 
   it("disables sign out while it runs", async () => {

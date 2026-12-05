@@ -977,6 +977,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_401_from_paperless_ngx_asks_to_sign_in_again() {
+        use crate::instance::NgxInstanceClient;
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        // A token that was regenerated in My Profile: every request answers 401.
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Token")
+                    .set_body_json(serde_json::json!({ "detail": "Invalid token." })),
+            )
+            .mount(&server)
+            .await;
+        let client = NgxInstanceClient::new(&server.uri(), "regenerated").unwrap();
+        let error = client.find_document_by_checksum("abc").await.unwrap_err();
+
+        let outcome = RunOutcome::Interrupted(error, RunSummary::default());
+        assert_eq!(after_run(&outcome, &mut 0).0, SyncStatus::SignInRequired);
+    }
+
+    #[tokio::test]
     async fn failed_files_leave_the_queue() {
         let fixture = Fixture::new(FakeInstance::builtin()).await;
         fixture.add("letter.docx", b"office is off").await;
