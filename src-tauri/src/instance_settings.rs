@@ -5,7 +5,7 @@
 
 use crate::db::settings;
 use crate::file_types;
-use crate::instance::{ArchiveMode, InstanceClient, InstanceKind};
+use crate::instance::{ArchiveMode, InstanceKind, PaperlessAiClient};
 use sqlx::SqlitePool;
 
 /// `app_settings` key of the Instance's archive mode (`"builtin"`, `"paperless"` or `null`).
@@ -36,7 +36,7 @@ pub struct InstanceInfo {
 /// Asks the Instance for its session and stores the archive mode, the version and the Office
 /// setting. When the
 /// Instance cannot be asked, the stored values stay.
-pub async fn refresh(pool: &SqlitePool, client: &dyn InstanceClient) {
+pub async fn refresh(pool: &SqlitePool, client: &dyn PaperlessAiClient) {
     let Ok(session) = client.get_session().await else {
         return;
     };

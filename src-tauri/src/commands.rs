@@ -397,7 +397,7 @@ pub async fn sign_out(app: AppHandle) -> Result<(), String> {
     };
     let client = client
         .as_ref()
-        .map(|client| client as &dyn instance::InstanceClient);
+        .map(|client| client as &dyn instance::PaperlessAiClient);
     account::sign_out(client, store.as_ref())
         .await
         .map_err(|error| error.to_string())
@@ -517,15 +517,18 @@ async fn scan_all(app: &AppHandle) {
 }
 
 /// A client for the stored Account, when the local state is bound to it; `None` when signed out
-/// or while the user has not decided about a different Account.
-pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::InstanceClient>> {
+/// or while the user has not decided about a different Account. Its checksum lookup reads the
+/// remote checksum index. The sync engine takes it as `Arc<dyn InstanceClient>` (an upcast).
+pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::PaperlessAiClient>> {
     let stored = app.state::<SharedCredentialStore>().load().ok()??;
     let pool = app.state::<SqlitePool>();
     match binding::status_for(&pool, AccountSummary::from(&stored)).await {
         Ok(AccountStatus::SignedIn { .. }) => {}
         _ => return None,
     }
-    let client = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key)).ok()?;
+    let client = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key))
+        .ok()?
+        .with_checksum_index(pool.inner().clone());
     Some(Arc::new(client))
 }
 

@@ -4,7 +4,7 @@
 //! files are ignored silently; they never become Failed Synchronizations.
 
 use crate::db::settings;
-use crate::instance::{InstanceClient, SessionInfo};
+use crate::instance::{PaperlessAiClient, SessionInfo};
 use sqlx::SqlitePool;
 use std::fs::Metadata;
 use std::path::Path;
@@ -83,7 +83,7 @@ pub async fn office_enabled(pool: &SqlitePool) -> bool {
 
 /// Reads `archive.officeDocuments` from the Instance and stores it (at start and after each
 /// sign-in). When the Instance cannot be asked, the stored value stays and is returned.
-pub async fn refresh_office_enabled(pool: &SqlitePool, client: &dyn InstanceClient) -> bool {
+pub async fn refresh_office_enabled(pool: &SqlitePool, client: &dyn PaperlessAiClient) -> bool {
     let Ok(session) = client.get_session().await else {
         return office_enabled(pool).await;
     };

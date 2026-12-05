@@ -5,7 +5,7 @@
 //! issues is saved.
 
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
-use crate::instance::{InstanceClient, InstanceError, InstanceKind, SessionUser, SignInResult};
+use crate::instance::{InstanceError, InstanceKind, PaperlessAiClient, SessionUser, SignInResult};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -151,7 +151,7 @@ pub enum Credentials<'a> {
 /// Runs one sign-in step against `client` and, when the Instance issues an API Key, saves it in
 /// `store` together with `instance_url` and the user.
 pub async fn sign_in(
-    client: &dyn InstanceClient,
+    client: &dyn PaperlessAiClient,
     store: &dyn CredentialStore,
     instance_url: &str,
     device_name: &str,
@@ -204,7 +204,7 @@ fn log_outcome(instance_url: &str, outcome: &SignInOutcome) {
 /// with an authenticated request (the Document ids) before it is saved; `/api/session` then names
 /// its user.
 pub async fn sign_in_with_api_key(
-    client: &dyn InstanceClient,
+    client: &dyn PaperlessAiClient,
     store: &dyn CredentialStore,
     instance_url: &str,
     api_key: &str,
@@ -215,7 +215,7 @@ pub async fn sign_in_with_api_key(
 }
 
 async fn check_api_key(
-    client: &dyn InstanceClient,
+    client: &dyn PaperlessAiClient,
     store: &dyn CredentialStore,
     instance_url: &str,
     api_key: &str,
@@ -257,7 +257,7 @@ pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
 /// so it works offline) and removes the credentials from the store. `client` sends the stored key;
 /// it is `None` when there is no usable address. Local state stays.
 pub async fn sign_out(
-    client: Option<&dyn InstanceClient>,
+    client: Option<&dyn PaperlessAiClient>,
     store: &dyn CredentialStore,
 ) -> Result<(), CredentialError> {
     if let Some(client) = client {
@@ -272,7 +272,7 @@ pub async fn sign_out(
 }
 
 async fn save(
-    client: &dyn InstanceClient,
+    client: &dyn PaperlessAiClient,
     store: &dyn CredentialStore,
     instance_url: &str,
     api_key: String,

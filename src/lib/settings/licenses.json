@@ -249,6 +249,7 @@
   {"name":"lock_api","version":"0.4.14","license":"MIT OR Apache-2.0","repository":"https://github.com/Amanieu/parking_lot"},
   {"name":"log","version":"0.4.35","license":"MIT OR Apache-2.0","repository":"https://github.com/rust-lang/log"},
   {"name":"markup5ever","version":"0.40.0","license":"MIT OR Apache-2.0","repository":"https://github.com/servo/html5ever"},
+  {"name":"md-5","version":"0.10.6","license":"MIT OR Apache-2.0","repository":"https://github.com/RustCrypto/hashes"},
   {"name":"memchr","version":"2.8.3","license":"Unlicense OR MIT","repository":"https://github.com/BurntSushi/memchr"},
   {"name":"memoffset","version":"0.7.1","license":"MIT","repository":"https://github.com/Gilnaa/memoffset"},
   {"name":"memoffset","version":"0.9.1","license":"MIT","repository":"https://github.com/Gilnaa/memoffset"},

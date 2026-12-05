@@ -1,5 +1,6 @@
 //! What the Instance answers. Field names follow the Paperless-AI API (camelCase JSON), so the
-//! HTTP client can deserialize the answers directly.
+//! HTTP client can deserialize the answers directly. A Paperless-ngx client maps its answers onto
+//! the same types.
 
 use serde::{Deserialize, Serialize};
 
@@ -59,7 +60,7 @@ pub enum SignInResult {
 }
 
 /// `results[].status` of an upload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UploadStatus {
     /// Built-in Archive: stored as a new Document (or Document Version).
@@ -74,6 +75,10 @@ pub enum UploadStatus {
     Forwarded,
     /// Received and being stored in the background.
     Queued,
+    /// Paperless-ngx: accepted as the task `task_id`; ask
+    /// [`InstanceClient::upload_outcome`](super::InstanceClient::upload_outcome) for the outcome.
+    /// Never sent by Paperless-AI.
+    Pending { task_id: String },
 }
 
 /// One entry of `results` of an upload.
@@ -90,9 +95,62 @@ pub struct UploadResult {
     /// Companion Mode: the Paperless-ngx task id.
     #[serde(default)]
     pub task_id: Option<String>,
+    /// Paperless-ngx ≥ 3.0 with a [`UploadStatus::Duplicate`]: the Duplicate Copy it kept anyway
+    /// (flagged in its `duplicate_documents`), while `document_id` names the existing Document.
+    #[serde(default)]
+    pub duplicate_copy: Option<i64>,
     /// Why the file was rejected or failed.
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+/// Which checksum an Instance keeps of a Document's original, for looking it up before an upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChecksumKind {
+    /// Paperless-AI Built-in Archive and Paperless-ngx ≥ 3.0.
+    Sha256,
+    /// Paperless-ngx 2.x.
+    Md5,
+    /// No lookup by checksum is possible.
+    None,
+}
+
+/// What an Instance offers the sync engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// A changed Local File can become a Document Version of its Linked Document.
+    pub document_versions: bool,
+    /// The checksum [`InstanceClient::find_document_by_checksum`](super::InstanceClient::find_document_by_checksum)
+    /// expects.
+    pub checksum: ChecksumKind,
+    /// Uploads land in one of the user's Libraries (Paperless-AI only).
+    pub libraries: bool,
+}
+
+impl Capabilities {
+    /// A Paperless-AI Instance with the Built-in Archive.
+    pub const BUILTIN_ARCHIVE: Capabilities = Capabilities {
+        document_versions: true,
+        checksum: ChecksumKind::Sha256,
+        libraries: true,
+    };
+
+    /// A Paperless-ngx Instance speaking `api_version`: Document Versions and SHA-256 from API 10
+    /// (3.0), MD5 before.
+    pub fn paperless_ngx(api_version: u32) -> Capabilities {
+        let current = api_version >= 10;
+        Capabilities {
+            document_versions: current,
+            checksum: if current {
+                ChecksumKind::Sha256
+            } else {
+                ChecksumKind::Md5
+            },
+            libraries: false,
+        }
+    }
 }
 
 /// One Document of `GET /api/documents`, with the fields the remote checksum index needs.
@@ -161,6 +219,35 @@ mod tests {
         assert_eq!(forwarded.status, UploadStatus::Forwarded);
         assert_eq!(forwarded.document_id, None);
         assert_eq!(forwarded.task_id.as_deref(), Some("t-1"));
+    }
+
+    #[test]
+    fn pending_status_carries_the_task_id() {
+        let pending = UploadStatus::Pending {
+            task_id: "t-1".into(),
+        };
+        assert_ne!(pending, UploadStatus::Queued);
+        assert!(matches!(pending, UploadStatus::Pending { ref task_id } if task_id == "t-1"));
+    }
+
+    #[test]
+    fn capabilities_per_kind_of_instance() {
+        assert_eq!(
+            Capabilities::paperless_ngx(9),
+            Capabilities {
+                document_versions: false,
+                checksum: ChecksumKind::Md5,
+                libraries: false
+            }
+        );
+        assert_eq!(
+            Capabilities::paperless_ngx(10),
+            Capabilities {
+                document_versions: true,
+                checksum: ChecksumKind::Sha256,
+                libraries: false
+            }
+        );
     }
 
     #[test]

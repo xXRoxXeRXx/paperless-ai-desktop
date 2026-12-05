@@ -13,7 +13,7 @@
 //! after the run started, so the stored cursor reaches back by the run's duration plus a margin.
 
 use crate::db::{remote_checksums, remote_checksums::RemoteChecksum, sync_state};
-use crate::instance::{ArchiveMode, InstanceClient, InstanceError};
+use crate::instance::{ArchiveMode, InstanceError, PaperlessAiClient};
 use crate::instance_settings;
 use sqlx::SqlitePool;
 use std::collections::HashSet;
@@ -56,7 +56,7 @@ pub enum RefreshOutcome {
 /// repeats the work; rows already written stay too (they are correct, only possibly incomplete).
 pub async fn refresh(
     pool: &SqlitePool,
-    client: &dyn InstanceClient,
+    client: &dyn PaperlessAiClient,
 ) -> Result<RefreshOutcome, RefreshError> {
     if instance_settings::archive_mode(pool).await != Some(ArchiveMode::Builtin) {
         log::debug!("remote checksum index: not a Built-in Archive, nothing to refresh");
@@ -135,7 +135,7 @@ impl RemoteIndex {
     pub async fn refresh(
         &self,
         pool: &SqlitePool,
-        client: &dyn InstanceClient,
+        client: &dyn PaperlessAiClient,
     ) -> Result<RefreshOutcome, RefreshError> {
         let mut last = self.last_refresh.lock().await;
         let outcome = refresh(pool, client).await?;
@@ -147,7 +147,7 @@ impl RemoteIndex {
     pub async fn refresh_if_due(
         &self,
         pool: &SqlitePool,
-        client: &dyn InstanceClient,
+        client: &dyn PaperlessAiClient,
         max_age: Duration,
     ) -> Result<Option<RefreshOutcome>, RefreshError> {
         let mut last = self.last_refresh.lock().await;
@@ -165,7 +165,7 @@ impl RemoteIndex {
     pub async fn run_periodic<F, Fut>(self, pool: SqlitePool, client_for: F)
     where
         F: Fn() -> Fut,
-        Fut: Future<Output = Option<Arc<dyn InstanceClient>>>,
+        Fut: Future<Output = Option<Arc<dyn PaperlessAiClient>>>,
     {
         self.run_every(REFRESH_INTERVAL, pool, client_for).await
     }
@@ -173,7 +173,7 @@ impl RemoteIndex {
     async fn run_every<F, Fut>(self, interval: Duration, pool: SqlitePool, client_for: F)
     where
         F: Fn() -> Fut,
-        Fut: Future<Output = Option<Arc<dyn InstanceClient>>>,
+        Fut: Future<Output = Option<Arc<dyn PaperlessAiClient>>>,
     {
         let mut ticks = tokio::time::interval(interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -291,6 +291,7 @@ mod tests {
     use super::*;
     use crate::db::{settings, test_pool};
     use crate::instance::fake::{CallKind, FakeInstance};
+    use crate::instance::InstanceClient;
 
     async fn pool_in(mode: Option<ArchiveMode>) -> SqlitePool {
         let pool = test_pool().await;
@@ -601,7 +602,7 @@ mod tests {
             tokio::spawn(index.clone().run_every(TICK, pool.clone(), move || {
                 let fake = fake.clone();
                 let signed_in = signed_in.load(std::sync::atomic::Ordering::SeqCst);
-                async move { signed_in.then_some(fake as Arc<dyn InstanceClient>) }
+                async move { signed_in.then_some(fake as Arc<dyn PaperlessAiClient>) }
             }))
         };
 
@@ -631,7 +632,7 @@ mod tests {
             let fake = fake.clone();
             tokio::spawn(index.clone().run_every(interval, pool.clone(), move || {
                 let fake = fake.clone();
-                async move { Some(fake as Arc<dyn InstanceClient>) }
+                async move { Some(fake as Arc<dyn PaperlessAiClient>) }
             }))
         };
 
@@ -652,7 +653,45 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl InstanceClient for FailSecondPage<'_> {
+    impl crate::instance::InstanceClient for FailSecondPage<'_> {
+        fn capabilities(&self) -> crate::instance::Capabilities {
+            self.inner.capabilities()
+        }
+        async fn upload(
+            &self,
+            path: &std::path::Path,
+            filename: &str,
+            idempotency_key: &str,
+        ) -> Result<crate::instance::UploadResult, InstanceError> {
+            self.inner.upload(path, filename, idempotency_key).await
+        }
+        async fn upload_version(
+            &self,
+            document_id: i64,
+            path: &std::path::Path,
+            filename: &str,
+            comment: &str,
+        ) -> Result<crate::instance::UploadResult, InstanceError> {
+            self.inner
+                .upload_version(document_id, path, filename, comment)
+                .await
+        }
+        async fn upload_outcome(
+            &self,
+            task_id: &str,
+        ) -> Result<crate::instance::UploadResult, InstanceError> {
+            self.inner.upload_outcome(task_id).await
+        }
+        async fn find_document_by_checksum(
+            &self,
+            checksum: &str,
+        ) -> Result<Option<i64>, InstanceError> {
+            self.inner.find_document_by_checksum(checksum).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PaperlessAiClient for FailSecondPage<'_> {
         async fn get_session(&self) -> Result<crate::instance::SessionInfo, InstanceError> {
             self.inner.get_session().await
         }
@@ -677,25 +716,6 @@ mod tests {
         }
         async fn sign_out(&self) -> Result<(), InstanceError> {
             self.inner.sign_out().await
-        }
-        async fn upload(
-            &self,
-            path: &std::path::Path,
-            filename: &str,
-            idempotency_key: &str,
-        ) -> Result<crate::instance::UploadResult, InstanceError> {
-            self.inner.upload(path, filename, idempotency_key).await
-        }
-        async fn upload_version(
-            &self,
-            document_id: i64,
-            path: &std::path::Path,
-            filename: &str,
-            comment: &str,
-        ) -> Result<crate::instance::UploadResult, InstanceError> {
-            self.inner
-                .upload_version(document_id, path, filename, comment)
-                .await
         }
         async fn list_documents(
             &self,

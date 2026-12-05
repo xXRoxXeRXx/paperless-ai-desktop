@@ -3602,6 +3602,7 @@ dependencies = [
  "globset",
  "keyring",
  "log",
+ "md-5",
  "memory-stats",
  "notify",
  "reqwest",

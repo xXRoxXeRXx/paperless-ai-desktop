@@ -1,7 +1,7 @@
 //! Checking an Instance address before signing in: can the client work with it?
 
 use super::address::{check_url, normalise_url, UrlPolicy};
-use super::{ArchiveMode, HttpInstanceClient, InstanceClient, InstanceError, SessionInfo};
+use super::{ArchiveMode, HttpInstanceClient, InstanceError, PaperlessAiClient, SessionInfo};
 use serde::Serialize;
 
 /// The outcome of checking an address, one per message on the connect screen.

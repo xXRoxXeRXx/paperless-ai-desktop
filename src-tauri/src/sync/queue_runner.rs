@@ -507,6 +507,7 @@ mod tests {
     use super::*;
     use crate::db::{local_files::LocalFileState, test_pool, to_ms};
     use crate::instance::fake::{CallKind, FakeInstance};
+    use crate::instance::PaperlessAiClient;
     use crate::sync::progress::SyncProgress;
     use std::fs;
     use std::sync::Mutex;

@@ -231,6 +231,13 @@ async fn record_upload(
             local_files::mark_failed(pool, id, &reason).await?;
             Ok(Processed::Failed { reason })
         }
+        // Only Paperless-ngx answers `Pending`. Waiting for the outcome comes with US-011; until
+        // then the file must not count as synchronized.
+        UploadStatus::Pending { .. } => {
+            let reason = "Waiting for the outcome of an upload is not supported yet.".to_owned();
+            local_files::mark_failed(pool, id, &reason).await?;
+            Ok(Processed::Failed { reason })
+        }
     }
 }
 
@@ -274,7 +281,7 @@ mod tests {
     use crate::db::{folders, local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
-    use crate::instance::ArchiveMode;
+    use crate::instance::{ArchiveMode, PaperlessAiClient};
     use crate::sync::decide;
     use std::fs;
 
@@ -367,6 +374,7 @@ mod tests {
             document_id: None,
             document_ids: Vec::new(),
             task_id: None,
+            duplicate_copy: None,
             reason: None,
         }
     }

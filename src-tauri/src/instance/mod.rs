@@ -1,7 +1,10 @@
-//! The Paperless-AI API of an Instance, behind the [`InstanceClient`] trait.
+//! The Instance behind two traits: [`InstanceClient`], the calls the sync engine makes to either kind
+//! of Instance, and [`PaperlessAiClient`], the Paperless-AI-only calls for the session, signing in
+//! and the remote checksum index.
 //!
-//! The sync engine depends only on this trait (FR-30). Tests use [`FakeInstance`]; the app uses the
-//! HTTP implementation. Only the Instance's `/api/*` is used, never Paperless-ngx (ADR-0001).
+//! The sync engine depends only on [`InstanceClient`] (FR-30). Tests use [`FakeInstance`]; the app
+//! uses the HTTP implementation. For a Paperless-AI Instance only its `/api/*` is used (ADR-0001);
+//! a Paperless-ngx Instance is reached through its own REST API (ADR-0004).
 
 pub mod address;
 pub mod connect;
@@ -16,16 +19,58 @@ pub use fake::FakeInstance;
 pub use http::HttpInstanceClient;
 pub use kind::InstanceKind;
 pub use types::{
-    ArchiveInfo, ArchiveMode, DocumentPage, DocumentRow, SessionInfo, SessionUser, SignInResult,
-    UploadResult, UploadStatus,
+    ArchiveInfo, ArchiveMode, Capabilities, ChecksumKind, DocumentPage, DocumentRow, SessionInfo,
+    SessionUser, SignInResult, UploadResult, UploadStatus,
 };
 
 use async_trait::async_trait;
 use std::path::Path;
 
-/// The calls the client makes to an Instance.
+/// The calls the sync engine makes, for both kinds of Instance.
 #[async_trait]
 pub trait InstanceClient: Send + Sync {
+    /// What the Instance offers: Document Versions, the checksum kind, Libraries.
+    fn capabilities(&self) -> Capabilities;
+
+    /// Uploads the file at `path` as `filename`, and nothing else: the Instance picks the user's
+    /// default Library (Paperless-AI) or leaves every field to its own rules (Paperless-ngx).
+    ///
+    /// Paperless-AI: `POST /api/documents/upload` with the header `Idempotency-Key`. Paperless-ngx
+    /// has no such header and ignores `idempotency_key`; it answers [`UploadStatus::Pending`].
+    async fn upload(
+        &self,
+        path: &Path,
+        filename: &str,
+        idempotency_key: &str,
+    ) -> Result<UploadResult, InstanceError>;
+
+    /// The file at `path` becomes a new Document Version of `document_id`. Only when
+    /// [`Capabilities::document_versions`]; otherwise [`InstanceError::NotSupported`]. A deleted
+    /// Document gives [`InstanceError::NotFound`].
+    async fn upload_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError>;
+
+    /// The outcome of the upload that answered [`UploadStatus::Pending`] with `task_id`; still
+    /// `Pending` while Paperless-ngx is working on it. A Paperless-AI Instance never answers
+    /// `Pending` and refuses this call with [`InstanceError::NotSupported`].
+    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError>;
+
+    /// The lowest id of a Document whose original has `checksum` (of the kind
+    /// [`Capabilities::checksum`] names), or `None`. Paperless-AI answers from the local remote
+    /// checksum index, Paperless-ngx with a request.
+    async fn find_document_by_checksum(&self, checksum: &str)
+        -> Result<Option<i64>, InstanceError>;
+}
+
+/// The calls only a Paperless-AI Instance has: session, signing in and out, and the Document
+/// list the remote checksum index is built from.
+#[async_trait]
+pub trait PaperlessAiClient: InstanceClient {
     /// `GET /api/session`: version, signed-in user and archive mode. Works without an API Key.
     async fn get_session(&self) -> Result<SessionInfo, InstanceError>;
 
@@ -50,25 +95,6 @@ pub trait InstanceClient: Send + Sync {
 
     /// `DELETE /api/auth/token`: revokes the API Key the client uses.
     async fn sign_out(&self) -> Result<(), InstanceError>;
-
-    /// `POST /api/documents/upload` with the file at `path` sent as `filename`, and the header
-    /// `Idempotency-Key`. No other fields: the Instance picks the user's default Library.
-    async fn upload(
-        &self,
-        path: &Path,
-        filename: &str,
-        idempotency_key: &str,
-    ) -> Result<UploadResult, InstanceError>;
-
-    /// `POST /api/documents/:id/versions`: the file at `path` becomes a new Document Version of
-    /// `document_id`. Built-in Archive only.
-    async fn upload_version(
-        &self,
-        document_id: i64,
-        path: &Path,
-        filename: &str,
-        comment: &str,
-    ) -> Result<UploadResult, InstanceError>;
 
     /// `GET /api/documents?limit=250&count=false`, keyset-paged from `cursor`, optionally only the
     /// Documents modified at or after `modified_from`.
