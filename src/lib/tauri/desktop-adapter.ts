@@ -348,7 +348,7 @@ export interface DesktopAdapter {
   revealLocalFile(id: number): Promise<RevealOutcome>;
   /** The Activity log, newest first (at most 500 entries). */
   listActivity(): Promise<ActivityEntry[]>;
-  /** Opens `<Instance>/documents/<id>` of the signed-in Instance in the browser. */
+  /** Opens Document `id` of the signed-in Instance in the browser (Paperless-ngx: its details page). */
   openDocument(documentId: number): Promise<void>;
   /** The stored language, theme, accent and upload parallelism. */
   getPreferences(): Promise<Preferences>;

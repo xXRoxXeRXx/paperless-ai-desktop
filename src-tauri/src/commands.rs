@@ -300,8 +300,9 @@ pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityE
         .map_err(|error| error.to_string())
 }
 
-/// Opens Document `document_id` of the signed-in Instance (`<Instance>/documents/<id>`) in the
-/// browser. The address comes from the stored Account, never from the frontend.
+/// Opens Document `document_id` of the signed-in Instance in the browser (Paperless-AI:
+/// `<Instance>/documents/<id>`, Paperless-ngx: `<Instance>/documents/<id>/details`). The address
+/// and the kind come from the stored Account, never from the frontend.
 #[tauri::command]
 pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), String> {
     let stored = app
@@ -309,7 +310,7 @@ pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), Strin
         .load()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "not signed in".to_owned())?;
-    let url = document_url(&stored.instance_url, document_id)
+    let url = document_url(&stored.instance_url, stored.kind, document_id)
         .ok_or_else(|| format!("not a web address: {}", stored.instance_url))?;
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|error| error.to_string())
 }

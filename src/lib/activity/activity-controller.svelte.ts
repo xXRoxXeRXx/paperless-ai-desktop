@@ -10,7 +10,8 @@ export type ActivityError = { kind: "loadFailed" } | { kind: "openFailed"; messa
 
 /**
  * The Activity section: the backend's log of uploads, Duplicates, Document Versions and Failed
- * Synchronizations, newest first, and "Open in Paperless-AI" for entries with a Document.
+ * Synchronizations, newest first, and "Open in Paperless-AI" / "Open in Paperless-ngx" for entries
+ * with a Document (and for the Duplicate Copy Paperless-ngx kept).
  * Reloads when a file finishes (sync progress) and when the overall state changes.
  */
 export class ActivityController {
@@ -96,11 +97,21 @@ export class ActivityController {
     this.limit += PAGE_SIZE;
   }
 
-  async open(entry: ActivityEntry): Promise<void> {
-    if (entry.documentId === null) return;
+  /** Opens the entry's Document in the browser. */
+  open(entry: ActivityEntry): Promise<void> {
+    return this.#openDocument(entry.documentId);
+  }
+
+  /** Opens the Duplicate Copy Paperless-ngx kept of a Duplicate. */
+  openCopy(entry: ActivityEntry): Promise<void> {
+    return this.#openDocument(entry.duplicateCopyDocumentId ?? null);
+  }
+
+  async #openDocument(documentId: number | null): Promise<void> {
+    if (documentId === null) return;
     this.error = null;
     try {
-      await this.#adapter.openDocument(entry.documentId);
+      await this.#adapter.openDocument(documentId);
     } catch (error) {
       this.error = { kind: "openFailed", message: String(error) };
     }

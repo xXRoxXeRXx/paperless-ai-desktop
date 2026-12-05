@@ -3,10 +3,15 @@
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import { _ } from "svelte-i18n";
   import type { AboutController } from "../settings/about-controller.svelte";
+  import type { InstanceKind } from "../tauri/desktop-adapter";
   import ActivitySection from "./ActivitySection.svelte";
   import type { ActivityController } from "./activity-controller.svelte";
 
-  let { activity, about }: { activity: ActivityController; about: AboutController } = $props();
+  let {
+    activity,
+    about,
+    instanceKind,
+  }: { activity: ActivityController; about: AboutController; instanceKind: InstanceKind } = $props();
 </script>
 
 <!-- Logs: the Activity of the Synchronization, and the application log files on disk. -->
@@ -29,5 +34,5 @@
       <div class="min-w-0 flex-1 font-medium text-fg">{$_("logs_files_failed")}</div>
     </div>
   {/if}
-  <ActivitySection controller={activity} />
+  <ActivitySection controller={activity} {instanceKind} />
 </div>

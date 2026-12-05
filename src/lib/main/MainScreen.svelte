@@ -113,7 +113,7 @@
         {#if view === "sync"}
           <SyncView {account} {folders} {syncStatus} {problems} onSignInAgain={() => onSignOut?.()} />
         {:else if view === "logs"}
-          <LogsView {activity} {about} />
+          <LogsView {activity} {about} instanceKind={account.kind} />
         {:else if view === "settings"}
           <SettingsView controller={settings} {about} {updates} {account} {signingOut} {onSignOut} />
         {:else}

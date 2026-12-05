@@ -9,6 +9,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
+use super::InstanceKind;
+
 /// Whether the client may use an Instance address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UrlPolicy {
@@ -34,9 +36,10 @@ pub fn normalise_url(input: &str) -> String {
 }
 
 /// The web UI page of Document `document_id` on the Instance at `instance_url`:
-/// `<Instance>/documents/<id>`. `None` unless the address is a valid `http(s)://` URL, so the
+/// `<Instance>/documents/<id>` for a Paperless-AI Instance, `<Instance>/documents/<id>/details`
+/// for a Paperless-ngx Instance. `None` unless the address is a valid `http(s)://` URL, so the
 /// browser is never handed anything else.
-pub fn document_url(instance_url: &str, document_id: i64) -> Option<String> {
+pub fn document_url(instance_url: &str, kind: InstanceKind, document_id: i64) -> Option<String> {
     let url = Url::parse(instance_url.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
         return None;
@@ -44,8 +47,12 @@ pub fn document_url(instance_url: &str, document_id: i64) -> Option<String> {
     let mut base = url;
     base.set_query(None);
     base.set_fragment(None);
+    let page = match kind {
+        InstanceKind::PaperlessAi => "",
+        InstanceKind::PaperlessNgx => "/details",
+    };
     Some(format!(
-        "{}/documents/{document_id}",
+        "{}/documents/{document_id}{page}",
         base.as_str().trim_end_matches('/')
     ))
 }
@@ -375,21 +382,36 @@ mod tests {
 
     #[test]
     fn document_url_appends_the_document_page() {
+        let ai = InstanceKind::PaperlessAi;
         assert_eq!(
-            document_url("https://paperless.example.com", 42).as_deref(),
+            document_url("https://paperless.example.com", ai, 42).as_deref(),
             Some("https://paperless.example.com/documents/42")
         );
         assert_eq!(
-            document_url("http://nas.local:3000/", 7).as_deref(),
+            document_url("http://nas.local:3000/", ai, 7).as_deref(),
             Some("http://nas.local:3000/documents/7")
         );
         // Behind a reverse proxy under a sub-path.
         assert_eq!(
-            document_url("https://example.com/paperless-ai", 7).as_deref(),
+            document_url("https://example.com/paperless-ai", ai, 7).as_deref(),
             Some("https://example.com/paperless-ai/documents/7")
         );
-        assert_eq!(document_url("file:///etc/passwd", 1), None);
-        assert_eq!(document_url("javascript:alert(1)", 1), None);
-        assert_eq!(document_url("not a url", 1), None);
+        assert_eq!(document_url("file:///etc/passwd", ai, 1), None);
+        assert_eq!(document_url("javascript:alert(1)", ai, 1), None);
+        assert_eq!(document_url("not a url", ai, 1), None);
+    }
+
+    #[test]
+    fn document_url_opens_the_details_page_of_paperless_ngx() {
+        let ngx = InstanceKind::PaperlessNgx;
+        assert_eq!(
+            document_url("https://ngx.example.com", ngx, 42).as_deref(),
+            Some("https://ngx.example.com/documents/42/details")
+        );
+        assert_eq!(
+            document_url("https://example.com/paperless/?x=1", ngx, 7).as_deref(),
+            Some("https://example.com/paperless/documents/7/details")
+        );
+        assert_eq!(document_url("javascript:alert(1)", ngx, 1), None);
     }
 }

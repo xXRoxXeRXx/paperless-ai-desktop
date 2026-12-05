@@ -151,6 +151,8 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
     folderPath: DEMO_FOLDER,
     relativePath: "Scans/2026-11-28_scan_0041.pdf",
     documentId: 1250,
+    // Shown only for a Paperless-ngx Account: only Paperless-ngx 3.x keeps a Duplicate Copy.
+    duplicateCopyDocumentId: 1251,
     reason: null,
   },
   {

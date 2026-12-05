@@ -97,7 +97,9 @@
           </dd>
         </div>
         <div class={row}>
-          <dt class={term}>{$_("settings_account_mode")}</dt>
+          <dt class={term}>
+            {$_(account.kind === "paperlessNgx" ? "settings_account_archive" : "settings_account_mode")}
+          </dt>
           <dd class={value} data-testid="settings-account-mode">
             {#if !about.loaded}
               <span class="text-faint">…</span>

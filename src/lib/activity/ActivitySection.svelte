@@ -8,7 +8,7 @@
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
   import { _, locale } from "svelte-i18n";
-  import type { ActivityKind } from "../tauri/desktop-adapter";
+  import type { ActivityKind, InstanceKind } from "../tauri/desktop-adapter";
   import {
     fileNameOf,
     formatOccurredAt,
@@ -17,7 +17,9 @@
     type ActivityError,
   } from "./activity-controller.svelte";
 
-  let { controller }: { controller: ActivityController } = $props();
+  let { controller, instanceKind }: { controller: ActivityController; instanceKind: InstanceKind } = $props();
+
+  const ngx = $derived(instanceKind === "paperlessNgx");
 
   onMount(() => {
     void controller.load();
@@ -104,6 +106,19 @@
               {/if}
             </p>
             <p class="truncate font-mono text-[0.75rem] text-faint" title={locationOf(entry)}>{locationOf(entry)}</p>
+            {#if ngx && entry.duplicateCopyDocumentId != null}
+              <p class="mt-1 text-[0.8rem] leading-relaxed break-words text-fg" data-testid="activity-duplicate-copy">
+                {$_("activity_duplicate_copy", { values: { id: entry.duplicateCopyDocumentId } })}
+                <button
+                  class="link-button"
+                  type="button"
+                  onclick={() => controller.openCopy(entry)}
+                  data-testid="activity-open-copy"
+                >
+                  {$_("activity_open_copy", { values: { id: entry.duplicateCopyDocumentId } })}
+                </button>
+              </p>
+            {/if}
             {#if entry.reason}
               <p class="mt-1 text-[0.8rem] leading-relaxed break-words text-fg" data-testid="activity-reason">{entry.reason}</p>
             {/if}
@@ -113,12 +128,12 @@
               class="btn btn-ghost shrink-0 self-center"
               type="button"
               onclick={() => controller.open(entry)}
-              aria-label={$_("activity_open_file", { values: { file: fileName } })}
-              title={$_("activity_open")}
+              aria-label={$_(ngx ? "activity_open_file_ngx" : "activity_open_file", { values: { file: fileName } })}
+              title={$_(ngx ? "activity_open_ngx" : "activity_open")}
               data-testid="activity-open"
             >
               <ExternalLink class="size-4" aria-hidden="true" />
-              <span class="max-sm:sr-only">{$_("activity_open")}</span>
+              <span class="max-sm:sr-only">{$_(ngx ? "activity_open_ngx" : "activity_open")}</span>
             </button>
           {/if}
         </li>

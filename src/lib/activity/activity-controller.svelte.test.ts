@@ -3,7 +3,7 @@ import { locale } from "svelte-i18n";
 import { describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
-import type { ActivityEntry } from "../tauri/desktop-adapter";
+import type { ActivityEntry, InstanceKind } from "../tauri/desktop-adapter";
 import { DEMO_ACTIVITY, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import ActivitySection from "./ActivitySection.svelte";
 import { ActivityController, fileNameOf, formatOccurredAt, locationOf, PAGE_SIZE } from "./activity-controller.svelte";
@@ -56,6 +56,15 @@ describe("ActivityController", () => {
     await controller.open(controller.items.find((item) => item.documentId === null)!);
     expect(fake.state.openedDocuments).toEqual([1287]);
     expect(controller.error).toBeNull();
+  });
+
+  it("opens the Duplicate Copy of an entry and ignores entries without one", async () => {
+    const fake = demo();
+    const controller = new ActivityController(fake);
+    await controller.load();
+    await controller.openCopy(controller.items.find((item) => item.kind === "duplicate")!);
+    await controller.openCopy(controller.items[0]);
+    expect(fake.state.openedDocuments).toEqual([1251]);
   });
 
   it("reports when the browser cannot be opened", async () => {
@@ -143,9 +152,9 @@ describe("activity helpers", () => {
 });
 
 describe("ActivitySection", () => {
-  async function renderWith(fake: FakeDesktopAdapter) {
+  async function renderWith(fake: FakeDesktopAdapter, instanceKind: InstanceKind = "paperlessAi") {
     const controller = new ActivityController(fake);
-    render(ActivitySection, { controller });
+    render(ActivitySection, { controller, instanceKind });
     await tick();
     return controller;
   }
@@ -178,6 +187,42 @@ describe("ActivitySection", () => {
 
     await fireEvent.click(within(rows[2]).getByRole("button", { name: "Open Kaufvertrag-Auto.pdf in Paperless-AI" }));
     expect(fake.state.openedDocuments).toEqual([1102]);
+    // A Duplicate Copy exists only on Paperless-ngx; nothing about it for Paperless-AI.
+    expect(screen.queryByTestId("activity-duplicate-copy")).not.toBeInTheDocument();
+    expect(screen.queryByText(en.activity_open_ngx)).not.toBeInTheDocument();
+  });
+
+  it("opens Documents in Paperless-ngx and points out the Duplicate Copy it kept", async () => {
+    await locale.set("en");
+    const fake = demo();
+    await renderWith(fake, "paperlessNgx");
+
+    const rows = await screen.findAllByTestId("activity-entry");
+    expect(within(rows[0]).getByTestId("activity-open")).toHaveTextContent(en.activity_open_ngx);
+    expect(screen.queryByText(en.activity_open)).not.toBeInTheDocument();
+    await fireEvent.click(within(rows[2]).getByRole("button", { name: "Open Kaufvertrag-Auto.pdf in Paperless-ngx" }));
+    expect(fake.state.openedDocuments).toEqual([1102]);
+
+    const copies = screen.getAllByTestId("activity-duplicate-copy");
+    expect(copies).toHaveLength(1);
+    expect(within(rows[3]).getByTestId("activity-duplicate-copy")).toHaveTextContent(
+      "Paperless-ngx kept a copy (#1251). Set PAPERLESS_CONSUMER_DELETE_DUPLICATES=true to stop this.",
+    );
+    await fireEvent.click(within(rows[3]).getByRole("button", { name: "Open copy #1251" }));
+    expect(fake.state.openedDocuments).toEqual([1102, 1251]);
+    // The Duplicate's own link still opens the existing Document.
+    await fireEvent.click(within(rows[3]).getByTestId("activity-open"));
+    expect(fake.state.openedDocuments).toEqual([1102, 1251, 1250]);
+  });
+
+  it("names the Duplicate Copy in German", async () => {
+    await locale.set("de");
+    await renderWith(new FakeDesktopAdapter({ activity: [entry(9, { kind: "duplicate", duplicateCopyDocumentId: 12 })] }), "paperlessNgx");
+    expect(await screen.findByTestId("activity-duplicate-copy")).toHaveTextContent(
+      "Paperless-ngx hat eine Kopie behalten (#12). Setze PAPERLESS_CONSUMER_DELETE_DUPLICATES=true, um das zu verhindern.",
+    );
+    expect(screen.getByRole("button", { name: "Kopie #12 öffnen" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "file-9.pdf in Paperless-ngx öffnen" })).toBeInTheDocument();
   });
 
   it("shows the empty state in German", async () => {

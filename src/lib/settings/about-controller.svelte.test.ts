@@ -201,8 +201,19 @@ describe("Settings account and Info", () => {
 
   it("names Paperless-ngx with its version instead of an archive mode", async () => {
     await locale.set("en");
-    await renderWith(signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" }));
+    const ngx: Account = { ...ACCOUNT, kind: "paperlessNgx", instanceUrl: "https://ngx3.example" };
+    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" });
+    await renderWith(fake, LICENSES, false, ngx);
     expect(await screen.findByText("Paperless-ngx 3.5.1")).toBeInTheDocument();
+    expect(screen.getByText(en.settings_account_archive)).toBeInTheDocument();
+    expect(screen.queryByText(en.settings_account_mode)).toBeNull();
+    cleanupDom();
+
+    await locale.set("de");
+    await renderWith(signedInFake(), LICENSES, false, ACCOUNT);
+    expect(await screen.findByText(de.main_mode_builtin)).toBeInTheDocument();
+    expect(screen.getByText(de.settings_account_mode)).toBeInTheDocument();
+    expect(screen.queryByText(de.settings_account_archive)).toBeNull();
   });
 
   it("offers the Tika setting for Paperless-ngx only", async () => {
