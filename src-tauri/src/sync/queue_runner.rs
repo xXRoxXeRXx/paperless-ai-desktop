@@ -272,9 +272,10 @@ async fn process_file(
         return Ok(FileOutcome::Deferred);
     }
     let cancel = context.cancellations.token(file.watched_folder_id);
+    let checksum = context.client.capabilities().checksum;
     let hash = match context
         .hasher
-        .sha256_of(pool, folder_path, file, &cancel)
+        .hash_of(pool, folder_path, file, checksum, &cancel)
         .await
     {
         Ok(hash) => hash,

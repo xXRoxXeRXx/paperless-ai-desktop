@@ -1,13 +1,19 @@
-//! SHA-256 of Local Files.
+//! SHA-256 (and, for Paperless-ngx 2.x, MD5) of Local Files.
 //!
-//! - A file is read in 1 MiB chunks and never loaded into memory as a whole.
+//! - A file is read in 1 MiB chunks and never loaded into memory as a whole. When the Instance
+//!   looks Documents up by MD5 ([`ChecksumKind::Md5`]), SHA-256 and MD5 come from the same pass.
 //! - At most [`MAX_PARALLEL_HASHES`] files are hashed at the same time; every caller shares one
 //!   [`Hasher`], whose semaphore enforces the limit.
-//! - A stored `sha256` is reused while the file's size and mtime equal the ones stored with it.
+//! - A stored `sha256` (and `md5`) is reused while the file's size and mtime equal the ones stored
+//!   with it.
+//! - SHA-256 is the identity of the content (Skip, `last_uploaded_sha256`, Idempotency-Key); the
+//!   MD5 serves only the checksum lookup.
 //! - Files are opened read-only: hashing never changes anything on disk.
 
 use crate::db::{local_files, local_files::LocalFile, to_ms};
+use crate::instance::ChecksumKind;
 use crate::watched_folders::cancel::CancelToken;
+use md5::Md5;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::fs::{File, Metadata};
@@ -44,6 +50,8 @@ pub enum HashError {
 pub struct FileHash {
     /// Lowercase hex.
     pub sha256: String,
+    /// Lowercase hex; only when the Instance looks Documents up by MD5.
+    pub md5: Option<String>,
     /// The size and mtime the hash belongs to (as stored in `local_files`).
     pub size: i64,
     pub mtime: i64,
@@ -74,9 +82,27 @@ impl Stamp {
     }
 }
 
-/// Hashes everything `reader` yields, chunk by chunk. Checks `cancel` between chunks.
-pub fn hash_reader(mut reader: impl Read, cancel: &CancelToken) -> Result<String, HashError> {
-    let mut hasher = Sha256::new();
+/// The digests of one pass over a file, lowercase hex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Digests {
+    pub sha256: String,
+    pub md5: Option<String>,
+}
+
+/// Whether `checksum` needs an MD5 next to the SHA-256.
+fn wants_md5(checksum: ChecksumKind) -> bool {
+    checksum == ChecksumKind::Md5
+}
+
+/// Hashes everything `reader` yields in one pass, chunk by chunk: always SHA-256, MD5 as well
+/// when `with_md5`. Checks `cancel` between chunks.
+pub fn digest_reader(
+    mut reader: impl Read,
+    with_md5: bool,
+    cancel: &CancelToken,
+) -> Result<Digests, HashError> {
+    let mut sha256 = Sha256::new();
+    let mut md5 = with_md5.then(Md5::new);
     let mut buffer = vec![0u8; CHUNK_SIZE];
     loop {
         if cancel.is_cancelled() {
@@ -84,12 +110,25 @@ pub fn hash_reader(mut reader: impl Read, cancel: &CancelToken) -> Result<String
         }
         match reader.read(&mut buffer) {
             Ok(0) => break,
-            Ok(read) => hasher.update(&buffer[..read]),
+            Ok(read) => {
+                sha256.update(&buffer[..read]);
+                if let Some(md5) = md5.as_mut() {
+                    md5.update(&buffer[..read]);
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(Digests {
+        sha256: format!("{:x}", sha256.finalize()),
+        md5: md5.map(|md5| format!("{:x}", md5.finalize())),
+    })
+}
+
+/// The SHA-256 of everything `reader` yields, chunk by chunk. Checks `cancel` between chunks.
+pub fn hash_reader(reader: impl Read, cancel: &CancelToken) -> Result<String, HashError> {
+    Ok(digest_reader(reader, false, cancel)?.sha256)
 }
 
 /// Hashes the file at `path` (blocking).
@@ -132,19 +171,23 @@ impl Hasher {
             .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
-    /// The SHA-256 of `file` inside the Watched Folder at `folder_path`, stored on its row.
+    /// The SHA-256 of `file` inside the Watched Folder at `folder_path` (and its MD5 when
+    /// `checksum` is [`ChecksumKind::Md5`]), stored on its row.
     ///
-    /// Reuses the stored hash while size and mtime are unchanged. A file whose size or mtime
-    /// differs from the row is recorded again first (back to `pending`, hash cleared), then hashed.
-    /// The hash is stored only if the file did not change while it was read and the row still
-    /// describes the same size and mtime; otherwise [`HashError::Changing`].
-    pub async fn sha256_of(
+    /// Reuses the stored hashes while size and mtime are unchanged; a row that has the SHA-256
+    /// but lacks a needed MD5 is read once more. A file whose size or mtime differs from the row
+    /// is recorded again first (back to `pending`, hashes cleared), then hashed. The hashes are
+    /// stored only if the file did not change while it was read and the row still describes the
+    /// same size and mtime; otherwise [`HashError::Changing`].
+    pub async fn hash_of(
         &self,
         pool: &SqlitePool,
         folder_path: &str,
         file: &LocalFile,
+        checksum: ChecksumKind,
         cancel: &CancelToken,
     ) -> Result<FileHash, HashError> {
+        let with_md5 = wants_md5(checksum);
         if cancel.is_cancelled() {
             return Err(HashError::Cancelled);
         }
@@ -157,9 +200,11 @@ impl Hasher {
         };
 
         if on_disk == Stamp::of_row(file) {
-            if let Some(sha256) = &file.sha256 {
+            let md5 = file.md5.as_ref().filter(|_| with_md5);
+            if let (Some(sha256), true) = (&file.sha256, md5.is_some() || !with_md5) {
                 return Ok(FileHash {
                     sha256: sha256.clone(),
+                    md5: md5.cloned(),
                     size: file.size,
                     mtime: file.mtime,
                     reused: true,
@@ -177,8 +222,8 @@ impl Hasher {
         }
 
         let cancel_hashing = cancel.clone();
-        let (sha256, stamp) = self
-            .run_blocking(move || hash_unchanged(&path, &cancel_hashing))
+        let (digests, stamp) = self
+            .run_blocking(move || hash_unchanged(&path, with_md5, &cancel_hashing))
             .await?;
         if stamp != on_disk {
             return Err(HashError::Changing);
@@ -186,8 +231,15 @@ impl Hasher {
         if cancel.is_cancelled() {
             return Err(HashError::Cancelled);
         }
-        if !local_files::set_sha256_if_unchanged(pool, file.id, stamp.size, stamp.mtime, &sha256)
-            .await?
+        if !local_files::set_hashes_if_unchanged(
+            pool,
+            file.id,
+            stamp.size,
+            stamp.mtime,
+            &digests.sha256,
+            digests.md5.as_deref(),
+        )
+        .await?
         {
             return Err(match local_files::get(pool, file.id).await? {
                 Some(_) => HashError::Changing,
@@ -195,7 +247,8 @@ impl Hasher {
             });
         }
         Ok(FileHash {
-            sha256,
+            sha256: digests.sha256,
+            md5: digests.md5,
             size: stamp.size,
             mtime: stamp.mtime,
             reused: false,
@@ -205,15 +258,19 @@ impl Hasher {
 
 /// Hashes the file and returns the size and mtime it had; [`HashError::Changing`] when they
 /// differ before and after reading.
-fn hash_unchanged(path: &Path, cancel: &CancelToken) -> Result<(String, Stamp), HashError> {
+fn hash_unchanged(
+    path: &Path,
+    with_md5: bool,
+    cancel: &CancelToken,
+) -> Result<(Digests, Stamp), HashError> {
     let file = open(path)?;
     let before = Stamp::of(&file.metadata()?);
-    let sha256 = hash_reader(&file, cancel)?;
+    let digests = digest_reader(&file, with_md5, cancel)?;
     let after = stat(path)?;
     if before != after {
         return Err(HashError::Changing);
     }
-    Ok((sha256, after))
+    Ok((digests, after))
 }
 
 fn open(path: &Path) -> Result<File, HashError> {
@@ -254,6 +311,8 @@ mod tests {
 
     const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const MD5_EMPTY: &str = "d41d8cd98f00b204e9800998ecf8427e";
+    const MD5_ABC: &str = "900150983cd24fb0d6963f7d28e17f72";
 
     fn sha256_hex(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
@@ -309,14 +368,33 @@ mod tests {
         }
 
         async fn hash(&self, file: &LocalFile) -> Result<FileHash, HashError> {
+            self.hash_for(file, ChecksumKind::Sha256).await
+        }
+
+        async fn hash_for(
+            &self,
+            file: &LocalFile,
+            checksum: ChecksumKind,
+        ) -> Result<FileHash, HashError> {
             Hasher::default()
-                .sha256_of(
+                .hash_of(
                     &self.pool,
                     &self.folder_path(),
                     file,
+                    checksum,
                     &CancelToken::default(),
                 )
                 .await
+        }
+
+        /// Stores hashes the file content does not have, so a reuse is visible.
+        async fn store(&self, file: &LocalFile, sha256: &str, md5: Option<&str>) -> LocalFile {
+            assert!(local_files::set_hashes_if_unchanged(
+                &self.pool, file.id, file.size, file.mtime, sha256, md5
+            )
+            .await
+            .unwrap());
+            self.row(file.id).await
         }
     }
 
@@ -335,6 +413,37 @@ mod tests {
         let cancel = CancelToken::default();
         assert_eq!(hash_reader(&b""[..], &cancel).unwrap(), EMPTY);
         assert_eq!(hash_reader(&b"abc"[..], &cancel).unwrap(), ABC);
+    }
+
+    #[test]
+    fn known_digests_of_one_pass_with_md5() {
+        let cancel = CancelToken::default();
+        assert_eq!(
+            digest_reader(&b"abc"[..], true, &cancel).unwrap(),
+            Digests {
+                sha256: ABC.into(),
+                md5: Some(MD5_ABC.into()),
+            }
+        );
+        assert_eq!(
+            digest_reader(&b""[..], true, &cancel).unwrap(),
+            Digests {
+                sha256: EMPTY.into(),
+                md5: Some(MD5_EMPTY.into()),
+            }
+        );
+        assert_eq!(
+            digest_reader(&b"abc"[..], false, &cancel).unwrap().md5,
+            None
+        );
+    }
+
+    #[test]
+    fn md5_over_several_chunks_matches_a_one_shot_digest() {
+        let content: Vec<u8> = (0..CHUNK_SIZE * 2 + 5).map(|i| (i % 253) as u8).collect();
+        let digests = digest_reader(&content[..], true, &CancelToken::default()).unwrap();
+        assert_eq!(digests.sha256, sha256_hex(&content));
+        assert_eq!(digests.md5, Some(format!("{:x}", Md5::digest(&content))));
     }
 
     #[test]
@@ -374,6 +483,92 @@ mod tests {
         assert!(!hash.reused);
         assert_eq!((hash.size, hash.mtime), (file.size, file.mtime));
         assert_eq!(fixture.row(file.id).await.sha256.as_deref(), Some(ABC));
+    }
+
+    #[tokio::test]
+    async fn an_md5_instance_gets_both_hashes_stored() {
+        let fixture = Fixture::new().await;
+        let file = fixture.add("scan.pdf", b"abc").await;
+
+        let hash = fixture.hash_for(&file, ChecksumKind::Md5).await.unwrap();
+
+        assert_eq!(hash.sha256, ABC);
+        assert_eq!(hash.md5.as_deref(), Some(MD5_ABC));
+        assert!(!hash.reused);
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.sha256.as_deref(), Some(ABC));
+        assert_eq!(row.md5.as_deref(), Some(MD5_ABC));
+    }
+
+    #[tokio::test]
+    async fn no_md5_is_computed_for_a_sha256_instance() {
+        for checksum in [ChecksumKind::Sha256, ChecksumKind::None] {
+            let fixture = Fixture::new().await;
+            let file = fixture.add("scan.pdf", b"abc").await;
+
+            let hash = fixture.hash_for(&file, checksum).await.unwrap();
+
+            assert_eq!(hash.sha256, ABC);
+            assert_eq!(hash.md5, None, "{checksum:?}");
+            assert_eq!(fixture.row(file.id).await.md5, None, "{checksum:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_md5_is_reused_under_the_size_and_mtime_rule() {
+        let fixture = Fixture::new().await;
+        let file = fixture.add("a.pdf", b"abc").await;
+        let file = fixture.store(&file, "cached", Some("cached-md5")).await;
+
+        let hash = fixture.hash_for(&file, ChecksumKind::Md5).await.unwrap();
+        assert!(hash.reused);
+        assert_eq!(
+            (hash.sha256.as_str(), hash.md5.as_deref()),
+            ("cached", Some("cached-md5"))
+        );
+
+        // A SHA-256 Instance reuses the SHA-256 and gets no MD5.
+        let hash = fixture.hash_for(&file, ChecksumKind::Sha256).await.unwrap();
+        assert!(hash.reused);
+        assert_eq!(hash.md5, None);
+
+        // Another mtime: both are computed again.
+        let path = absolute_path(&fixture.folder_path(), "a.pdf");
+        set_mtime(&path, SystemTime::now() - Duration::from_secs(3600));
+        let hash = fixture.hash_for(&file, ChecksumKind::Md5).await.unwrap();
+        assert!(!hash.reused);
+        assert_eq!(
+            (hash.sha256.as_str(), hash.md5.as_deref()),
+            (ABC, Some(MD5_ABC))
+        );
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.md5.as_deref(), Some(MD5_ABC));
+    }
+
+    #[tokio::test]
+    async fn a_missing_md5_is_computed_although_the_sha256_is_stored() {
+        // Hashed while the Account was a SHA-256 Instance, now looked up by MD5.
+        let fixture = Fixture::new().await;
+        let file = fixture.add("a.pdf", b"abc").await;
+        let file = fixture.store(&file, ABC, None).await;
+
+        let hash = fixture.hash_for(&file, ChecksumKind::Md5).await.unwrap();
+
+        assert!(!hash.reused);
+        assert_eq!(hash.md5.as_deref(), Some(MD5_ABC));
+        assert_eq!(fixture.row(file.id).await.md5.as_deref(), Some(MD5_ABC));
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_loses_its_md5_with_its_sha256() {
+        let fixture = Fixture::new().await;
+        let file = fixture.add("a.pdf", b"abc").await;
+        fixture.store(&file, ABC, Some(MD5_ABC)).await;
+        fs::write(absolute_path(&fixture.folder_path(), "a.pdf"), b"abcd").unwrap();
+
+        let row = fixture.record("a.pdf").await;
+
+        assert_eq!((row.sha256, row.md5), (None, None));
     }
 
     #[tokio::test]
@@ -451,12 +646,13 @@ mod tests {
         local_files::upsert_discovered(&fixture.pool, fixture.folder_id, "a.pdf", 99, 1)
             .await
             .unwrap();
-        let stored = local_files::set_sha256_if_unchanged(
+        let stored = local_files::set_hashes_if_unchanged(
             &fixture.pool,
             file.id,
             file.size,
             file.mtime,
             ABC,
+            None,
         )
         .await
         .unwrap();
@@ -485,7 +681,13 @@ mod tests {
         cancellations.cancel(fixture.folder_id);
 
         let result = Hasher::default()
-            .sha256_of(&fixture.pool, &fixture.folder_path(), &file, &token)
+            .hash_of(
+                &fixture.pool,
+                &fixture.folder_path(),
+                &file,
+                ChecksumKind::Sha256,
+                &token,
+            )
             .await;
 
         assert!(matches!(result, Err(HashError::Cancelled)), "{result:?}");
@@ -548,10 +750,11 @@ mod tests {
             let hasher = hasher.clone();
             tasks.spawn(async move {
                 let hash = hasher
-                    .sha256_of(
+                    .hash_of(
                         &fixture.pool,
                         &fixture.folder_path(),
                         &file,
+                        ChecksumKind::Sha256,
                         &CancelToken::default(),
                     )
                     .await

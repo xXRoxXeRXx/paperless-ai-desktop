@@ -100,6 +100,7 @@ mod tests {
             size: 10,
             mtime: 1,
             sha256: row.sha256.map(str::to_owned),
+            md5: None,
             state: row.state,
             linked_document_id: row.linked,
             last_uploaded_sha256: row.last_uploaded.map(str::to_owned),

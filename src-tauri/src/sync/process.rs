@@ -281,7 +281,7 @@ mod tests {
     use crate::db::{folders, local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
-    use crate::instance::{ArchiveMode, PaperlessAiClient};
+    use crate::instance::{ArchiveMode, ChecksumKind, PaperlessAiClient};
     use crate::sync::decide;
     use std::fs;
 
@@ -327,10 +327,11 @@ mod tests {
             .await
             .unwrap();
             let hash = Hasher::default()
-                .sha256_of(
+                .hash_of(
                     &self.pool,
                     &self.folder_path(),
                     &row,
+                    ChecksumKind::Sha256,
                     &CancelToken::default(),
                 )
                 .await
@@ -523,10 +524,11 @@ mod tests {
             .unwrap();
             assert_eq!(touched.state, LocalFileState::Pending);
             let hash = Hasher::default()
-                .sha256_of(
+                .hash_of(
                     &fixture.pool,
                     &fixture.folder_path(),
                     &touched,
+                    ChecksumKind::Sha256,
                     &CancelToken::default(),
                 )
                 .await
@@ -753,10 +755,11 @@ mod tests {
         .unwrap();
         assert_eq!(row.state, LocalFileState::Pending);
         let hash = Hasher::default()
-            .sha256_of(
+            .hash_of(
                 &fixture.pool,
                 &fixture.folder_path(),
                 &row,
+                ChecksumKind::Sha256,
                 &CancelToken::default(),
             )
             .await

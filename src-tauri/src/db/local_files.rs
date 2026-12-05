@@ -31,6 +31,9 @@ pub struct LocalFile {
     pub mtime: i64,
     /// SHA-256 of the current content; `None` until hashed or after the file changed.
     pub sha256: Option<String>,
+    /// MD5 of the current content, only for an Instance that looks Documents up by MD5
+    /// (Paperless-ngx 2.x); cleared together with `sha256`. Used for the lookup only.
+    pub md5: Option<String>,
     pub state: LocalFileState,
     pub linked_document_id: Option<i64>,
     /// The content this client last uploaded; the same content is never uploaded again.
@@ -55,7 +58,7 @@ pub struct StateCounts {
     pub failed: i64,
 }
 
-const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, state, \
+const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, md5, state, \
      linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
      next_attempt_at, updated_at";
 
@@ -84,7 +87,7 @@ pub async fn upsert_discovered_on(
     mtime: i64,
 ) -> Result<LocalFile, sqlx::Error> {
     let changed = sqlx::query_as::<_, LocalFile>(&format!(
-        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, state = 'pending',            failure_reason = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
+        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, md5 = NULL, state = 'pending',            failure_reason = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
     ))
     .bind(watched_folder_id)
     .bind(relative_path)
@@ -152,19 +155,22 @@ pub async fn set_sha256(pool: &SqlitePool, id: i64, sha256: &str) -> Result<(), 
     Ok(())
 }
 
-/// Stores the hash only while the row still has the size and mtime that were hashed. Returns
-/// `false` when the row changed meanwhile (or is gone), so a stale hash is never stored.
-pub async fn set_sha256_if_unchanged(
+/// Stores the hashes only while the row still has the size and mtime that were hashed. Returns
+/// `false` when the row changed meanwhile (or is gone), so a stale hash is never stored. An `md5`
+/// of `None` keeps the stored one.
+pub async fn set_hashes_if_unchanged(
     pool: &SqlitePool,
     id: i64,
     size: i64,
     mtime: i64,
     sha256: &str,
+    md5: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
-        "UPDATE local_files SET sha256 = ?, updated_at = ? WHERE id = ? AND size = ? AND mtime = ?",
+        "UPDATE local_files SET sha256 = ?, md5 = COALESCE(?, md5), updated_at = ?          WHERE id = ? AND size = ? AND mtime = ?",
     )
     .bind(sha256)
+    .bind(md5)
     .bind(now_ms())
     .bind(id)
     .bind(size)
