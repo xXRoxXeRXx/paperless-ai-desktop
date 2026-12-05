@@ -23,6 +23,38 @@ function fill(controller: SignInController, username: string, password: string) 
   controller.password = password;
 }
 
+describe("SignInController with an API Token", () => {
+  it("signs in to Paperless-ngx and forgets the token", async () => {
+    const { controller, signedIn } = setup();
+    expect(controller.canSubmitApiToken).toBe(false);
+    controller.apiToken = "ngx_demo_anna";
+    await controller.submitApiToken("https://ngx3.example");
+    expect(signedIn).toHaveBeenCalledWith(
+      signedInAs({ kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster" }),
+    );
+    expect(controller.apiToken).toBe("");
+  });
+
+  it("names the refusal, with the version or host it found", async () => {
+    const { controller, signedIn } = setup();
+    controller.apiToken = "wrong";
+    await controller.submitApiToken("https://ngx3.example");
+    expect(controller.message).toEqual({ key: "signin_error_invalid_token" });
+
+    controller.apiToken = "ngx_demo_anna";
+    await controller.submitApiToken("https://ngxold.example");
+    expect(controller.message).toEqual({ key: "signin_error_ngx_version_too_old", values: { found: "2.15.3" } });
+
+    await controller.submitApiToken("https://ngx-badhost.example");
+    expect(controller.message).toEqual({
+      key: "signin_error_host_not_allowed",
+      values: { host: "ngx-badhost.example" },
+    });
+    expect(signedIn).not.toHaveBeenCalled();
+    expect(controller.apiToken).toBe("ngx_demo_anna");
+  });
+});
+
 describe("SignInController", () => {
   it("prefills the device name and cuts typed names to 60 characters", async () => {
     const { controller } = setup(new FakeDesktopAdapter({ deviceName: "Paperless-AI Desktop (pc)" }));

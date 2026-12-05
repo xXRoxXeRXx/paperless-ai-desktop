@@ -6,6 +6,7 @@ import type {
   AddFolderOutcome,
   ArchiveMode,
   ApiKeySignIn,
+  ApiTokenSignIn,
   CodeSignIn,
   DesktopAdapter,
   ExclusionOutcome,
@@ -52,6 +53,15 @@ export const EXPIRING_CODE = "000000";
 
 /** Personal API Keys of the demo users: key -> user id. */
 export const DEMO_API_KEYS: Record<string, number> = { pai_demo_anna: 1, pai_demo_bob: 2 };
+
+/**
+ * API Tokens of the demo Paperless-ngx users: token -> user. Valid on every demo Paperless-ngx
+ * address (see `demoNgxServer`).
+ */
+export const DEMO_API_TOKENS: Record<string, { id: number; displayName: string }> = {
+  ngx_demo_anna: { id: 3, displayName: "Anna Muster" },
+  ngx_demo_bob: { id: 4, displayName: "bob" },
+};
 
 /** A key the fake treats as the global legacy key: valid, but it belongs to no user. */
 export const LEGACY_API_KEY = "legacy-demo-key";
@@ -177,6 +187,10 @@ export interface FakeDesktopState {
   users: FakeUser[];
   /** Valid personal API Keys: key -> user id. */
   apiKeys: Record<string, number>;
+  /** Valid Paperless-ngx API Tokens: token -> user. */
+  apiTokens: Record<string, { id: number; displayName: string }>;
+  /** The kind of the signed-in Instance, as the Rust side stores it after sign-in. */
+  instanceKind: InstanceKind | null;
   /**
    * Whether the Instance refuses password sign-in. In the browser, an address whose host contains
    * `sso` behaves like this as well.
@@ -243,6 +257,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       syncHistoryResets: 0,
       users: DEMO_USERS,
       apiKeys: DEMO_API_KEYS,
+      apiTokens: DEMO_API_TOKENS,
+      instanceKind: null,
       passwordLoginDisabled: false,
       instances: {},
       archiveMode: null,
@@ -357,6 +373,30 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     const user = this.state.users.find((candidate) => candidate.id === this.state.apiKeys[key]);
     if (!user) return { kind: "failed", reason: "invalidKey", message: null };
     return this.signedIn(url, user);
+  }
+
+  async signInWithApiToken({ url, apiToken }: ApiTokenSignIn): Promise<SignInOutcome> {
+    await this.delay();
+    const instanceUrl = normaliseUrl(url);
+    const host = new URL(instanceUrl).hostname;
+    if (host.includes("badhost")) return { kind: "failed", reason: "hostNotAllowed", message: host };
+    const server = demoNgxServer(instanceUrl);
+    if (!server) return { kind: "failed", reason: "unreachable", message: null };
+    const user = this.state.apiTokens[apiToken.trim()];
+    // As Paperless-ngx: the token is checked before the version headers are sent.
+    if (!user) return { kind: "failed", reason: "invalidToken", message: null };
+    if (server.apiVersion < 9) return { kind: "failed", reason: "ngxVersionTooOld", message: server.version };
+    const account: Account = {
+      kind: "paperlessNgx",
+      instanceUrl,
+      userId: String(user.id),
+      displayName: user.displayName,
+    };
+    this.state.account = account;
+    this.state.instanceKind = "paperlessNgx";
+    this.state.archiveMode = null;
+    this.state.instanceVersion = server.version;
+    return this.statusFor(account) as SignInOutcome;
   }
 
   async pickFolder(_title: string): Promise<string | null> {
@@ -482,7 +522,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async getInstanceInfo(): Promise<InstanceInfo> {
     await this.delay();
-    return { archiveMode: this.state.archiveMode, version: this.state.instanceVersion };
+    return { kind: this.state.instanceKind, archiveMode: this.state.archiveMode, version: this.state.instanceVersion };
   }
 
   async openRepository(): Promise<void> {
@@ -618,6 +658,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     this.state.account = account;
     const check = this.state.instances[account.instanceUrl] ?? demoCheck(account.instanceUrl);
     if (check.kind === "connected" && check.instanceKind === "paperlessAi") {
+      this.state.instanceKind = "paperlessAi";
       this.state.archiveMode = "builtin";
       this.state.instanceVersion = check.version;
     }

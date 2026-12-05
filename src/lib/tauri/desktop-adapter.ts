@@ -55,6 +55,12 @@ export type SignInFailure =
   | "invalidKey"
   | "notPersonalKey"
   | "keyringUnavailable"
+  /** Paperless-ngx does not accept the API Token (401). */
+  | "invalidToken"
+  /** Paperless-ngx older than 2.16; `message` names the version found. */
+  | "ngxVersionTooOld"
+  /** Paperless-ngx refuses the host name; `message` names the host. */
+  | "hostNotAllowed"
   | "other";
 
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
@@ -84,6 +90,12 @@ export interface ApiKeySignIn {
   url: string;
   /** A personal API Key, created in Paperless-AI under Settings → API keys. */
   apiKey: string;
+}
+
+export interface ApiTokenSignIn {
+  url: string;
+  /** The API Auth Token from My Profile in Paperless-ngx. */
+  apiToken: string;
 }
 
 /** Number of Local Files per state (Rust `StateCounts`). */
@@ -226,8 +238,11 @@ export interface ActivityEntry {
 
 /** What the app last read about the signed-in Instance (Rust `instance_settings::InstanceInfo`). */
 export interface InstanceInfo {
+  /** `null` until the Instance was asked once. */
+  kind: InstanceKind | null;
+  /** Paperless-AI only; `null` for a Paperless-ngx Instance. */
   archiveMode: ArchiveMode | null;
-  /** The Paperless-AI version, e.g. `4.9.0`; `null` until the Instance was asked once. */
+  /** The Paperless-AI or Paperless-ngx version, e.g. `4.9.0`; `null` until the Instance was asked once. */
   version: string | null;
 }
 
@@ -249,6 +264,11 @@ export interface DesktopAdapter {
   signInWithCode(request: CodeSignIn): Promise<SignInOutcome>;
   /** Signs in with a pasted API Key, after checking it with an authenticated request. */
   signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome>;
+  /**
+   * Signs in to a Paperless-ngx Instance with an API Token, after checking it with an
+   * authenticated request. No password sign-in exists for Paperless-ngx.
+   */
+  signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome>;
   /**
    * After `accountChanged`, the user confirmed: forget the Synchronization history of every
    * Watched Folder and bind the state to the signed-in Account.
@@ -366,6 +386,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("sign_in_with_api_key", { ...request });
+  }
+
+  signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in_with_api_token", { ...request });
   }
 
   async pickFolder(title: string): Promise<string | null> {

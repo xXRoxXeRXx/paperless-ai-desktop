@@ -42,7 +42,7 @@
 
   function submitSignIn(event: SubmitEvent) {
     event.preventDefault();
-    if (isNgx) return;
+    if (isNgx && controller.instance) void signIn.submitApiToken(controller.instance.url);
     else if (signIn.step === "code") void signIn.submitCode();
     else if (!controller.instance) return;
     else if (signIn.step === "apiKey") void signIn.submitApiKey(controller.instance.url);
@@ -133,14 +133,21 @@
     <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn} novalidate>
       <fieldset class="space-y-4" disabled={!controller.canSignIn} data-testid="sign-in-form">
         {#if isNgx}
-          <!-- Signing in with the token follows in US-008; until then the field only shows. -->
           <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_token_heading")}</legend>
-          <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_token_hint")}</p>
+          <p class="mb-4 text-[0.9rem] leading-relaxed text-muted" id="api-token-hint">{$_("signin_api_token_hint")}</p>
           <div>
             <label class="label" for="api-token">{$_("signin_api_token")}</label>
-            <input id="api-token" class="input font-mono" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <input
+              id="api-token"
+              class="input font-mono"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              aria-describedby="api-token-hint"
+              bind:value={signIn.apiToken}
+            />
           </div>
-          <button class="btn btn-primary w-full" type="submit" disabled>{$_("signin_submit")}</button>
         {:else if signIn.step === "password"}
           <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
           <div>
@@ -206,7 +213,7 @@
             <div class="alert alert-danger" role="alert" data-testid="sign-in-message">
               <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <div class="min-w-0 flex-1">
-                <div class="font-medium text-fg">{"text" in message ? message.text : $_(message.key)}</div>
+                <div class="font-medium text-fg">{"text" in message ? message.text : $_(message.key, { values: message.values })}</div>
                 {#if signIn.offersApiKey}
                   <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={() => signIn.useApiKey()}>
                     {$_("signin_use_api_key")}
@@ -218,7 +225,14 @@
         </div>
 
         {#if isNgx}
-          <!-- The token form above has its own button. -->
+          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitApiToken}>
+            {#if signIn.busy}
+              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+              {$_("signin_signing_in")}
+            {:else}
+              {$_("signin_submit")}
+            {/if}
+          </button>
         {:else if signIn.step === "password"}
           <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitPassword}>
             {#if signIn.busy}

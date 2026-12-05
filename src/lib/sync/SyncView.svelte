@@ -35,7 +35,16 @@
         {account.instanceUrl}
       </p>
       <div class="flex flex-wrap gap-1.5">
-        {#if syncStatus.archiveMode}
+        {#if syncStatus.instanceKind === "paperlessNgx"}
+          <span
+            class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
+            data-testid="account-mode"
+          >
+            {syncStatus.instanceVersion
+              ? $_("main_kind_ngx", { values: { version: syncStatus.instanceVersion } })
+              : $_("main_kind_ngx_unknown")}
+          </span>
+        {:else if syncStatus.archiveMode}
           <span
             class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
             data-testid="account-mode"

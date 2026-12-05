@@ -42,7 +42,7 @@ describe("AboutController", () => {
     expect(about.loaded).toBe(false);
     await about.load();
     expect(about.appVersion).toBe("0.1.0");
-    expect(about.instance).toEqual({ archiveMode: "builtin", version: "4.9.2" });
+    expect(about.instance).toEqual({ kind: null, archiveMode: "builtin", version: "4.9.2" });
     expect(about.loaded).toBe(true);
   });
 
@@ -167,6 +167,12 @@ describe("Settings account and Info", () => {
 
     await fireEvent.click(account.getByRole("button", { name: en.main_sign_out }));
     expect(onSignOut).toHaveBeenCalledOnce();
+  });
+
+  it("names Paperless-ngx with its version instead of an archive mode", async () => {
+    await locale.set("en");
+    await renderWith(signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" }));
+    expect(await screen.findByText("Paperless-ngx 3.5.1")).toBeInTheDocument();
   });
 
   it("says when the archive mode is not known yet, in German", async () => {

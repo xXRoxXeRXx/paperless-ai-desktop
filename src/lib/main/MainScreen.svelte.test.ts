@@ -143,6 +143,15 @@ describe("MainScreen", () => {
     expect(screen.queryByTestId("account-not-encrypted")).not.toBeInTheDocument();
   });
 
+  it("names Paperless-ngx with its version", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter({ instanceKind: "paperlessNgx", instanceVersion: "2.16.3" });
+    const ngx = { ...account, kind: "paperlessNgx" as const, instanceUrl: "https://ngx2.example" };
+    render(MainScreen, { account: ngx, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
+    expect(await screen.findByTestId("account-mode")).toHaveTextContent("Paperless-ngx 2.16.3");
+    expect(screen.getByTestId("account-instance")).toHaveTextContent("https://ngx2.example");
+  });
+
   it("shows Not encrypted for an http:// Instance and companion mode in German", async () => {
     await locale.set("de");
     const fake = new FakeDesktopAdapter({ archiveMode: "paperless" });

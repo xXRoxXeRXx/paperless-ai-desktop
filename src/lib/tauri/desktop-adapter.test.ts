@@ -300,9 +300,30 @@ describe("TauriDesktopAdapter", () => {
 
   it("fake takes archive mode and version from the Instance at sign-in", async () => {
     const fake = new FakeDesktopAdapter();
-    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: null, version: null });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: null, archiveMode: null, version: null });
     await fake.signIn({ url: "https://paperless.example", username: "anna", password: "correct horse", deviceName: "PC" });
-    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: "builtin", version: "4.9.0" });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: "paperlessAi", archiveMode: "builtin", version: "4.9.0" });
+  });
+
+  it("fake signs in to the demo Paperless-ngx servers with an API Token", async () => {
+    const fake = new FakeDesktopAdapter();
+    await expect(fake.signInWithApiToken({ url: "https://ngx3.example", apiToken: "wrong" })).resolves.toEqual({
+      kind: "failed", reason: "invalidToken", message: null,
+    });
+    await expect(fake.signInWithApiToken({ url: "https://ngxold.example", apiToken: "ngx_demo_anna" })).resolves.toEqual({
+      kind: "failed", reason: "ngxVersionTooOld", message: "2.15.3",
+    });
+    await expect(fake.signInWithApiToken({ url: "https://badhost.example", apiToken: "ngx_demo_anna" })).resolves.toEqual({
+      kind: "failed", reason: "hostNotAllowed", message: "badhost.example",
+    });
+    expect(fake.state.account).toBeNull();
+
+    await expect(fake.signInWithApiToken({ url: "ngx2.example/", apiToken: " ngx_demo_anna " })).resolves.toEqual({
+      kind: "signedIn",
+      account: { kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster" },
+    });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: "paperlessNgx", archiveMode: null, version: "2.16.3" });
+    expect(fake.state.binding).toEqual({ instanceUrl: "https://ngx2.example", userId: "3", kind: "paperlessNgx" });
   });
 
   it("lists, retries and reveals Failed Synchronizations through commands", async () => {
@@ -444,6 +465,8 @@ describe("TauriDesktopAdapter", () => {
   it("signs in with an API key through the sign_in_with_api_key command", async () => {
     tauri.invoke.mockResolvedValue({ kind: "failed", reason: "invalidKey", message: null });
     await new TauriDesktopAdapter().signInWithApiKey({ url: "https://x", apiKey: "pai_k" });
+    await new TauriDesktopAdapter().signInWithApiToken({ url: "https://x", apiToken: "tok" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_token", { url: "https://x", apiToken: "tok" });
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
   });
 

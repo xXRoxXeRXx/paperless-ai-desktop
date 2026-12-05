@@ -5,7 +5,9 @@ use crate::binding::{self, AccountStatus};
 use crate::credentials::CredentialStore;
 use crate::db;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
-use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient};
+use crate::instance::{
+    self, connect::InstanceCheck, HttpInstanceClient, InstanceKind, NgxInstanceClient,
+};
 use crate::instance_settings;
 use crate::locale::{self, CurrentLocale};
 use crate::preferences;
@@ -383,14 +385,15 @@ pub fn get_sync_status(app: AppHandle) -> SyncStatus {
     app.state::<SyncStatusBoard>().get()
 }
 
-/// Signs out (also to cancel signing in to a different Account): revokes the API Key on the
-/// Instance when it can be reached and removes it from the keyring. Watched Folders, Local Files
+/// Signs out (also to cancel signing in to a different Account): revokes the API Key on a
+/// Paperless-AI Instance when it can be reached and removes it from the keyring. A Paperless-ngx
+/// Instance is not asked at all: it has no API to revoke a token. Watched Folders, Local Files
 /// and the binding stay.
 #[tauri::command]
 pub async fn sign_out(app: AppHandle) -> Result<(), String> {
     let store = app.state::<SharedCredentialStore>().inner().clone();
     let client = match store.load() {
-        Ok(Some(stored)) => {
+        Ok(Some(stored)) if stored.kind == InstanceKind::PaperlessAi => {
             HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone())).ok()
         }
         _ => None,
@@ -451,6 +454,30 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
     check_binding(&app, outcome).await
 }
 
+/// Signs in to a Paperless-ngx Instance with an API Token the user pasted, after checking it with
+/// authenticated requests; stores the agreed API version and the Paperless-ngx version.
+#[tauri::command]
+pub async fn sign_in_with_api_token(
+    app: AppHandle,
+    url: String,
+    api_token: String,
+) -> SignInOutcome {
+    let url = match allowed_url(&url).await {
+        Ok(url) => url,
+        Err(outcome) => return outcome,
+    };
+    let Ok(client) = NgxInstanceClient::new(&url, &api_token) else {
+        return SignInOutcome::failed(SignInFailure::InvalidToken);
+    };
+    let store = app.state::<SharedCredentialStore>().inner().clone();
+    let (outcome, server) =
+        account::sign_in_with_api_token(&client, store.as_ref(), &url, &api_token).await;
+    if let (SignInOutcome::SignedIn { .. }, Some(server)) = (&outcome, server) {
+        instance_settings::store_ngx(&app.state::<SqlitePool>(), &server).await;
+    }
+    check_binding(&app, outcome).await
+}
+
 /// After a successful sign-in, re-reads what the Instance allows (FR-11: Office files), with the
 /// client that now holds the new API Key.
 async fn refresh_after_sign_in(
@@ -473,13 +500,27 @@ pub fn refresh_at_start(app: &AppHandle) {
         let Ok(Some(stored)) = store.load() else {
             return;
         };
-        let Ok(client) =
-            HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone()))
-        else {
-            return;
-        };
         let pool = app.state::<SqlitePool>();
-        instance_settings::refresh(&pool, &client).await;
+        match stored.kind {
+            InstanceKind::PaperlessAi => {
+                let Ok(client) =
+                    HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone()))
+                else {
+                    return;
+                };
+                instance_settings::refresh(&pool, &client).await;
+            }
+            InstanceKind::PaperlessNgx => {
+                let Ok(client) = NgxInstanceClient::new(&stored.instance_url, &stored.api_key)
+                else {
+                    return;
+                };
+                match client.connect().await {
+                    Ok(server) => instance_settings::store_ngx(&pool, &server).await,
+                    Err(error) => log::warn!("cannot read the Paperless-ngx version: {error}"),
+                }
+            }
+        }
         // The initial scan, with the Office setting just read. Not while the local state belongs
         // to another Account and the user has not decided yet.
         if let Ok(AccountStatus::SignedIn { .. }) =
@@ -519,8 +560,15 @@ async fn scan_all(app: &AppHandle) {
 /// A client for the stored Account, when the local state is bound to it; `None` when signed out
 /// or while the user has not decided about a different Account. Its checksum lookup reads the
 /// remote checksum index. The sync engine takes it as `Arc<dyn InstanceClient>` (an upcast).
+///
+/// `None` for a Paperless-ngx Account for now: the sync engine learns to work with it in the
+/// stories that follow (checksum lookup, waiting for the outcome); until then nothing may send
+/// Paperless-AI requests with its token.
 pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::PaperlessAiClient>> {
     let stored = app.state::<SharedCredentialStore>().load().ok()??;
+    if stored.kind != InstanceKind::PaperlessAi {
+        return None;
+    }
     let pool = app.state::<SqlitePool>();
     match binding::status_for(&pool, AccountSummary::from(&stored)).await {
         Ok(AccountStatus::SignedIn { .. }) => {}

@@ -168,6 +168,7 @@ pub fn run() {
             commands::sign_in,
             commands::sign_in_with_code,
             commands::sign_in_with_api_key,
+            commands::sign_in_with_api_token,
             commands::reset_sync_history,
             commands::sign_out,
             commands::list_watched_folders,

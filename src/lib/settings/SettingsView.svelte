@@ -35,6 +35,7 @@
   onMount(() => void about.load());
 
   const archiveMode = $derived(about.instance?.archiveMode ?? null);
+  const ngxVersion = $derived(about.instance?.kind === "paperlessNgx" ? (about.instance.version ?? "") : null);
 
   const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
   const parallelismOptions = Array.from(
@@ -86,6 +87,10 @@
           <dd class={value} data-testid="settings-account-mode">
             {#if !about.loaded}
               <span class="text-faint">…</span>
+            {:else if ngxVersion !== null}
+              <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
+                {ngxVersion ? $_("main_kind_ngx", { values: { version: ngxVersion } }) : $_("main_kind_ngx_unknown")}
+              </span>
             {:else if archiveMode}
               <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
                 {archiveMode === "builtin" ? $_("main_mode_builtin") : $_("main_mode_companion")}

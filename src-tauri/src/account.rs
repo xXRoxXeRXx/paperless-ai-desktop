@@ -1,11 +1,15 @@
 //! Signing in to an Instance: the device name the API Key is issued for, the password and
-//! two-factor steps, and saving the issued API Key in the credential store.
+//! two-factor steps, and saving the issued API Key in the credential store. A Paperless-ngx
+//! Instance signs in only with an API Token the user pasted.
 //!
 //! The password passes through here once and is never stored: only the API Key the Instance
-//! issues is saved.
+//! issues (or the API Token the user pasted) is saved.
 
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
-use crate::instance::{InstanceError, InstanceKind, PaperlessAiClient, SessionUser, SignInResult};
+use crate::instance::ngx::{NgxServer, NgxUser};
+use crate::instance::{
+    InstanceError, InstanceKind, NgxInstanceClient, PaperlessAiClient, SessionUser, SignInResult,
+};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -100,6 +104,12 @@ pub enum SignInFailure {
     NotPersonalKey,
     /// The API Key was issued but could not be saved in the OS keyring.
     KeyringUnavailable,
+    /// Paperless-ngx does not accept the pasted API Token (401).
+    InvalidToken,
+    /// Paperless-ngx is older than 2.16 (API 9). `message` names the version found.
+    NgxVersionTooOld,
+    /// Paperless-ngx refused the host name (`PAPERLESS_ALLOWED_HOSTS`). `message` names the host.
+    HostNotAllowed,
     /// Anything else.
     Other,
 }
@@ -250,6 +260,89 @@ async fn check_api_key(
     }
 }
 
+/// Signs in to a Paperless-ngx Instance with an API Token the user pasted. `client` must send
+/// `api_token`. The token is checked with authenticated requests (the API version, then the user
+/// it belongs to) before it is saved; nothing is ever revoked, because Paperless-ngx has no API for
+/// it. Answers the agreed server too, so the caller can store its version.
+pub async fn sign_in_with_api_token(
+    client: &NgxInstanceClient,
+    store: &dyn CredentialStore,
+    instance_url: &str,
+    api_token: &str,
+) -> (SignInOutcome, Option<NgxServer>) {
+    let result = check_api_token(client, store, instance_url, api_token).await;
+    log_outcome(instance_url, &result.0);
+    result
+}
+
+async fn check_api_token(
+    client: &NgxInstanceClient,
+    store: &dyn CredentialStore,
+    instance_url: &str,
+    api_token: &str,
+) -> (SignInOutcome, Option<NgxServer>) {
+    if api_token.trim().is_empty() {
+        return (SignInOutcome::failed(SignInFailure::InvalidToken), None);
+    }
+    let server = match client.connect().await {
+        Ok(server) => server,
+        Err(error) => return (ngx_failure(error), None),
+    };
+    let user = match client.current_user().await {
+        Ok(user) => user,
+        Err(error) => return (ngx_failure(error), None),
+    };
+    let NgxUser {
+        id,
+        username,
+        display_name,
+    } = user;
+    let account = StoredAccount {
+        kind: InstanceKind::PaperlessNgx,
+        instance_url: instance_url.to_owned(),
+        api_key: api_token.trim().to_owned(),
+        user_id: id.to_string(),
+        display_name: Some(display_name.unwrap_or(username)),
+    };
+    let outcome = match store.save(&account) {
+        Ok(()) => SignInOutcome::SignedIn {
+            account: AccountSummary::from(&account),
+        },
+        Err(error) => SignInOutcome::Failed {
+            reason: SignInFailure::KeyringUnavailable,
+            message: Some(error.to_string()),
+        },
+    };
+    (outcome, Some(server))
+}
+
+/// The sign-in failure for an error of the Paperless-ngx client.
+fn ngx_failure(error: InstanceError) -> SignInOutcome {
+    match error {
+        InstanceError::Unauthorized { .. } => SignInOutcome::failed(SignInFailure::InvalidToken),
+        InstanceError::NgxVersionTooOld {
+            api_version,
+            version,
+        } => SignInOutcome::Failed {
+            reason: SignInFailure::NgxVersionTooOld,
+            message: Some(version.unwrap_or_else(|| format!("API {api_version}"))),
+        },
+        InstanceError::HostNotAllowed { host } => SignInOutcome::Failed {
+            reason: SignInFailure::HostNotAllowed,
+            message: Some(host),
+        },
+        InstanceError::Network(_) | InstanceError::Server { .. } => {
+            SignInOutcome::failed(SignInFailure::Unreachable)
+        }
+        InstanceError::Forbidden { message, .. } => SignInOutcome::Failed {
+            reason: SignInFailure::Forbidden,
+            message: message.filter(|text| !text.trim().is_empty()),
+        },
+        InstanceError::RateLimited { .. } => SignInOutcome::failed(SignInFailure::RateLimited),
+        _ => SignInOutcome::failed(SignInFailure::Other),
+    }
+}
+
 /// How long signing out waits for the Instance before it goes on without it.
 pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -341,6 +434,147 @@ mod tests {
     use serde_json::json;
 
     const URL: &str = "https://paperless.example.com";
+
+    /// A Paperless-ngx server for the API Token sign-in: version headers on every authenticated
+    /// answer, `ui_settings` naming the user. Only `token` is accepted.
+    async fn ngx_server(api_version: u32, version: &str, token: &str) -> wiremock::MockServer {
+        use wiremock::matchers::{header, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/api/ui_settings/"))
+            .and(header("authorization", format!("Token {token}").as_str()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-api-version", api_version.to_string().as_str())
+                    .insert_header("x-version", version)
+                    .set_body_json(json!({
+                        "user": { "id": 3, "username": "anna", "first_name": "Anna", "last_name": "Muster" },
+                        "settings": {}
+                    })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/ui_settings/"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Token")
+                    .set_body_json(json!({ "detail": "Invalid token." })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn token_sign_in(
+        server: &wiremock::MockServer,
+        store: &MemoryStore,
+        token: &str,
+    ) -> (SignInOutcome, Option<NgxServer>) {
+        let client = NgxInstanceClient::new(&server.uri(), token).unwrap();
+        sign_in_with_api_token(&client, store, &server.uri(), token).await
+    }
+
+    #[tokio::test]
+    async fn api_token_sign_in_saves_a_paperless_ngx_account() {
+        for (api_version, version) in [(9, "2.16.3"), (10, "3.5.1")] {
+            let server = ngx_server(api_version, version, "tok-123").await;
+            let store = MemoryStore::default();
+
+            let (outcome, agreed) = token_sign_in(&server, &store, " tok-123 ").await;
+
+            assert_eq!(
+                outcome,
+                SignInOutcome::SignedIn {
+                    account: AccountSummary {
+                        kind: InstanceKind::PaperlessNgx,
+                        instance_url: server.uri(),
+                        user_id: "3".into(),
+                        display_name: "Anna Muster".into()
+                    }
+                }
+            );
+            let agreed = agreed.unwrap();
+            assert_eq!(agreed.api_version, api_version);
+            assert_eq!(agreed.version.as_deref(), Some(version));
+            let saved = store.load().unwrap().unwrap();
+            assert_eq!(saved.kind, InstanceKind::PaperlessNgx);
+            assert_eq!(saved.api_key, "tok-123");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_token_sign_in_reports_every_refusal() {
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = ngx_server(10, "3.5.1", "right").await;
+        let store = MemoryStore::default();
+        assert_eq!(
+            token_sign_in(&server, &store, "wrong").await.0,
+            SignInOutcome::failed(SignInFailure::InvalidToken)
+        );
+        assert_eq!(
+            token_sign_in(&server, &store, "   ").await.0,
+            SignInOutcome::failed(SignInFailure::InvalidToken)
+        );
+
+        let old = ngx_server(8, "2.15.3", "tok").await;
+        assert_eq!(
+            token_sign_in(&old, &store, "tok").await.0,
+            SignInOutcome::Failed {
+                reason: SignInFailure::NgxVersionTooOld,
+                message: Some("2.15.3".into())
+            }
+        );
+
+        let refusing = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(400).set_body_string(
+                "<html><title>Bad Request (400)</title><h1>Bad Request (400)</h1></html>",
+            ))
+            .mount(&refusing)
+            .await;
+        assert_eq!(
+            token_sign_in(&refusing, &store, "tok").await.0,
+            SignInOutcome::Failed {
+                reason: SignInFailure::HostNotAllowed,
+                message: Some("127.0.0.1".into())
+            }
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let client = NgxInstanceClient::new(&address, "tok").unwrap();
+        assert_eq!(
+            sign_in_with_api_token(&client, &store, &address, "tok")
+                .await
+                .0,
+            SignInOutcome::failed(SignInFailure::Unreachable)
+        );
+
+        assert!(store.load().unwrap().is_none(), "nothing was saved");
+    }
+
+    #[tokio::test]
+    async fn api_token_sign_in_without_a_keyring_keeps_the_token_valid() {
+        let server = ngx_server(10, "3.5.1", "tok").await;
+        let client = NgxInstanceClient::new(&server.uri(), "tok").unwrap();
+        let (outcome, _) =
+            sign_in_with_api_token(&client, &BrokenStore, &server.uri(), "tok").await;
+        assert!(matches!(
+            outcome,
+            SignInOutcome::Failed {
+                reason: SignInFailure::KeyringUnavailable,
+                ..
+            }
+        ));
+        // Only the version check and the user were asked: no request revokes anything.
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
 
     fn password<'a>(username: &'a str, password: &'a str) -> Credentials<'a> {
         Credentials::Password { username, password }

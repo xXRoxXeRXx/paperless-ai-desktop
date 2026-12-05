@@ -81,6 +81,35 @@ describe("ConnectScreen", () => {
     expect(within(form).getAllByRole("button", { name: en.signin_submit })).toHaveLength(1);
   });
 
+  it("signs in to Paperless-ngx with the API token and shows a refused token", async () => {
+    const { signedIn } = setup();
+    await checkAddress("ngx3.example");
+    const submit = screen.getByRole("button", { name: en.signin_submit });
+    expect(submit).toBeDisabled();
+
+    await fireEvent.input(screen.getByLabelText(en.signin_api_token), { target: { value: "wrong" } });
+    await fireEvent.click(submit);
+    expect(await screen.findByTestId("sign-in-message")).toHaveTextContent(en.signin_error_invalid_token);
+
+    await fireEvent.input(screen.getByLabelText(en.signin_api_token), { target: { value: "ngx_demo_anna" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
+    expect(signedIn.mock.calls[0][0]).toMatchObject({ kind: "signedIn", account: { kind: "paperlessNgx" } });
+  });
+
+  it("names a too old Paperless-ngx in German", async () => {
+    await locale.set("de");
+    setup();
+    await fireEvent.input(screen.getByLabelText(de.connect_url_label), { target: { value: "ngxold.example" } });
+    await fireEvent.click(screen.getByRole("button", { name: de.connect_check }));
+    await screen.findByTestId("connect-message");
+    await fireEvent.input(screen.getByLabelText(de.signin_api_token), { target: { value: "ngx_demo_anna" } });
+    await fireEvent.click(screen.getByRole("button", { name: de.signin_submit }));
+    expect(await screen.findByTestId("sign-in-message")).toHaveTextContent(
+      "Paperless-ngx 2.16 oder neuer ist erforderlich (gefunden: 2.15.3).",
+    );
+  });
+
   it("points Companion Mode to Paperless-ngx without offering sign-in", async () => {
     setup();
     await checkAddress("companion.example");

@@ -12,8 +12,8 @@ export type SignInStep = "password" | "code" | "apiKey";
 /** The device name the Instance accepts at most. */
 export const DEVICE_NAME_MAX_LENGTH = 60;
 
-/** A message under the sign-in form: the Instance's own text, or an i18n key. */
-export type SignInMessage = { text: string } | { key: string };
+/** A message under the sign-in form: the Instance's own text, or an i18n key with its values. */
+export type SignInMessage = { text: string } | { key: string; values?: Record<string, string> };
 
 /** Failures where the Instance's own message says best what went wrong. */
 const SERVER_TEXT: ReadonlySet<SignInFailure> = new Set([
@@ -36,7 +36,16 @@ const FAILURE_KEYS: Record<SignInFailure, string> = {
   invalidKey: "signin_error_invalid_key",
   notPersonalKey: "signin_error_not_personal_key",
   keyringUnavailable: "signin_error_keyring_unavailable",
+  invalidToken: "signin_error_invalid_token",
+  ngxVersionTooOld: "signin_error_ngx_version_too_old",
+  hostNotAllowed: "signin_error_host_not_allowed",
   other: "signin_error_other",
+};
+
+/** Failures whose `message` fills a value of the i18n text instead of replacing it. */
+const MESSAGE_VALUES: Partial<Record<SignInFailure, string>> = {
+  ngxVersionTooOld: "found",
+  hostNotAllowed: "host",
 };
 
 /**
@@ -50,6 +59,8 @@ export class SignInController {
   deviceName = $state("");
   code = $state("");
   apiKey = $state("");
+  /** The pasted Paperless-ngx API Token; kept only until the request is answered. */
+  apiToken = $state("");
   busy = $state(false);
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
 
@@ -88,6 +99,10 @@ export class SignInController {
     return !this.busy && this.apiKey.trim() !== "";
   }
 
+  get canSubmitApiToken(): boolean {
+    return !this.busy && this.apiToken.trim() !== "";
+  }
+
   /** The Instance refuses password sign-in: offer the API Key instead. */
   get offersApiKey(): boolean {
     return this.step === "password" && this.failure?.reason === "passwordLoginDisabled";
@@ -97,6 +112,8 @@ export class SignInController {
     const failure = this.failure;
     if (!failure) return null;
     if (failure.message && SERVER_TEXT.has(failure.reason)) return { text: failure.message };
+    const value = MESSAGE_VALUES[failure.reason];
+    if (value) return { key: FAILURE_KEYS[failure.reason], values: { [value]: failure.message ?? "?" } };
     return { key: FAILURE_KEYS[failure.reason] };
   }
 
@@ -137,6 +154,13 @@ export class SignInController {
     if (outcome) this.#apply(outcome);
   }
 
+  /** Signs in to the Paperless-ngx Instance at `url` with the pasted API Token. */
+  async submitApiToken(url: string): Promise<void> {
+    if (!this.canSubmitApiToken) return;
+    const outcome = await this.#run(() => this.#adapter.signInWithApiToken({ url, apiToken: this.apiToken }));
+    if (outcome) this.#apply(outcome);
+  }
+
   /** Switches to pasting an API Key. */
   useApiKey(): void {
     this.backToPassword();
@@ -156,6 +180,7 @@ export class SignInController {
     this.password = "";
     this.code = "";
     this.apiKey = "";
+    this.apiToken = "";
     this.#ticket = null;
     this.failure = null;
   }
