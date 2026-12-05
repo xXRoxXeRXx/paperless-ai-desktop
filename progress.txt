@@ -219,3 +219,10 @@ The v1 log (US-001 to US-044 of the sync client) is in archive/2026-12-05-deskto
 - Browser check (Playwright, scratchpad ui_us016.py): `switched.example` + anna -> start check message in light/dark, en/de, no mode chip; button -> connect screen; ngx3 + ngx_demo_anna -> reset question.
 - Files: src-tauri/migrations/0009_drop_companion_warning.sql, src-tauri/src/{commands.rs, lib.rs, instance_settings.rs, remote_index.rs, account.rs, file_types.rs, tray.rs, instance/{fake.rs, types.rs, http.rs, connect.rs, error.rs, ngx/tasks.rs}, db/{local_files.rs, activity.rs}, sync/{decide.rs, process.rs, queue_runner.rs, status.rs}, hashing.rs, scanner.rs, watched_folders/mod.rs}, src/lib/{folders/*, sync/*, activity/*, settings/*, main/MainScreen.svelte.test.ts, connect/*.test.ts, tauri/*, i18n/{en,de}.json, i18n/terms.md, update/release-workflow.test.ts}.
 ---
+
+## 2026-12-05 – US-017 Documentation for both kinds of Instance
+- README rewritten for both kinds: requirements table (Paperless-AI >= 4.9.0 Built-in Archive, Paperless-ngx >= 2.16, Document Versions from 3.0), Companion Mode users connect to their Paperless-ngx, PAPERLESS_ALLOWED_HOSTS hint, file types per kind (Tika setting for Paperless-ngx), API Token from My Profile, outcome waiting, sign-out keeps the token valid, moving from Companion Mode (reset question, Duplicates afterwards), "Duplicates on Paperless-ngx" with the PAPERLESS_CONSUMER_DELETE_DUPLICATES=true recommendation and the US-013 crash gap; developer section names both APIs, ADR-0004 and the new PRD (upstream issues #1080-#1082 still linked, the README test requires them).
+- terms.md: Paperless-AI-Instanz, Paperless-ngx-Instanz, API-Token (das), Duplicate Copy = "Kopie".
+- release-workflow.test.ts checks the new README content. CLAUDE.md: the "US-016 removes Companion Mode" note now describes what is left (detection and start check).
+- Files: README.md, CLAUDE.md, src/lib/i18n/terms.md, src/lib/update/release-workflow.test.ts.
+---

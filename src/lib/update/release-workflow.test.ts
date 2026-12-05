@@ -74,6 +74,15 @@ describe("README", () => {
     expect(readme).toContain("PAPERLESS_CONSUMER_DELETE_DUPLICATES=true");
   });
 
+  it("explains both kinds of Instance", () => {
+    expect(readme).toContain("**2.16 or newer**");
+    expect(readme).toContain("From 3.0");
+    expect(readme).toContain("**My Profile**");
+    expect(readme).toContain("**API Auth Token**");
+    expect(readme).toContain("**Paperless-AI in Companion Mode**");
+    expect(readme).toContain("**Known gap after a crash.**");
+  });
+
   it("links the glossary, the ADRs and the upstream issues", () => {
     expect(readme).toContain("](GLOSSARY.md)");
     expect(readme).toContain("](docs/adr/)");

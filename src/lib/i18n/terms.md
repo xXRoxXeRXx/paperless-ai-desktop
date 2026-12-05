@@ -5,15 +5,19 @@ The German UI uses exactly these words for the terms in [GLOSSARY.md](../../../G
 | Glossary term | German UI word | Notes |
 |---|---|---|
 | Instance | Instanz | Mobile app. "Paperless-AI-Instanz" where the product needs naming. Not "Server". |
+| Paperless-AI Instance | Paperless-AI-Instanz | Mostly just "Paperless-AI": the product name stays as it is. |
+| Paperless-ngx Instance | Paperless-ngx-Instanz | Mostly just "Paperless-ngx": the product name stays as it is in both languages. |
 | Built-in Archive | Integriertes Archiv | Mobile app (`archiveModeBuiltIn`). |
 | Account | Konto | Mobile app. |
 | API Key | API-Schlüssel | Mobile app. Not "Token". |
+| API Token | API-Token | Neuter: "das API-Token". Paperless-ngx's own field is "API-Auth-Token" ("Mein Profil"). Not "API-Schlüssel". |
 | Document | Dokument | Mobile app. Plural "Dokumente". |
 | Library | Bibliothek | Mobile app. |
 | Local File | Lokale Datei | Plural "lokale Dateien"; lower-case "lokale" inside a sentence. |
 | Linked Document | Verknüpftes Dokument | |
 | Document Version | Dokumentversion | Plural "Dokumentversionen". |
 | Duplicate | Duplikat | Plural "Duplikate". |
+| Duplicate Copy | Kopie | In context: "Paperless-ngx hat eine Kopie behalten (#…)". Not "Duplikat" (that is the Local File's state) and not "zweites Dokument". |
 | Processing Status | Verarbeitungsstatus | Mobile app. States: ausstehend, verarbeitet, fehlgeschlagen, übersprungen. |
 | Watched Folder | Überwachter Ordner | Plural "überwachte Ordner"; lower-case "überwachte" inside a sentence. |
 | Synchronization | Synchronisierung | Verb "synchronisieren". Not "Backup" or "Import". |

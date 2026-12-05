@@ -1,24 +1,34 @@
 # Paperless-AI Desktop
 
-A desktop app for Windows, macOS and Linux that brings your local documents into [Paperless-AI](https://github.com/clusterzx/paperless-ai).
+A desktop app for Windows, macOS and Linux that brings your local documents into your archive: [Paperless-AI](https://github.com/clusterzx/paperless-ai) with its Built-in Archive, or [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx).
 
-You pick one or more **Watched Folders**. The app finds every supported file in them, keeps watching for new and changed files, and uploads each one to your Paperless-AI server. It runs in the system tray, starts with your computer and updates itself.
+You pick one or more **Watched Folders**. The app finds every supported file in them, keeps watching for new and changed files, and uploads each one to your server. It runs in the system tray, starts with your computer and updates itself.
 
-- **One-way.** Files go from your computer to Paperless-AI, never back.
-- **Your files stay untouched.** The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in Paperless-AI.
-- **No double uploads.** A file the archive already holds is recorded as a Duplicate and not uploaded again (see [Companion Mode](#companion-mode-and-duplicates) for the exception). The app also survives crashes, network drops and restarts without uploading a file twice.
-- **Changed files** become a new Document Version of the Document they were uploaded as (Built-in Archive only).
+- **One-way.** Files go from your computer to the archive, never back.
+- **Your files stay untouched.** The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
+- **No double uploads.** Before uploading, the app asks the archive whether it already holds the file. If it does, the file is recorded as a Duplicate and not uploaded. The app also survives crashes, network drops and restarts; see [Duplicates on Paperless-ngx](#duplicates-on-paperless-ngx) for the one gap.
+- **Changed files** become a new Document Version of the Document they were uploaded as (Paperless-AI, and Paperless-ngx 3.0 or newer).
 - German and English, light and dark mode.
 
 ## Requirements
 
-- A Paperless-AI server (the "Instance"), **version 4.9.0 or newer**. Both archive modes work:
-  - **Built-in Archive**: Paperless-AI keeps the documents itself.
-  - **Companion Mode**: Paperless-AI forwards uploads to Paperless-ngx.
-- An account on that server, or a personal API Key (Paperless-AI → Settings → API keys).
-- `https://` for the server address. Plain `http://` is accepted only for addresses in your home network (for example `192.168.x.x`, `nas.local`, `localhost`); the app then shows a "Not encrypted" note.
+One of these servers (the "Instance"):
 
-Supported files: PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP), text (TXT, Markdown, CSV, TSV), HTML and e-mail (EML). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) are uploaded when the server has Office documents turned on. Hidden and temporary files (`~$*`, `*.tmp`, `*.part`, `Thumbs.db`) are skipped, and each Watched Folder can exclude more with Exclusion Patterns.
+| Server | Version | Sign-in | Document Versions |
+|---|---|---|---|
+| **Paperless-AI** with its Built-in Archive | **version 4.9.0 or newer** | User name and password (with two-factor code), or a personal API Key | Yes |
+| **Paperless-ngx** | **2.16 or newer** | API Token | From 3.0 |
+
+- **Paperless-AI in Companion Mode** (its documents live in Paperless-ngx): connect the app to that **Paperless-ngx** instead, with an API Token. Paperless-AI still processes the documents, as it does with every upload to Paperless-ngx. If you enter the Paperless-AI address, the app tells you so.
+- `https://` for the server address. Plain `http://` is accepted only for addresses in your home network (for example `192.168.x.x`, `nas.local`, `localhost`); the app then shows a "Not encrypted" note.
+- Paperless-ngx 3.5 and newer answer only to the host names in `PAPERLESS_ALLOWED_HOSTS`. If the app reports that Paperless-ngx refuses the address, add the host name you entered there.
+
+### Supported files
+
+- **Paperless-AI:** PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP), text (TXT, Markdown, CSV, TSV), HTML and e-mail (EML). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) are uploaded when the server has Office documents turned on.
+- **Paperless-ngx:** PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP, HEIC) and text (TXT, Markdown, CSV). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) and e-mail (EML) need Tika in Paperless-ngx (`PAPERLESS_TIKA_ENABLED`); turn on **Settings → Account → Tika is enabled in Paperless-ngx** in the app to have them uploaded.
+
+Hidden and temporary files (`~$*`, `*.tmp`, `*.part`, `Thumbs.db`) are skipped, and each Watched Folder can exclude more with Exclusion Patterns.
 
 ## Install
 
@@ -67,37 +77,44 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 
 ## Getting started
 
-1. Enter the address of your Paperless-AI server. The app checks the version and shows the archive mode.
-2. Sign in with your user name and password (and the two-factor code, if you use one), or paste a personal API Key. The app keeps only an API Key, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
+1. Enter the address of your server. The app finds out whether it is Paperless-AI or Paperless-ngx and checks the version.
+2. Sign in:
+   - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key (Paperless-AI → Settings → API keys).
+   - **Paperless-ngx:** paste your API Token. In Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
+
+   The app keeps only the API Key or API Token, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
 3. Add one or more Watched Folders. The first scan uploads what is not in the archive yet; after that, new and changed files are picked up within seconds.
 
-The main window shows the sync status, files that could not be synchronized (with the reason, **Retry** and **Show in folder**) and the activity of the last 500 files. Synchronization can be paused from the window or the tray icon.
+The main window shows the sync status, files that could not be synchronized (with the reason, **Retry** and **Show in folder**) and the activity of the last 500 files, with a link to each Document. Synchronization can be paused from the window or the tray icon.
 
-## Companion Mode and duplicates
+On Paperless-ngx, a file counts as synchronized only once Paperless-ngx has reported that it stored the file. Until then it stays in the queue; if Paperless-ngx refuses it, the reason appears among the files that could not be synchronized.
 
-In Companion Mode the server cannot yet tell the app which files the archive already holds ([clusterzx/paperless-ai#1080](https://github.com/clusterzx/paperless-ai/issues/1080)). The app therefore uploads every file it has not uploaded itself. A file that is already in Paperless-ngx, for example from an earlier import, is added a second time: Paperless-ngx 3.0 and newer keeps duplicates by default and only marks them.
+Signing out of Paperless-ngx removes the API Token from this computer, but the token stays valid in Paperless-ngx. To revoke it, generate a new one in **My Profile**.
 
-To have Paperless-ngx reject duplicates instead, set this in its configuration:
+### Moving from Paperless-AI in Companion Mode
+
+If the Paperless-AI you are signed in to switches to Companion Mode, the app stops synchronizing and asks you to sign in to your Paperless-ngx. Because that is a different Account, the app asks whether to reset the sync history. After the reset, every file is checked again: files already in Paperless-ngx are recorded as Duplicates, not uploaded a second time.
+
+## Duplicates on Paperless-ngx
+
+Paperless-ngx 3.0 and newer keep a file that is already in the archive as a second Document and only mark it as a duplicate (a Duplicate Copy). The app checks before uploading, so this happens only for files that reach Paperless-ngx some other way, or in the gap below. When it does, the activity list says "Paperless-ngx kept a copy" with a link to it. The app never deletes the copy.
+
+To have Paperless-ngx reject duplicates instead, set this in its configuration (recommended):
 
 ```
 PAPERLESS_CONSUMER_DELETE_DUPLICATES=true
 ```
 
-The app shows this warning when you add a Watched Folder in Companion Mode.
-
-Other Companion Mode limits, until the server supports them:
-
-- The server only reports that an upload was forwarded, not whether Paperless-ngx stored it, so there is no link to the Document in the activity list ([#1081](https://github.com/clusterzx/paperless-ai/issues/1081)).
-- A changed file becomes a new Document instead of a new Document Version ([#1082](https://github.com/clusterzx/paperless-ai/issues/1082)).
+**Known gap after a crash.** Paperless-ngx has no way to make an upload safe to repeat. If the app crashes or the connection drops after a file was sent but before Paperless-ngx answered, the app asks Paperless-ngx for the file's checksum before sending it again. A file that Paperless-ngx is still consuming cannot be found yet, so in that window it can be uploaded a second time (on 3.x it then ends up as a Duplicate Copy). The setting above prevents the second Document. Paperless-AI's Built-in Archive does not have this gap.
 
 ## For developers
 
-Tauri 2 with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + Tailwind 4 frontend (`src/`). The app talks only to the Paperless-AI API, never to Paperless-ngx directly.
+Tauri 2 with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + Tailwind 4 frontend (`src/`). For one Account the app talks to exactly one API: a Paperless-AI Instance's `/api/*`, or a Paperless-ngx Instance's `/api/*` with an API Token.
 
-- [GLOSSARY.md](GLOSSARY.md): the words used in code, UI and docs (Instance, Watched Folder, Local File, Duplicate, Document Version, …).
-- [docs/adr/](docs/adr/): architecture decisions.
-- [tasks/prd-desktop-sync-client-v1.md](tasks/prd-desktop-sync-client-v1.md): scope and acceptance criteria of v1.
-- Upstream issues the app works around: [clusterzx/paperless-ai#1080](https://github.com/clusterzx/paperless-ai/issues/1080) (checksums in Companion Mode), [#1081](https://github.com/clusterzx/paperless-ai/issues/1081) (outcome of forwarded uploads), [#1082](https://github.com/clusterzx/paperless-ai/issues/1082) (Document Versions in Companion Mode).
+- [GLOSSARY.md](GLOSSARY.md): the words used in code, UI and docs (Instance, Watched Folder, Local File, Duplicate, Duplicate Copy, Document Version, …).
+- [docs/adr/](docs/adr/): architecture decisions; [ADR-0004](docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) explains why the app talks to Paperless-ngx directly instead of through Paperless-AI in Companion Mode.
+- [tasks/prd-paperless-ngx-instance.md](tasks/prd-paperless-ngx-instance.md) and [tasks/prd-desktop-sync-client-v1.md](tasks/prd-desktop-sync-client-v1.md): scope and acceptance criteria.
+- Companion Mode gaps upstream, which led to ADR-0004: [clusterzx/paperless-ai#1080](https://github.com/clusterzx/paperless-ai/issues/1080) (no checksums), [#1081](https://github.com/clusterzx/paperless-ai/issues/1081) (no outcome of forwarded uploads), [#1082](https://github.com/clusterzx/paperless-ai/issues/1082) (no Document Versions).
 
 Prerequisites: Node.js 22, Rust stable and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS.
 

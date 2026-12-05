@@ -282,8 +282,8 @@
         "Typecheck passes"
       ],
       "priority": 17,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Done. Not re-checked against a live Paperless-ngx UI: the My Profile / API Auth Token wording follows the app's own hint text."
     }
   ]
 }

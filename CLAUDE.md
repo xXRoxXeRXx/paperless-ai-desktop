@@ -31,7 +31,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 - Paperless-ngx ≥ 3.0 keeps duplicates by default (a Duplicate Copy, flagged in `duplicate_documents`) unless `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`.
 - There is no `Idempotency-Key` and no API to revoke a token. Since 3.5, a host outside `PAPERLESS_ALLOWED_HOSTS` answers 400.
 
-Until the stories of the Paperless-ngx PRD are done, the code still contains the v1 Companion Mode handling (`ArchiveMode::Paperless`, `forwarded`, the warning). US-016 removes it.
+Companion Mode is only detected: the connect check refuses it, and the start check (`SyncStatus::CompanionMode`) stops Synchronization for a stored Paperless-AI Account whose session now reports it.
 
 ## Reference code
 
