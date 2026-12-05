@@ -281,7 +281,7 @@ mod tests {
     use crate::db::{folders, local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
-    use crate::instance::{ArchiveMode, ChecksumKind, PaperlessAiClient};
+    use crate::instance::{ArchiveMode, Capabilities, ChecksumKind, PaperlessAiClient};
     use crate::sync::decide;
     use std::fs;
 
@@ -343,14 +343,31 @@ mod tests {
             local_files::get(&self.pool, id).await.unwrap().unwrap()
         }
 
-        /// Decides against the stored index and processes, as the queue runner will.
+        /// Decides against the stored index and processes, as the queue runner does.
         async fn sync(&self, file: &LocalFile, hash: &FileHash) -> Processed {
             let mode = self.fake.get_session().await.unwrap().archive.unwrap().mode;
-            let found =
-                crate::db::remote_checksums::find_document_by_sha256(&self.pool, &hash.sha256)
-                    .await
-                    .unwrap();
-            let action = decide(Some(file), &hash.sha256, mode, |_| found);
+            let capabilities = match mode {
+                ArchiveMode::Builtin => Capabilities::BUILTIN_ARCHIVE,
+                ArchiveMode::Paperless => Capabilities {
+                    document_versions: false,
+                    checksum: ChecksumKind::None,
+                    libraries: false,
+                },
+            };
+            let checksums = decide::Checksums {
+                sha256: &hash.sha256,
+                md5: hash.md5.as_deref(),
+            };
+            let pool = self.pool.clone();
+            let action = decide(Some(file), checksums, capabilities, |sha256| async move {
+                Ok(
+                    crate::db::remote_checksums::find_document_by_sha256(&pool, &sha256)
+                        .await
+                        .unwrap(),
+                )
+            })
+            .await
+            .unwrap();
             self.run(file, hash, action).await
         }
 

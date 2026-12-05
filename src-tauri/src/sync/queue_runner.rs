@@ -18,12 +18,12 @@ use super::control::SyncControl;
 use super::progress::{ProgressSink, ProgressTracker};
 use super::retry::{backoff, Interruption};
 use super::status::{SyncStatus, SyncStatusBoard};
-use super::{decide, process, Processed};
-use crate::db::{
-    folders, local_files, local_files::LocalFile, now_ms, remote_checksums, settings, sync_state,
+use super::{decide, process, Checksums, Processed};
+use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
+use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
+use crate::instance::{
+    ArchiveMode, Capabilities, ChecksumKind, InstanceClient, InstanceError, InstanceKind,
 };
-use crate::hashing::{absolute_path, HashError, Hasher};
-use crate::instance::{ArchiveMode, InstanceClient, InstanceError};
 use crate::instance_settings;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
 use sqlx::SqlitePool;
@@ -138,7 +138,7 @@ enum FileOutcome {
 /// cannot be reached.
 pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::Error> {
     let pool = &context.pool;
-    let Some(mode) = instance_settings::archive_mode(pool).await else {
+    let Some(capabilities) = capabilities(context).await else {
         return Ok(RunOutcome::ArchiveModeUnknown);
     };
     let progress = ProgressTracker::new(context.progress.clone());
@@ -168,16 +168,37 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
             started = true;
             let due = usize::try_from(due).unwrap_or_default();
             log::info!(
-                "Synchronization started: {} due ({mode:?} archive)",
+                "Synchronization started: {} due ({capabilities:?})",
                 counted(due, "Local File", "Local Files")
             );
         }
 
-        if let Some(error) = run_block(context, &progress, mode, block, &mut summary).await? {
+        if let Some(error) =
+            run_block(context, &progress, capabilities, block, &mut summary).await?
+        {
             progress.idle();
             log::warn!("Synchronization interrupted ({error}): {summary}");
             return Ok(RunOutcome::Interrupted(error, summary));
         }
+    }
+}
+
+/// What the Instance offers this run: the client's capabilities, as the stored settings confirm
+/// them. `None` while a Paperless-AI Instance's archive mode is not known yet. Companion Mode has
+/// neither a checksum lookup nor Document Versions (removed with Companion Mode in US-016).
+async fn capabilities(context: &QueueContext) -> Option<Capabilities> {
+    let pool = &context.pool;
+    match instance_settings::archive_mode(pool).await {
+        Some(ArchiveMode::Builtin) => Some(context.client.capabilities()),
+        Some(ArchiveMode::Paperless) => Some(Capabilities {
+            document_versions: false,
+            checksum: ChecksumKind::None,
+            libraries: false,
+        }),
+        None if instance_settings::kind(pool).await == Some(InstanceKind::PaperlessNgx) => {
+            Some(context.client.capabilities())
+        }
+        None => None,
     }
 }
 
@@ -187,7 +208,7 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
 async fn run_block(
     context: &QueueContext,
     progress: &ProgressTracker,
-    mode: ArchiveMode,
+    capabilities: Capabilities,
     block: Vec<LocalFile>,
     summary: &mut RunSummary,
 ) -> Result<Option<InstanceError>, sqlx::Error> {
@@ -218,7 +239,7 @@ async fn run_block(
             running.spawn(async move {
                 let _tracked = tracked;
                 progress.started(&file.relative_path);
-                let outcome = process_file(&context, mode, &folder_path, &file).await;
+                let outcome = process_file(&context, capabilities, &folder_path, &file).await;
                 log_outcome(&folder_path, &file, &outcome);
                 let uploaded = match &outcome {
                     Ok(FileOutcome::Processed(Processed::Synchronized { .. }, bytes)) => *bytes,
@@ -262,7 +283,7 @@ async fn run_block(
 /// Hash -> decide -> process for one Local File.
 async fn process_file(
     context: &QueueContext,
-    mode: ArchiveMode,
+    capabilities: Capabilities,
     folder_path: &str,
     file: &LocalFile,
 ) -> Result<FileOutcome, sqlx::Error> {
@@ -272,7 +293,7 @@ async fn process_file(
         return Ok(FileOutcome::Deferred);
     }
     let cancel = context.cancellations.token(file.watched_folder_id);
-    let checksum = context.client.capabilities().checksum;
+    let checksum = capabilities.checksum;
     let hash = match context
         .hasher
         .hash_of(pool, folder_path, file, checksum, &cancel)
@@ -310,13 +331,35 @@ async fn process_file(
     let Some(row) = local_files::get(pool, file.id).await? else {
         return Ok(FileOutcome::Cancelled);
     };
-    let found = match mode {
-        ArchiveMode::Builtin => {
-            remote_checksums::find_document_by_sha256(pool, &hash.sha256).await?
-        }
-        ArchiveMode::Paperless => None,
+    let checksums = Checksums {
+        sha256: &hash.sha256,
+        md5: hash.md5.as_deref(),
     };
-    let action = decide(Some(&row), &hash.sha256, mode, |_| found);
+    let client = context.client.clone();
+    let decided = decide(Some(&row), checksums, capabilities, |checksum| async move {
+        client.find_document_by_checksum(&checksum).await
+    })
+    .await;
+    let action = match decided {
+        Ok(action) => action,
+        // The lookup did not answer: never upload without it. Offline, 429 and 401 stop the run
+        // like a failed upload; anything else puts the file aside with the back-off.
+        Err(error) if Interruption::of(&error).is_some() => {
+            return lookup_interrupted(pool, folder_path, &row, &hash, error).await;
+        }
+        Err(error) => {
+            let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
+            let wait = backoff(failures);
+            log::warn!(
+                "{}: checksum lookup failed, retry in {} s: {error}",
+                absolute_path(folder_path, &file.relative_path).display(),
+                wait.as_secs()
+            );
+            let reason = format!("The Instance could not be asked for this file: {error}");
+            local_files::schedule_retry(pool, file.id, later(wait), &reason).await?;
+            return Ok(FileOutcome::Deferred);
+        }
+    };
     let processed = process(
         pool,
         context.client.as_ref(),
@@ -346,6 +389,31 @@ async fn process_file(
     }
     Ok(FileOutcome::Processed(
         processed,
+        u64::try_from(hash.size).unwrap_or_default(),
+    ))
+}
+
+/// A checksum lookup that did not get through (offline, 429, 401): handled like an upload that
+/// did not, so the file is due again after the back-off and the run stops.
+async fn lookup_interrupted(
+    pool: &SqlitePool,
+    folder_path: &str,
+    row: &LocalFile,
+    hash: &FileHash,
+    error: InstanceError,
+) -> Result<FileOutcome, sqlx::Error> {
+    if Interruption::of(&error) == Some(Interruption::Offline) {
+        let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
+        let wait = backoff(failures);
+        log::info!(
+            "{}: checksum lookup offline, retry {failures} in {} s",
+            absolute_path(folder_path, &row.relative_path).display(),
+            wait.as_secs()
+        );
+        local_files::schedule_retry(pool, row.id, later(wait), &error.to_string()).await?;
+    }
+    Ok(FileOutcome::Processed(
+        Processed::Interrupted(error),
         u64::try_from(hash.size).unwrap_or_default(),
     ))
 }
@@ -507,7 +575,7 @@ where
 mod tests {
     use super::*;
     use crate::db::{local_files::LocalFileState, test_pool, to_ms};
-    use crate::instance::fake::{CallKind, FakeInstance};
+    use crate::instance::fake::{Call, CallKind, FakeInstance};
     use crate::instance::PaperlessAiClient;
     use crate::sync::progress::SyncProgress;
     use std::fs;
@@ -531,10 +599,18 @@ mod tests {
             let folder_id = folders::add_folder(&pool, &dir.path().display().to_string(), None)
                 .await
                 .unwrap();
-            let mode = fake.get_session().await.unwrap().archive.unwrap().mode;
-            settings::set(&pool, instance_settings::ARCHIVE_MODE_SETTING, &Some(mode))
-                .await
-                .unwrap();
+            match fake.get_session().await {
+                Ok(session) => {
+                    let mode = session.archive.unwrap().mode;
+                    settings::set(&pool, instance_settings::ARCHIVE_MODE_SETTING, &Some(mode))
+                        .await
+                        .unwrap();
+                }
+                // A Paperless-ngx Instance has no session; the sign-in stored its kind.
+                Err(_) => {
+                    instance_settings::store_kind(&pool, InstanceKind::PaperlessNgx, None).await
+                }
+            }
             Self {
                 dir,
                 pool,
@@ -741,6 +817,135 @@ mod tests {
             .await
             .iter()
             .all(|row| row.state == LocalFileState::Synchronized && row.task_id.is_some()));
+    }
+
+    fn md5_hex(content: &[u8]) -> String {
+        format!("{:x}", <md5::Md5 as md5::Digest>::digest(content))
+    }
+
+    fn sha256_hex(content: &[u8]) -> String {
+        format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(content))
+    }
+
+    /// The checksums the fake was asked for, in order.
+    fn lookups(fake: &FakeInstance) -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::FindDocumentByChecksum { checksum } => Some(checksum),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_is_asked_by_sha256_on_3_and_md5_on_2() {
+        for (api_version, checksum_of) in [(10, sha256_hex as fn(&[u8]) -> String), (9, md5_hex)] {
+            let fixture = Fixture::new(FakeInstance::ngx(api_version)).await;
+            fixture.add("known.pdf", b"already archived").await;
+            let existing = fixture.fake.add_document(&checksum_of(b"already archived"));
+
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+            assert_eq!(
+                outcome,
+                RunOutcome::Idle(RunSummary {
+                    processed: 1,
+                    duplicates: 1,
+                    ..RunSummary::default()
+                }),
+                "API {api_version}"
+            );
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+            assert_eq!(
+                lookups(&fixture.fake),
+                vec![checksum_of(b"already archived")],
+                "API {api_version}"
+            );
+            let row = &fixture.rows().await[0];
+            assert_eq!(row.state, LocalFileState::Duplicate);
+            assert_eq!(row.linked_document_id, Some(existing));
+            // SHA-256 stays the identity of the content.
+            assert_eq!(row.sha256, Some(sha256_hex(b"already archived")));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_lookup_is_made_only_for_files_that_would_be_uploaded() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("scan.pdf", b"uploaded before").await;
+        let sha256 = sha256_hex(b"uploaded before");
+        local_files::mark_synchronized(&fixture.pool, id, Some(5), &sha256, None)
+            .await
+            .unwrap();
+        // The file is pending again with the same content (e.g. its mtime was touched).
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        local_files::upsert_discovered(
+            &fixture.pool,
+            fixture.folder_id,
+            "scan.pdf",
+            row.size,
+            row.mtime + 1,
+        )
+        .await
+        .unwrap();
+        let path = fixture.dir.path().join("scan.pdf");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_millis((row.mtime + 1) as u64))
+            .unwrap();
+
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+        assert_eq!(
+            outcome,
+            RunOutcome::Idle(RunSummary {
+                processed: 1,
+                skipped: 1,
+                ..RunSummary::default()
+            })
+        );
+        assert!(lookups(&fixture.fake).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_does_not_get_through_never_uploads() {
+        // Offline: the run stops, the file is due again after the back-off.
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("scan.pdf", b"fresh").await;
+        fixture.fake.fail_next(
+            CallKind::FindDocumentByChecksum,
+            InstanceError::Network("offline".into()),
+        );
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+        assert!(
+            matches!(
+                outcome,
+                RunOutcome::Interrupted(InstanceError::Network(_), _)
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Pending);
+        assert!(row.next_attempt_at.is_some_and(|due| due > now_ms()));
+
+        // Any other answer: the file is put aside with the back-off; the run does not stop.
+        let fixture = Fixture::new(FakeInstance::ngx(9)).await;
+        let id = fixture.add("odd.pdf", b"odd").await;
+        fixture.fake.fail_next(
+            CallKind::FindDocumentByChecksum,
+            InstanceError::Other("Paperless-ngx sent an answer the app cannot read".into()),
+        );
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+        assert!(matches!(outcome, RunOutcome::Idle(_)), "{outcome:?}");
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Pending);
+        assert!(row.next_attempt_at.is_some_and(|due| due > now_ms()));
+        assert!(row.failure_reason.is_some());
     }
 
     #[tokio::test]
@@ -1276,9 +1481,11 @@ mod tests {
             // Every upload is stored halfway through and answered later, so a crash can land
             // between "stored on the Instance" and "recorded locally".
             let fake = Arc::new(
+                // No index refresh between the crashes: the Idempotency-Key alone must hold.
                 FakeInstance::builtin()
                     .with_upload_delay(Duration::from_millis(1))
-                    .with_answer_delay(Duration::from_millis(2)),
+                    .with_answer_delay(Duration::from_millis(2))
+                    .with_stale_checksum_index(),
             );
 
             let mut pool = crate::db::open(&database).await.unwrap();

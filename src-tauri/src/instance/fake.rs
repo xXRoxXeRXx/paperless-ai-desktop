@@ -197,6 +197,9 @@ pub struct FakeInstance {
     upload_delay: Duration,
     /// How long an upload's answer takes after the Instance stored the file; zero by default.
     answer_delay: Duration,
+    /// Built-in Archive: the checksum lookup answers as if the remote checksum index had not been
+    /// refreshed since the fake was made (nothing found).
+    stale_checksum_index: bool,
     uploads_in_flight: AtomicUsize,
     most_uploads_in_flight: AtomicUsize,
     idempotent_replays: AtomicUsize,
@@ -237,6 +240,7 @@ impl FakeInstance {
             }),
             upload_delay: Duration::ZERO,
             answer_delay: Duration::ZERO,
+            stale_checksum_index: false,
             uploads_in_flight: AtomicUsize::new(0),
             most_uploads_in_flight: AtomicUsize::new(0),
             idempotent_replays: AtomicUsize::new(0),
@@ -375,6 +379,13 @@ impl FakeInstance {
     /// which a client that dies has sent a file without learning the answer.
     pub fn with_answer_delay(mut self, delay: Duration) -> Self {
         self.answer_delay = delay;
+        self
+    }
+
+    /// Built-in Archive: the checksum lookup finds nothing, like a remote checksum index that was
+    /// not refreshed since, so only the `Idempotency-Key` protects a resent upload.
+    pub fn with_stale_checksum_index(mut self) -> Self {
+        self.stale_checksum_index = true;
         self
     }
 
@@ -984,6 +995,7 @@ impl InstanceClient for FakeInstance {
         Ok(match (state.ngx_api, state.mode) {
             (Some(_), _) => state.find_by_ngx_checksum(checksum),
             // As if the remote checksum index were current.
+            (None, ArchiveMode::Builtin) if self.stale_checksum_index => None,
             (None, ArchiveMode::Builtin) => state.find_by_checksum(checksum),
             (None, ArchiveMode::Paperless) => None,
         })

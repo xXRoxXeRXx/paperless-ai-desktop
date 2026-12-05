@@ -8,5 +8,5 @@ pub mod queue_runner;
 pub mod retry;
 pub mod status;
 
-pub use decide::{decide, Action};
+pub use decide::{decide, Action, Checksums};
 pub use process::{process, Processed};
