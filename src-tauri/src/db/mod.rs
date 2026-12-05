@@ -56,13 +56,14 @@ pub async fn open(path: &Path) -> Result<SqlitePool, DbError> {
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
+        .busy_timeout(Duration::from_secs(30));
 
-    // SQLite permits one writer at a time; WAL keeps readers responsive while writes wait.
+    // SQLite permits one writer at a time; a single pooled connection serializes queries in
+    // memory and avoids SQLITE_BUSY contention across parallel upload workers.
     let pool = SqlitePoolOptions::new()
-        .max_connections(4)
+        .max_connections(1)
         .min_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
+        .acquire_timeout(Duration::from_secs(30))
         .connect_with(options)
         .await?;
     migrate(&pool).await?;
