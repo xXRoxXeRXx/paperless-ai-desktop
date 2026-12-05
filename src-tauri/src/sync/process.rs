@@ -9,8 +9,10 @@
 //!   Errors that may pass (network, 5xx, 429) and 401 leave the row as it is; the queue runner
 //!   decides when to try again or stops (US-034).
 //! - A changed Local File with a Linked Document becomes a Document Version of it (Built-in
-//!   Archive). When the Linked Document is gone (404), or the Instance offers no versions (409),
-//!   it is uploaded as a new Document and linked to that one (ADR-0003).
+//!   Archive, Paperless-ngx >= 3.0). When the Linked Document is gone (404), or the Instance offers
+//!   no versions (409, Paperless-ngx 2.x), it is uploaded as a new Document and linked to that
+//!   one; the old Linked Document stays (ADR-0003). The Local File stays linked to the Document a
+//!   version was added to, although Paperless-ngx names the new version row in its outcome.
 //! - Uploads, Duplicates, Document Versions and Failed Synchronizations go into the Activity log.
 //! - Paperless-ngx answers an upload with a task id only (`Pending`): the Local File stays pending
 //!   with the task and the uploaded content stored, and [`super::outcomes`] records the outcome

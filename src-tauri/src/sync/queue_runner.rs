@@ -1054,6 +1054,153 @@ mod tests {
         }
     }
 
+    /// Runs until the awaited outcomes are recorded (Paperless-ngx answers every upload later).
+    async fn run_through_outcomes(fixture: &Fixture) {
+        run_until_idle(&fixture.context()).await.unwrap();
+        while local_files::count_awaiting_outcome(&fixture.pool)
+            .await
+            .unwrap()
+            > 0
+        {
+            make_polls_due(&fixture.pool).await;
+            run_until_idle(&fixture.context()).await.unwrap();
+        }
+    }
+
+    /// The Activity log as (kind, Document), oldest first.
+    async fn activity_kinds(
+        fixture: &Fixture,
+    ) -> Vec<(crate::db::activity::ActivityKind, Option<i64>)> {
+        let mut entries: Vec<_> = crate::db::activity::list(&fixture.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.kind, entry.document_id))
+            .collect();
+        entries.reverse();
+        entries
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_3_a_changed_file_becomes_a_version_of_its_document() {
+        use crate::db::activity::ActivityKind;
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("contract.pdf", b"draft").await;
+        run_through_outcomes(&fixture).await;
+        let document = fixture.fake.documents()[0].id;
+
+        fixture.add("contract.pdf", b"signed version").await;
+        run_until_idle(&fixture.context()).await.unwrap();
+
+        // Sent as a version of the Linked Document; the outcome is awaited as for any upload.
+        assert!(fixture.fake.calls().contains(&Call::UploadVersion {
+            document_id: document,
+            filename: "contract.pdf".into(),
+            comment: crate::sync::process::VERSION_COMMENT.into(),
+        }));
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Pending);
+        assert_eq!(row.task_version_of, Some(document));
+
+        run_through_outcomes(&fixture).await;
+
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Synchronized);
+        // Linked to the Document, not to the version row the task names.
+        assert_eq!(row.linked_document_id, Some(document));
+        assert_eq!(
+            row.last_uploaded_sha256,
+            Some(sha256_hex(b"signed version"))
+        );
+        let documents = fixture.fake.documents();
+        assert_eq!(documents.len(), 1, "no new Document");
+        assert_eq!(documents[0].versions, 2);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+        assert_eq!(
+            activity_kinds(&fixture).await,
+            vec![
+                (ActivityKind::Uploaded, Some(document)),
+                (ActivityKind::VersionUploaded, Some(document)),
+            ]
+        );
+
+        // The same content is not sent again.
+        run_through_outcomes(&fixture).await;
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 1);
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_3_a_deleted_linked_document_uploads_the_file_as_new() {
+        use crate::db::activity::ActivityKind;
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("contract.pdf", b"draft").await;
+        run_through_outcomes(&fixture).await;
+        let old = fixture.fake.documents()[0].id;
+        assert!(fixture.fake.delete_document(old));
+
+        fixture.add("contract.pdf", b"signed version").await;
+        run_through_outcomes(&fixture).await;
+
+        assert_eq!(
+            fixture.fake.call_count(CallKind::UploadVersion),
+            1,
+            "answered 404"
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+        let documents = fixture.fake.documents();
+        assert_eq!(documents.len(), 1);
+        let new = documents[0].id;
+        assert_ne!(new, old);
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Synchronized);
+        assert_eq!(row.linked_document_id, Some(new));
+        assert_eq!(row.task_version_of, None);
+        assert_eq!(
+            activity_kinds(&fixture).await,
+            vec![
+                (ActivityKind::Uploaded, Some(old)),
+                (ActivityKind::Uploaded, Some(new)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_2_a_changed_file_becomes_a_new_document_and_the_old_one_stays() {
+        use crate::db::activity::ActivityKind;
+        let fixture = Fixture::new(FakeInstance::ngx(9)).await;
+        let id = fixture.add("contract.pdf", b"draft").await;
+        run_through_outcomes(&fixture).await;
+        let old = fixture.fake.documents()[0].id;
+
+        fixture.add("contract.pdf", b"signed version").await;
+        run_through_outcomes(&fixture).await;
+
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 0);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+        let documents = fixture.fake.documents();
+        assert_eq!(documents.len(), 2, "the old Linked Document stays");
+        assert!(documents.iter().any(|document| document.id == old));
+        let new = documents
+            .iter()
+            .map(|document| document.id)
+            .find(|d| *d != old)
+            .unwrap();
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Synchronized);
+        assert_eq!(row.linked_document_id, Some(new));
+        assert_eq!(
+            row.last_uploaded_sha256,
+            Some(sha256_hex(b"signed version"))
+        );
+        assert_eq!(
+            activity_kinds(&fixture).await,
+            vec![
+                (ActivityKind::Uploaded, Some(old)),
+                (ActivityKind::Uploaded, Some(new)),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn pausing_stops_the_poller() {
         let fixture = Fixture::new(FakeInstance::ngx(10)).await;

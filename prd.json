@@ -202,8 +202,8 @@
         "Tests pass"
       ],
       "priority": 12,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Engine paths existed since US-010/011 (decide gives UploadVersion only with document_versions; NotFound/NotSupported fall back to a new upload; the outcome links to task_version_of). This story made FakeInstance::ngx(10) name the version row in a version task's outcome, as the real 3.x does, and added end-to-end tests on both fakes."
     },
     {
       "id": "US-013",

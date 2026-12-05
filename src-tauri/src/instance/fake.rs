@@ -651,13 +651,17 @@ impl State {
                 filename,
             } => {
                 let modified = self.tick();
+                // As in Paperless-ngx 3.x, the outcome names the new version row (its own id, not
+                // a Document of its own), not the Document the version was added to.
+                let version_row = self.next_document_id;
                 match self.documents.get_mut(&document_id) {
                     // The checksum stays the first upload's: `checksum__iexact` cannot find versions.
                     Some(document) => {
                         document.filename = filename;
                         document.modified = modified;
                         document.versions += 1;
-                        stored(document_id)
+                        self.next_document_id += 1;
+                        stored(version_row)
                     }
                     None => failed(format!("Document {document_id} does not exist")),
                 }
@@ -1674,7 +1678,11 @@ mod tests {
         );
         let (outcome, pending_polls) = wait_for(&ngx3, &task).await;
         assert_eq!(pending_polls, 1);
-        assert_eq!(outcome, stored(id));
+        // The version row, as Paperless-ngx 3.x names it; it is no Document of its own.
+        let version_row = outcome.document_id.unwrap();
+        assert_ne!(version_row, id);
+        assert_eq!(ngx3.document(version_row), None);
+        assert_eq!(outcome.status, UploadStatus::Stored);
         let document = ngx3.document(id).unwrap();
         assert_eq!(document.versions, 2);
         // `checksum__iexact` finds only the first upload, not the new version.
