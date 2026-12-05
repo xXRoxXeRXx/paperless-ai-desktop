@@ -134,7 +134,10 @@ mod tests {
             session_outcome(
                 "https://x".into(),
                 true,
-                FakeInstance::companion().get_session().await
+                FakeInstance::builtin()
+                    .with_session_archive_mode(ArchiveMode::Paperless)
+                    .get_session()
+                    .await
             ),
             InstanceCheck::CompanionMode
         );

@@ -269,8 +269,8 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 16,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Done. The browser demo address 'companion' is gone; 'switched' shows the start check (Paperless-AI that signs in, then reports Companion Mode)."
     },
     {
       "id": "US-017",

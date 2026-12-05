@@ -1,11 +1,9 @@
 //! An in-memory Instance for tests of everything that uses an [`InstanceClient`].
 //!
-//! It behaves like Paperless-AI 4.9 in either archive mode:
-//! - **Built-in Archive**: uploads answer `stored` or `duplicate` with a Document id, Documents
-//!   carry checksums, the `Idempotency-Key` replays the first answer, Document Versions work.
-//! - **Companion Mode**: uploads answer `forwarded` with a task id and no Document id, every upload
-//!   becomes a new Document (Paperless-ngx ≥ 3.0 keeps duplicates), checksums are `null` (#1080),
-//!   there is no idempotency, and Document Versions are refused (#1082).
+//! [`FakeInstance::builtin`] behaves like Paperless-AI 4.9 with its Built-in Archive: uploads
+//! answer `stored` or `duplicate` with a Document id, Documents carry checksums, the
+//! `Idempotency-Key` replays the first answer, Document Versions work.
+//! [`FakeInstance::with_session_archive_mode`] changes only what `/api/session` reports.
 //!
 //! [`FakeInstance::ngx`] behaves like a Paperless-ngx Instance speaking API 9 (2.x) or 10 (3.x),
 //! as the sync engine sees it through [`InstanceClient`]:
@@ -21,9 +19,9 @@
 //! Each call is recorded, and an error can be injected for the next call of a kind.
 
 use super::{
-    ArchiveInfo, ArchiveMode, Capabilities, ChecksumKind, DocumentPage, DocumentRow,
-    InstanceClient, InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult,
-    UploadResult, UploadStatus,
+    ArchiveInfo, ArchiveMode, Capabilities, DocumentPage, DocumentRow, InstanceClient,
+    InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult, UploadResult,
+    UploadStatus,
 };
 use async_trait::async_trait;
 use md5::Md5;
@@ -119,9 +117,9 @@ impl Call {
 pub struct FakeDocument {
     pub id: i64,
     pub filename: String,
-    /// `None` in Companion Mode.
+    /// `None` on Paperless-ngx.
     pub sha256: Option<String>,
-    /// `None` in Companion Mode.
+    /// `None` on Paperless-ngx.
     pub original_sha256: Option<String>,
     pub modified: String,
     /// How many files the Document has had: 1, plus one per Document Version.
@@ -163,8 +161,9 @@ struct FakeTask {
 }
 
 struct State {
-    mode: ArchiveMode,
-    /// `Some(api_version)` for a Paperless-ngx Instance; `mode` does not apply then.
+    /// What `/api/session` reports as `archive.mode`; the fake always behaves like the Built-in Archive.
+    session_mode: ArchiveMode,
+    /// `Some(api_version)` for a Paperless-ngx Instance.
     ngx_api: Option<u32>,
     tasks: BTreeMap<String, FakeTask>,
     next_task: u64,
@@ -209,11 +208,12 @@ pub struct FakeInstance {
 }
 
 impl FakeInstance {
-    /// A Paperless-AI 4.9.0 Instance in `mode`, already signed in as [`FAKE_USERNAME`].
-    pub fn new(mode: ArchiveMode) -> Self {
+    /// A Paperless-AI 4.9.0 Instance with its Built-in Archive, already signed in as
+    /// [`FAKE_USERNAME`].
+    pub fn builtin() -> Self {
         FakeInstance {
             state: Mutex::new(State {
-                mode,
+                session_mode: ArchiveMode::Builtin,
                 ngx_api: None,
                 tasks: BTreeMap::new(),
                 next_task: 1,
@@ -251,18 +251,17 @@ impl FakeInstance {
         }
     }
 
-    pub fn builtin() -> Self {
-        Self::new(ArchiveMode::Builtin)
-    }
-
-    pub fn companion() -> Self {
-        Self::new(ArchiveMode::Paperless)
+    /// `/api/session` reports `mode` as the archive mode (e.g. a Paperless-AI that has switched
+    /// its archive to Paperless-ngx since the sign-in). Nothing else changes.
+    pub fn with_session_archive_mode(mut self, mode: ArchiveMode) -> Self {
+        self.state_mut().session_mode = mode;
+        self
     }
 
     /// A Paperless-ngx Instance speaking `api_version` (9 = 2.x, 10 = 3.x), signed in with an API
     /// Token. Its tasks finish at the first `upload_outcome` unless [`Self::with_pending_polls`].
     pub fn ngx(api_version: u32) -> Self {
-        let mut fake = Self::new(ArchiveMode::Builtin);
+        let mut fake = Self::builtin();
         let state = fake.state_mut();
         state.ngx_api = Some(api_version);
         state.api_key = Some("ngx-token".to_owned());
@@ -329,7 +328,7 @@ impl FakeInstance {
     }
 
     /// Adds a Document as if it had been uploaded elsewhere, and returns its id. `checksum` is the
-    /// SHA-256 in the Built-in Archive (`null` in Companion Mode); on Paperless-ngx it is the
+    /// SHA-256 in the Built-in Archive; on Paperless-ngx it is the
     /// Document's checksum (MD5 on API 9, SHA-256 on API 10).
     pub fn add_document(&self, checksum: &str) -> i64 {
         let mut state = self.state();
@@ -450,37 +449,21 @@ impl FakeInstance {
             return Ok(state.start_task(work));
         }
 
-        match state.mode {
-            ArchiveMode::Builtin => {
-                if let Some(earlier) = state.idempotent.get(idempotency_key) {
-                    self.idempotent_replays.fetch_add(1, Ordering::SeqCst);
-                    return Ok(earlier.clone());
-                }
-                let result = match state.find_by_checksum(&sha256) {
-                    Some(existing) => UploadResult {
-                        status: UploadStatus::Duplicate,
-                        ..stored(existing)
-                    },
-                    None => stored(state.create_document(filename.to_owned(), &checksums)),
-                };
-                state
-                    .idempotent
-                    .insert(idempotency_key.to_owned(), result.clone());
-                Ok(result)
-            }
-            ArchiveMode::Paperless => {
-                // Paperless-ngx consumes the file later and keeps duplicates; the answer says neither.
-                let id = state.create_document(filename.to_owned(), &checksums);
-                Ok(UploadResult {
-                    status: UploadStatus::Forwarded,
-                    document_id: None,
-                    document_ids: Vec::new(),
-                    task_id: Some(format!("task-{id}")),
-                    duplicate_copy: None,
-                    reason: None,
-                })
-            }
+        if let Some(earlier) = state.idempotent.get(idempotency_key) {
+            self.idempotent_replays.fetch_add(1, Ordering::SeqCst);
+            return Ok(earlier.clone());
         }
+        let result = match state.find_by_checksum(&sha256) {
+            Some(existing) => UploadResult {
+                status: UploadStatus::Duplicate,
+                ..stored(existing)
+            },
+            None => stored(state.create_document(filename.to_owned(), &checksums)),
+        };
+        state
+            .idempotent
+            .insert(idempotency_key.to_owned(), result.clone());
+        Ok(result)
     }
 
     /// The next upload answers `result` as it is (after the API Key and file type checks), e.g.
@@ -547,9 +530,9 @@ impl State {
     fn create_document(&mut self, filename: String, checksums: &Checksums) -> i64 {
         let id = self.next_document_id;
         self.next_document_id += 1;
-        let sha256 = match (self.ngx_api, self.mode) {
-            (None, ArchiveMode::Builtin) => Some(checksums.sha256.clone()),
-            _ => None,
+        let sha256 = match self.ngx_api {
+            None => Some(checksums.sha256.clone()),
+            Some(_) => None,
         };
         let checksum = self.ngx_api.map(|api| {
             if api >= 10 {
@@ -576,14 +559,9 @@ impl State {
     }
 
     fn capabilities(&self) -> Capabilities {
-        match (self.ngx_api, self.mode) {
-            (Some(api), _) => Capabilities::paperless_ngx(api),
-            (None, ArchiveMode::Builtin) => Capabilities::BUILTIN_ARCHIVE,
-            (None, ArchiveMode::Paperless) => Capabilities {
-                document_versions: false,
-                checksum: ChecksumKind::None,
-                libraries: false,
-            },
+        match self.ngx_api {
+            Some(api) => Capabilities::paperless_ngx(api),
+            None => Capabilities::BUILTIN_ARCHIVE,
         }
     }
 
@@ -735,7 +713,6 @@ fn stored(document_id: i64) -> UploadResult {
         status: UploadStatus::Stored,
         document_id: Some(document_id),
         document_ids: vec![document_id],
-        task_id: None,
         duplicate_copy: None,
         reason: None,
     }
@@ -748,7 +725,6 @@ fn pending(task_id: &str) -> UploadResult {
         },
         document_id: None,
         document_ids: Vec::new(),
-        task_id: None,
         duplicate_copy: None,
         reason: None,
     }
@@ -759,7 +735,6 @@ fn failed(reason: String) -> UploadResult {
         status: UploadStatus::Failed,
         document_id: None,
         document_ids: Vec::new(),
-        task_id: None,
         duplicate_copy: None,
         reason: Some(reason),
     }
@@ -778,7 +753,7 @@ impl PaperlessAiClient for FakeInstance {
                 .filter(|_| !state.legacy_api_key)
                 .map(|_| state.user.clone()),
             archive: Some(ArchiveInfo {
-                mode: state.mode,
+                mode: state.session_mode,
                 office_documents: state.office_documents,
             }),
         })
@@ -1025,12 +1000,11 @@ impl InstanceClient for FakeInstance {
             checksum: checksum.to_owned(),
         })?;
         state.require_key()?;
-        Ok(match (state.ngx_api, state.mode) {
-            (Some(_), _) => state.find_by_ngx_checksum(checksum),
+        Ok(match state.ngx_api {
+            Some(_) => state.find_by_ngx_checksum(checksum),
+            None if self.stale_checksum_index => None,
             // As if the remote checksum index were current.
-            (None, ArchiveMode::Builtin) if self.stale_checksum_index => None,
-            (None, ArchiveMode::Builtin) => state.find_by_checksum(checksum),
-            (None, ArchiveMode::Paperless) => None,
+            None => state.find_by_checksum(checksum),
         })
     }
 }
@@ -1112,7 +1086,8 @@ mod tests {
 
     #[tokio::test]
     async fn session_reports_mode_version_and_user() {
-        let fake = FakeInstance::companion()
+        let fake = FakeInstance::builtin()
+            .with_session_archive_mode(ArchiveMode::Paperless)
             .with_version("4.9.2")
             .with_office_documents(true);
         let session = fake.get_session().await.unwrap();
@@ -1165,36 +1140,6 @@ mod tests {
         assert_eq!(result.status, UploadStatus::Duplicate);
         assert_eq!(result.document_id, Some(existing));
         assert_eq!(fake.documents().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn companion_upload_is_forwarded_without_id_checksums_or_idempotency() {
-        let fake = FakeInstance::companion();
-        let file = TempFile::new("scan.pdf", b"%PDF scan");
-        let key = sha(b"%PDF scan");
-
-        let first = fake.upload(&file.path, "scan.pdf", &key).await.unwrap();
-        assert_eq!(first.status, UploadStatus::Forwarded);
-        assert_eq!(first.document_id, None);
-        assert!(first.document_ids.is_empty());
-        assert!(first.task_id.is_some());
-
-        // The Idempotency-Key protects only the Built-in Archive; Paperless-ngx keeps duplicates.
-        let second = fake.upload(&file.path, "scan.pdf", &key).await.unwrap();
-        assert_eq!(second.status, UploadStatus::Forwarded);
-        assert_ne!(second.task_id, first.task_id);
-
-        let documents = fake.documents();
-        assert_eq!(documents.len(), 2);
-        assert!(documents
-            .iter()
-            .all(|d| d.sha256.is_none() && d.original_sha256.is_none()));
-
-        let page = fake.list_documents(None, None).await.unwrap();
-        assert!(page
-            .results
-            .iter()
-            .all(|row| row.sha256.is_none() && row.original_sha256.is_none()));
     }
 
     #[tokio::test]
@@ -1258,18 +1203,6 @@ mod tests {
             fake.upload_version(id, &file.path, "scan.pdf", "c").await,
             Err(InstanceError::NotFound)
         );
-    }
-
-    #[tokio::test]
-    async fn companion_refuses_document_versions() {
-        let fake = FakeInstance::companion();
-        let id = fake.add_document("abc");
-        let file = TempFile::new("scan.pdf", b"v2");
-        assert!(matches!(
-            fake.upload_version(id, &file.path, "scan.pdf", "c").await,
-            Err(InstanceError::NotSupported(_))
-        ));
-        assert_eq!(fake.document(id).unwrap().versions, 1);
     }
 
     #[tokio::test]
@@ -1545,10 +1478,6 @@ mod tests {
             FakeInstance::builtin().capabilities(),
             Capabilities::BUILTIN_ARCHIVE
         );
-        assert_eq!(
-            FakeInstance::companion().capabilities().checksum,
-            ChecksumKind::None
-        );
     }
 
     #[tokio::test]
@@ -1678,12 +1607,6 @@ mod tests {
         assert_eq!(
             fake.find_document_by_checksum(&sha(b"scan")).await,
             Ok(Some(id))
-        );
-        assert_eq!(
-            FakeInstance::companion()
-                .find_document_by_checksum(&sha(b"scan"))
-                .await,
-            Ok(None)
         );
     }
 

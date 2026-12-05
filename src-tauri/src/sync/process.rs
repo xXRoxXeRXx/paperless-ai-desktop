@@ -49,8 +49,8 @@ pub enum Processed {
         uploaded: bool,
         duplicate_copy: Option<i64>,
     },
-    /// Uploaded. `document_id` is `None` when the Instance did not name a Document (Companion Mode
-    /// `forwarded`, or `queued` without an id).
+    /// Uploaded. `document_id` is `None` when the Instance did not name a Document (`queued`
+    /// without an id).
     Synchronized { document_id: Option<i64> },
     /// Uploaded; Paperless-ngx works on it as the task `task_id`. The Local File stays pending until
     /// the poller learns the outcome.
@@ -299,15 +299,8 @@ pub(crate) async fn record_outcome(
 ) -> Result<Processed, sqlx::Error> {
     let document_id = linked_document(&result, version_of);
     match result.status {
-        UploadStatus::Stored | UploadStatus::Queued | UploadStatus::Forwarded => {
-            local_files::mark_synchronized(
-                pool,
-                id,
-                document_id,
-                sha256,
-                result.task_id.as_deref(),
-            )
-            .await?;
+        UploadStatus::Stored | UploadStatus::Queued => {
+            local_files::mark_synchronized(pool, id, document_id, sha256).await?;
             Ok(Processed::Synchronized { document_id })
         }
         UploadStatus::Duplicate => match document_id {
@@ -328,7 +321,7 @@ pub(crate) async fn record_outcome(
             }
             // A Duplicate without a Document to link: the content is on the Instance all the same.
             None => {
-                local_files::mark_synchronized(pool, id, None, sha256, None).await?;
+                local_files::mark_synchronized(pool, id, None, sha256).await?;
                 Ok(Processed::Synchronized { document_id: None })
             }
         },
@@ -388,7 +381,7 @@ mod tests {
     use crate::db::{folders, local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
-    use crate::instance::{ArchiveMode, Capabilities, ChecksumKind, PaperlessAiClient};
+    use crate::instance::{ArchiveMode, Capabilities, ChecksumKind};
     use crate::sync::decide;
     use std::fs;
 
@@ -460,15 +453,7 @@ mod tests {
 
         /// Decides against the stored index and processes, as the queue runner does.
         async fn sync(&self, file: &LocalFile, hash: &FileHash) -> Processed {
-            let mode = self.fake.get_session().await.unwrap().archive.unwrap().mode;
-            let capabilities = match mode {
-                ArchiveMode::Builtin => Capabilities::BUILTIN_ARCHIVE,
-                ArchiveMode::Paperless => Capabilities {
-                    document_versions: false,
-                    checksum: ChecksumKind::None,
-                    libraries: false,
-                },
-            };
+            let capabilities = Capabilities::BUILTIN_ARCHIVE;
             let checksums = decide::Checksums {
                 sha256: &hash.sha256,
                 md5: hash.md5.as_deref(),
@@ -506,7 +491,6 @@ mod tests {
             status,
             document_id: None,
             document_ids: Vec::new(),
-            task_id: None,
             duplicate_copy: None,
             reason: None,
         }
@@ -537,13 +521,10 @@ mod tests {
         // Only the file, with its original name and the hash as Idempotency-Key.
         assert_eq!(
             fixture.fake.calls(),
-            vec![
-                Call::GetSession,
-                Call::Upload {
-                    filename: "invoice.pdf".into(),
-                    idempotency_key: hash.sha256.clone(),
-                }
-            ]
+            vec![Call::Upload {
+                filename: "invoice.pdf".into(),
+                idempotency_key: hash.sha256.clone(),
+            }]
         );
     }
 
@@ -608,32 +589,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn companion_forwarded_is_synchronized_with_the_task_and_no_link() {
-        let fixture = Fixture::new(FakeInstance::companion()).await;
-        let (file, hash) = fixture.add("scan.pdf", b"forwarded").await;
-        // Companion Mode never asks the index, even when the archive holds the content.
-        fixture.fake.add_document(&hash.sha256);
-
-        let outcome = fixture.sync(&file, &hash).await;
-
-        assert_eq!(outcome, Processed::Synchronized { document_id: None });
-        let row = fixture.row(file.id).await;
-        assert_eq!(row.state, LocalFileState::Synchronized);
-        assert_eq!(row.linked_document_id, None);
-        assert!(row
-            .task_id
-            .as_deref()
-            .is_some_and(|task| task.starts_with("task-")));
-        assert_eq!(
-            row.last_uploaded_sha256.as_deref(),
-            Some(hash.sha256.as_str())
-        );
-        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
-    }
-
-    #[tokio::test]
-    async fn the_same_content_is_never_uploaded_twice_in_either_mode() {
-        for fake in [FakeInstance::builtin(), FakeInstance::companion()] {
+    async fn the_same_content_is_never_uploaded_twice() {
+        {
+            let fake = FakeInstance::builtin();
             let fixture = Fixture::new(fake).await;
             let (file, hash) = fixture.add("scan.pdf", b"once").await;
             fixture.sync(&file, &hash).await;
@@ -721,7 +679,8 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_failed_and_unsupported_fail_with_the_reason_and_stay_failed() {
-        for fake in [FakeInstance::builtin(), FakeInstance::companion()] {
+        {
+            let fake = FakeInstance::builtin();
             let fixture = Fixture::new(fake.with_office_documents(false)).await;
             fixture.fake.answer_next_upload(UploadResult {
                 reason: Some("Encrypted PDF".into()),
@@ -950,27 +909,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn companion_a_changed_file_becomes_a_new_document() {
-        let fixture = Fixture::new(FakeInstance::companion()).await;
-        let (file, hash) = fixture.add("contract.pdf", b"draft").await;
-        fixture.sync(&file, &hash).await;
-
-        let (changed, new_hash) = change(&fixture, &file, b"signed version").await;
-        let outcome = fixture.sync(&changed, &new_hash).await;
-
-        assert_eq!(outcome, Processed::Synchronized { document_id: None });
-        assert_eq!(fixture.fake.documents().len(), 2);
-        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 0);
-        assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
-        let row = fixture.row(file.id).await;
-        assert_eq!(row.state, LocalFileState::Synchronized);
-        assert_eq!(
-            row.last_uploaded_sha256.as_deref(),
-            Some(new_hash.sha256.as_str())
-        );
-    }
-
-    #[tokio::test]
     async fn a_deleted_linked_document_falls_back_to_a_new_upload() {
         let fixture = Fixture::new(FakeInstance::builtin()).await;
         let (file, hash) = fixture.add("contract.pdf", b"draft").await;
@@ -1000,13 +938,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_version_refused_by_the_archive_becomes_a_new_document() {
-        // The Instance switched to Companion Mode after the file was linked.
-        let fixture = Fixture::new(FakeInstance::companion()).await;
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
         let (file, hash) = fixture.add("contract.pdf", b"draft").await;
+        fixture.fake.fail_next(
+            CallKind::UploadVersion,
+            InstanceError::NotSupported("File versions is not supported".into()),
+        );
 
         let outcome = fixture.run(&file, &hash, Action::UploadVersion(3)).await;
 
-        assert_eq!(outcome, Processed::Synchronized { document_id: None });
+        let new = fixture.fake.documents()[0].id;
+        assert_eq!(
+            outcome,
+            Processed::Synchronized {
+                document_id: Some(new)
+            }
+        );
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
     }
 
@@ -1177,19 +1124,6 @@ mod tests {
                 Some(new),
                 None
             )
-        );
-    }
-
-    #[tokio::test]
-    async fn companion_forwarded_is_logged_without_a_document() {
-        let fixture = Fixture::new(FakeInstance::companion()).await;
-        let (file, hash) = fixture.add("scan.pdf", b"forwarded").await;
-
-        fixture.sync(&file, &hash).await;
-
-        assert_eq!(
-            activity_log(&fixture).await,
-            vec![(ActivityKind::Uploaded, "scan.pdf".into(), None, None)]
         );
     }
 

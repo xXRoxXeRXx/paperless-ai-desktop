@@ -6,7 +6,7 @@
 //!   every row and drop the rows of Documents no longer seen.
 //! - Later runs: only the Documents modified since the cursor (`modifiedFrom`), then
 //!   `GET /api/documents/ids` to drop the rows of deleted Documents.
-//! - Companion Mode (or an unknown mode) does nothing: the checksums are `null` there (#1080).
+//! - Any other stored archive mode (or none yet) does nothing.
 //!
 //! The cursor is derived from the Instance's own `modified` values, never from the local clock.
 //! A Document edited while a run is paging can be missed by that run; its new `modified` lies
@@ -434,10 +434,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn companion_mode_and_an_unknown_mode_do_nothing() {
+    async fn only_the_built_in_archive_is_indexed() {
         for mode in [Some(ArchiveMode::Paperless), None] {
             let pool = pool_in(mode).await;
-            let fake = FakeInstance::companion();
+            let fake = FakeInstance::builtin();
             fake.add_document(&sha(1));
 
             assert_eq!(

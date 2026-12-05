@@ -6,7 +6,6 @@ The German UI uses exactly these words for the terms in [GLOSSARY.md](../../../G
 |---|---|---|
 | Instance | Instanz | Mobile app. "Paperless-AI-Instanz" where the product needs naming. Not "Server". |
 | Built-in Archive | Integriertes Archiv | Mobile app (`archiveModeBuiltIn`). |
-| Companion Mode | Companion-Modus | Mobile app (`archiveModeCompanion`). |
 | Account | Konto | Mobile app. |
 | API Key | API-Schlüssel | Mobile app. Not "Token". |
 | Document | Dokument | Mobile app. Plural "Dokumente". |

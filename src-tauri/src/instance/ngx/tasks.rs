@@ -97,7 +97,6 @@ fn result(status: UploadStatus, document_id: Option<i64>) -> UploadResult {
         status,
         document_id,
         document_ids: document_id.into_iter().collect(),
-        task_id: None,
         duplicate_copy: None,
         reason: None,
     }

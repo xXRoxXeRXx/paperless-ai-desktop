@@ -20,6 +20,9 @@ pub enum SyncStatus {
     Offline,
     /// The Instance answered 401; nothing runs until the user signs in again.
     SignInRequired,
+    /// The signed-in Paperless-AI Instance now reports Companion Mode (its archive is Paperless-ngx):
+    /// nothing runs; the user signs in to that Paperless-ngx instead.
+    CompanionMode,
 }
 
 /// Called with the new state on every change.
@@ -62,25 +65,26 @@ impl SyncStatusBoard {
         }
     }
 
-    /// After a sign-in: a pending "Sign-in required" no longer holds. Returns whether it did.
-    pub fn clear_sign_in_required(&self) -> bool {
+    /// After a sign-in: a pending "Sign-in required" (or the start check's Companion Mode, which
+    /// the next run checks again) no longer holds. Returns whether one did.
+    pub fn clear_after_sign_in(&self) -> bool {
         let cleared = {
             let mut current = self.lock();
-            let was = *current == SyncStatus::SignInRequired;
-            if was {
+            let was = *current;
+            let clear = matches!(was, SyncStatus::SignInRequired | SyncStatus::CompanionMode);
+            if clear {
                 *current = SyncStatus::Synchronized;
             }
-            was
+            clear.then_some(was)
         };
-        if cleared {
+        if let Some(was) = cleared {
             log::info!(
-                "Synchronization state: {:?} -> {:?} (signed in again)",
-                SyncStatus::SignInRequired,
+                "Synchronization state: {was:?} -> {:?} (signed in again)",
                 SyncStatus::Synchronized
             );
             (self.listener)(SyncStatus::Synchronized);
         }
-        cleared
+        cleared.is_some()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, SyncStatus> {
@@ -122,14 +126,14 @@ mod tests {
     }
 
     #[test]
-    fn only_sign_in_required_is_cleared_by_a_sign_in() {
+    fn only_sign_in_required_and_companion_mode_are_cleared_by_a_sign_in() {
         let (board, seen) = recording();
         board.set(SyncStatus::Offline);
-        assert!(!board.clear_sign_in_required());
+        assert!(!board.clear_after_sign_in());
         assert_eq!(board.get(), SyncStatus::Offline);
 
         board.set(SyncStatus::SignInRequired);
-        assert!(board.clear_sign_in_required());
+        assert!(board.clear_after_sign_in());
         assert_eq!(board.get(), SyncStatus::Synchronized);
         assert_eq!(
             *seen.lock().unwrap(),
@@ -139,6 +143,10 @@ mod tests {
                 SyncStatus::Synchronized
             ]
         );
+
+        board.set(SyncStatus::CompanionMode);
+        assert!(board.clear_after_sign_in());
+        assert_eq!(board.get(), SyncStatus::Synchronized);
     }
 
     #[test]

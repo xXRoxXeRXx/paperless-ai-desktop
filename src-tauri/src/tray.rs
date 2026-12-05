@@ -96,6 +96,7 @@ struct Texts {
     paused: &'static str,
     offline: &'static str,
     sign_in_required: &'static str,
+    companion_mode: &'static str,
     failed_one: &'static str,
     /// `{count}` is replaced.
     failed_other: &'static str,
@@ -112,6 +113,7 @@ const EN: Texts = Texts {
     paused: "Paused",
     offline: "Offline",
     sign_in_required: "Sign-in required",
+    companion_mode: "Sign in to Paperless-ngx",
     failed_one: "1 file could not be synchronized",
     failed_other: "{count} files could not be synchronized",
     pause: "Pause",
@@ -127,6 +129,7 @@ const DE: Texts = Texts {
     paused: "Pausiert",
     offline: "Offline",
     sign_in_required: "Anmeldung erforderlich",
+    companion_mode: "Bei Paperless-ngx anmelden",
     failed_one: "1 Datei konnte nicht synchronisiert werden",
     failed_other: "{count} Dateien konnten nicht synchronisiert werden",
     pause: "Pausieren",
@@ -160,6 +163,7 @@ pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
         SyncStatus::Paused => (TrayIconKind::Paused, texts.paused.to_owned()),
         SyncStatus::Offline => (TrayIconKind::Problem, texts.offline.to_owned()),
         SyncStatus::SignInRequired => (TrayIconKind::Problem, texts.sign_in_required.to_owned()),
+        SyncStatus::CompanionMode => (TrayIconKind::Problem, texts.companion_mode.to_owned()),
         SyncStatus::Synchronized if input.failed == 1 => {
             (TrayIconKind::Problem, texts.failed_one.to_owned())
         }
@@ -391,6 +395,10 @@ mod tests {
             icon(input(SyncStatus::SignInRequired)),
             TrayIconKind::Problem
         );
+        assert_eq!(
+            icon(input(SyncStatus::CompanionMode)),
+            TrayIconKind::Problem
+        );
         let failed = TrayInput {
             failed: 2,
             ..input(SyncStatus::Synchronized)
@@ -422,6 +430,10 @@ mod tests {
         assert_eq!(line(input(SyncStatus::Paused)), "Paused");
         assert_eq!(line(input(SyncStatus::Offline)), "Offline");
         assert_eq!(line(input(SyncStatus::SignInRequired)), "Sign-in required");
+        assert_eq!(
+            line(input(SyncStatus::CompanionMode)),
+            "Sign in to Paperless-ngx"
+        );
         let failed = |failed| TrayInput {
             failed,
             ..input(SyncStatus::Synchronized)
@@ -438,6 +450,10 @@ mod tests {
         assert_eq!(
             line(input(SyncStatus::SignInRequired)),
             "Anmeldung erforderlich"
+        );
+        assert_eq!(
+            line(input(SyncStatus::CompanionMode)),
+            "Bei Paperless-ngx anmelden"
         );
         let failed = TrayInput {
             failed: 2,

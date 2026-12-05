@@ -34,7 +34,7 @@ pub struct ActivityEntry {
     pub folder_path: String,
     /// Path inside the Watched Folder, with `/`.
     pub relative_path: String,
-    /// The Document on the Instance; `None` for failures and Companion Mode `forwarded` uploads.
+    /// The Document on the Instance; `None` for failures (and an answer that named no Document).
     pub document_id: Option<i64>,
     /// The Duplicate Copy Paperless-ngx kept of a Duplicate.
     pub duplicate_copy_document_id: Option<i64>,

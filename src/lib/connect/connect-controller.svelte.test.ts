@@ -118,7 +118,7 @@ describe("ConnectController", () => {
   });
 
   it("allows sign-in for Paperless-ngx but not for Companion Mode", async () => {
-    const controller = controllerWith({});
+    const controller = controllerWith({ "https://companion.example": { kind: "companionMode" } });
     controller.setUrl("ngx3.example");
     await controller.check();
     expect(controller.instance?.instanceKind).toBe("paperlessNgx");

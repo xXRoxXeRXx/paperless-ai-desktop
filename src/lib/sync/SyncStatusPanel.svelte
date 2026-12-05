@@ -33,6 +33,7 @@
     paused: { dot: "bg-warn", text: "text-warn" },
     offline: { dot: "bg-warn", text: "text-warn" },
     signInRequired: { dot: "bg-danger", text: "text-danger" },
+    companionMode: { dot: "bg-warn", text: "text-warn" },
   };
   const tone = $derived(TONE[view.kind]);
 </script>
@@ -55,6 +56,8 @@
         {$_("status_paused")}
       {:else if view.kind === "offline"}
         {$_("status_offline")}
+      {:else if view.kind === "companionMode"}
+        {$_("status_companion_mode")}
       {:else}
         {$_("status_sign_in_required")}
       {/if}
@@ -85,6 +88,8 @@
       </p>
     {:else if view.kind === "signInRequired"}
       <p class="mt-0.5 text-[0.8rem] text-muted">{$_("status_sign_in_required_hint", { values: { host } })}</p>
+    {:else if view.kind === "companionMode"}
+      <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-companion-mode">{$_("status_companion_mode_hint")}</p>
     {/if}
 
     {#if controller.toggleFailed}
@@ -96,6 +101,16 @@
     <button class="btn btn-primary shrink-0" type="button" onclick={() => onSignInAgain?.()}>
       <LogIn class="size-4" aria-hidden="true" />
       {$_("status_sign_in_again")}
+    </button>
+  {:else if view.kind === "companionMode"}
+    <button
+      class="btn btn-primary shrink-0"
+      type="button"
+      onclick={() => onSignInAgain?.()}
+      data-testid="sync-sign-in-to-ngx"
+    >
+      <LogIn class="size-4" aria-hidden="true" />
+      {$_("status_companion_mode_sign_in")}
     </button>
   {:else if view.kind !== "loading"}
     <button

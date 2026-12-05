@@ -985,7 +985,6 @@ mod tests {
                 status: UploadStatus::Stored,
                 document_id: Some(41),
                 document_ids: vec![41],
-                task_id: None,
                 duplicate_copy: None,
                 reason: None
             }
@@ -1052,17 +1051,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upload_answers_forwarded_with_task_id() {
+    async fn upload_refuses_a_forwarded_answer() {
+        // Only a Paperless-AI that hands uploads to Paperless-ngx answers `forwarded`; never counted.
         let (result, _) = upload_with(
             results(json!({ "filename": "a.pdf", "status": "forwarded", "taskId": "9f1c-task" })),
             "a.pdf",
             b"x",
         )
         .await;
-        let result = result.unwrap();
-        assert_eq!(result.status, UploadStatus::Forwarded);
-        assert_eq!(result.document_id, None);
-        assert_eq!(result.task_id.as_deref(), Some("9f1c-task"));
+        assert!(result.is_err(), "{result:?}");
     }
 
     #[tokio::test]

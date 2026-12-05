@@ -15,7 +15,8 @@ export type StatusView =
     }
   | { kind: "paused" }
   | { kind: "offline" }
-  | { kind: "signInRequired" };
+  | { kind: "signInRequired" }
+  | { kind: "companionMode" };
 
 /**
  * The overall Synchronization state for the main window header: reads it from the backend,

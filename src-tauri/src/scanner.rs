@@ -497,7 +497,7 @@ mod tests {
             local_files::set_sha256(&fixture.pool, row.id, "hash")
                 .await
                 .unwrap();
-            local_files::mark_synchronized(&fixture.pool, row.id, Some(row.id), "hash", None)
+            local_files::mark_synchronized(&fixture.pool, row.id, Some(row.id), "hash")
                 .await
                 .unwrap();
         }

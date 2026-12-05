@@ -1,7 +1,6 @@
 //! What the app remembers about the signed-in Instance, read from `GET /api/session` at start and
 //! after each sign-in: the kind of Instance, the archive mode and whether Office files can be
-//! uploaded; for a Paperless-ngx Instance also the negotiated API version. Also the
-//! Companion Mode warning shown before a Watched Folder is added (US-009 in the PRD).
+//! uploaded; for a Paperless-ngx Instance also the negotiated API version.
 
 use crate::db::settings;
 use crate::file_types;
@@ -22,9 +21,6 @@ pub const KIND_SETTING: &str = "instance.kind";
 /// `app_settings` key of the API version negotiated with a Paperless-ngx Instance (`9` or `10`);
 /// `null` for a Paperless-AI Instance.
 pub const API_VERSION_SETTING: &str = "instance.api_version";
-
-/// `app_settings` key: the user chose "Don't show again" in the Companion Mode warning.
-pub const COMPANION_WARNING_DISMISSED_SETTING: &str = "ui.companion_warning_dismissed";
 
 /// What Settings → Account and About show about the signed-in Instance, as last read.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -118,25 +114,6 @@ pub async fn archive_mode(pool: &SqlitePool) -> Option<ArchiveMode> {
         .flatten()
 }
 
-/// Whether adding a Watched Folder must first warn that files already in the archive are added
-/// again: only in Companion Mode, and only until the user chose "Don't show again".
-pub async fn companion_warning_needed(pool: &SqlitePool) -> bool {
-    if archive_mode(pool).await != Some(ArchiveMode::Paperless) {
-        return false;
-    }
-    let dismissed = settings::get::<bool>(pool, COMPANION_WARNING_DISMISSED_SETTING)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-    !dismissed
-}
-
-/// Remembers "Don't show again" for the Companion Mode warning.
-pub async fn dismiss_companion_warning(pool: &SqlitePool) -> Result<(), settings::SettingsError> {
-    settings::set(pool, COMPANION_WARNING_DISMISSED_SETTING, &true).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,7 +128,9 @@ mod tests {
 
         refresh(
             &pool,
-            &FakeInstance::companion().with_office_documents(true),
+            &FakeInstance::builtin()
+                .with_session_archive_mode(ArchiveMode::Paperless)
+                .with_office_documents(true),
         )
         .await;
         assert_eq!(archive_mode(&pool).await, Some(ArchiveMode::Paperless));
@@ -203,7 +182,10 @@ mod tests {
             }
         );
 
-        refresh(&pool, &FakeInstance::companion().with_version("4.10.1")).await;
+        let switched = FakeInstance::builtin()
+            .with_session_archive_mode(ArchiveMode::Paperless)
+            .with_version("4.10.1");
+        refresh(&pool, &switched).await;
         assert_eq!(
             info(&pool).await,
             InstanceInfo {
@@ -287,25 +269,10 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_instance_keeps_the_stored_mode() {
         let pool = test_pool().await;
-        let fake = FakeInstance::companion();
+        let fake = FakeInstance::builtin().with_session_archive_mode(ArchiveMode::Paperless);
         refresh(&pool, &fake).await;
         fake.fail_next(CallKind::GetSession, InstanceError::Network("down".into()));
         refresh(&pool, &fake).await;
         assert_eq!(archive_mode(&pool).await, Some(ArchiveMode::Paperless));
-    }
-
-    #[tokio::test]
-    async fn companion_warning_only_in_companion_mode_until_dismissed() {
-        let pool = test_pool().await;
-        assert!(!companion_warning_needed(&pool).await, "unknown mode");
-
-        refresh(&pool, &FakeInstance::builtin()).await;
-        assert!(!companion_warning_needed(&pool).await, "Built-in Archive");
-
-        refresh(&pool, &FakeInstance::companion()).await;
-        assert!(companion_warning_needed(&pool).await);
-
-        dismiss_companion_warning(&pool).await.unwrap();
-        assert!(!companion_warning_needed(&pool).await);
     }
 }

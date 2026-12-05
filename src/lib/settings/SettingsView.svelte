@@ -107,9 +107,9 @@
               <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
                 {ngxVersion ? $_("main_kind_ngx", { values: { version: ngxVersion } }) : $_("main_kind_ngx_unknown")}
               </span>
-            {:else if archiveMode}
+            {:else if archiveMode === "builtin"}
               <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
-                {archiveMode === "builtin" ? $_("main_mode_builtin") : $_("main_mode_companion")}
+                {$_("main_mode_builtin")}
               </span>
             {:else}
               <span class="text-muted">{$_("settings_account_mode_unknown")}</span>

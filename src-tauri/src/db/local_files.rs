@@ -38,8 +38,7 @@ pub struct LocalFile {
     pub linked_document_id: Option<i64>,
     /// The content this client last uploaded; the same content is never uploaded again.
     pub last_uploaded_sha256: Option<String>,
-    /// The Paperless-ngx task id of an upload: one whose outcome is awaited (with `task_sha256`),
-    /// or a Companion Mode `forwarded` upload.
+    /// The Paperless-ngx task id of an upload whose outcome is awaited (with `task_sha256`).
     pub task_id: Option<String>,
     /// Set while the outcome of the upload `task_id` is awaited: the uploaded content. The row stays
     /// `pending` but is left to the poller ([`list_due_outcomes`]) instead of the queue.
@@ -250,24 +249,22 @@ pub async fn next_retry_at(pool: &SqlitePool) -> Result<Option<i64>, sqlx::Error
     .await
 }
 
-/// The upload of `uploaded_sha256` reached the Instance. `linked_document_id` is `None` for a
-/// Companion Mode `forwarded` answer, which carries a `task_id` instead.
+/// The upload of `uploaded_sha256` reached the Instance. `linked_document_id` is `None` when the
+/// Instance named no Document (a Built-in Archive `queued` answer without an id).
 pub async fn mark_synchronized(
     pool: &SqlitePool,
     id: i64,
     linked_document_id: Option<i64>,
     uploaded_sha256: &str,
-    task_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'synchronized', linked_document_id = ?, \
-         last_uploaded_sha256 = ?, task_id = ?, failure_reason = NULL, attempts = 0, \
+         last_uploaded_sha256 = ?, task_id = NULL, failure_reason = NULL, attempts = 0, \
          next_attempt_at = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, duplicate_copy_document_id = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(linked_document_id)
     .bind(uploaded_sha256)
-    .bind(task_id)
     .bind(now_ms())
     .bind(id)
     .execute(pool)
@@ -614,7 +611,7 @@ mod tests {
             .await
             .unwrap();
         set_sha256(&pool, file.id, "aaa").await.unwrap();
-        mark_synchronized(&pool, file.id, Some(7), "aaa", None)
+        mark_synchronized(&pool, file.id, Some(7), "aaa")
             .await
             .unwrap();
 
@@ -634,7 +631,7 @@ mod tests {
             .await
             .unwrap();
         set_sha256(&pool, file.id, "aaa").await.unwrap();
-        mark_synchronized(&pool, file.id, Some(7), "aaa", None)
+        mark_synchronized(&pool, file.id, Some(7), "aaa")
             .await
             .unwrap();
 
@@ -656,7 +653,7 @@ mod tests {
         let stored = upsert_discovered(&pool, folder_id, "stored.pdf", 1, 1)
             .await
             .unwrap();
-        let forwarded = upsert_discovered(&pool, folder_id, "forwarded.pdf", 1, 1)
+        let queued = upsert_discovered(&pool, folder_id, "queued.pdf", 1, 1)
             .await
             .unwrap();
         let indexed = upsert_discovered(&pool, folder_id, "indexed.pdf", 1, 1)
@@ -666,10 +663,10 @@ mod tests {
             .await
             .unwrap();
 
-        mark_synchronized(&pool, stored.id, Some(1), "s1", None)
+        mark_synchronized(&pool, stored.id, Some(1), "s1")
             .await
             .unwrap();
-        mark_synchronized(&pool, forwarded.id, None, "s2", Some("task-9"))
+        mark_synchronized(&pool, queued.id, None, "s2")
             .await
             .unwrap();
         mark_duplicate(&pool, indexed.id, 3, None, None)
@@ -684,10 +681,10 @@ mod tests {
         assert_eq!(stored.linked_document_id, Some(1));
         assert_eq!(stored.last_uploaded_sha256.as_deref(), Some("s1"));
 
-        let forwarded = get(&pool, forwarded.id).await.unwrap().unwrap();
-        assert_eq!(forwarded.state, LocalFileState::Synchronized);
-        assert_eq!(forwarded.linked_document_id, None);
-        assert_eq!(forwarded.task_id.as_deref(), Some("task-9"));
+        let queued = get(&pool, queued.id).await.unwrap().unwrap();
+        assert_eq!(queued.state, LocalFileState::Synchronized);
+        assert_eq!(queued.linked_document_id, None);
+        assert_eq!(queued.last_uploaded_sha256.as_deref(), Some("s2"));
 
         let indexed = get(&pool, indexed.id).await.unwrap().unwrap();
         assert_eq!(indexed.state, LocalFileState::Duplicate);
@@ -777,9 +774,7 @@ mod tests {
         let b = upsert_discovered(&pool, one, "b.pdf", 1, 1).await.unwrap();
         upsert_discovered(&pool, one, "c.pdf", 1, 1).await.unwrap();
         let d = upsert_discovered(&pool, two, "d.pdf", 1, 1).await.unwrap();
-        mark_synchronized(&pool, a.id, Some(1), "x", None)
-            .await
-            .unwrap();
+        mark_synchronized(&pool, a.id, Some(1), "x").await.unwrap();
         mark_duplicate(&pool, b.id, 2, None, None).await.unwrap();
         mark_failed(&pool, d.id, "nope").await.unwrap();
 

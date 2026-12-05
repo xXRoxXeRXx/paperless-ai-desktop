@@ -71,8 +71,6 @@ pub enum UploadStatus {
     Rejected,
     /// Storing the file failed.
     Failed,
-    /// Companion Mode: handed to Paperless-ngx; the outcome is unknown (#1081).
-    Forwarded,
     /// Received and being stored in the background.
     Queued,
     /// Paperless-ngx: accepted as the task `task_id`; ask
@@ -92,9 +90,6 @@ pub struct UploadResult {
     /// Every Document made from the file, when it was split at separator pages.
     #[serde(default)]
     pub document_ids: Vec<i64>,
-    /// Companion Mode: the Paperless-ngx task id.
-    #[serde(default)]
-    pub task_id: Option<String>,
     /// Paperless-ngx ≥ 3.0 with a [`UploadStatus::Duplicate`]: the Duplicate Copy it kept anyway
     /// (flagged in its `duplicate_documents`), while `document_id` names the existing Document.
     #[serde(default)]
@@ -154,7 +149,7 @@ impl Capabilities {
 }
 
 /// One Document of `GET /api/documents`, with the fields the remote checksum index needs.
-/// The checksums are `null` in Companion Mode (#1080).
+/// The checksums are `null` when the Instance keeps no files of its own (#1080).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentRow {
     pub id: i64,
@@ -204,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_result_deserializes_both_modes() {
+    fn upload_result_deserializes_the_built_in_archive_answer() {
         let stored: UploadResult = serde_json::from_str(
             r#"{"filename":"a.pdf","status":"stored","documentId":7,"documentIds":[7,8]}"#,
         )
@@ -213,12 +208,11 @@ mod tests {
         assert_eq!(stored.document_id, Some(7));
         assert_eq!(stored.document_ids, vec![7, 8]);
 
-        let forwarded: UploadResult =
-            serde_json::from_str(r#"{"filename":"a.pdf","status":"forwarded","taskId":"t-1"}"#)
-                .unwrap();
-        assert_eq!(forwarded.status, UploadStatus::Forwarded);
-        assert_eq!(forwarded.document_id, None);
-        assert_eq!(forwarded.task_id.as_deref(), Some("t-1"));
+        // The app never uploads to a Paperless-AI that forwards to Paperless-ngx.
+        assert!(serde_json::from_str::<UploadResult>(
+            r#"{"filename":"a.pdf","status":"forwarded","taskId":"t-1"}"#
+        )
+        .is_err());
     }
 
     #[test]

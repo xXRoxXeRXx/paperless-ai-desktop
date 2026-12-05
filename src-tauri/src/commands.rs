@@ -140,22 +140,6 @@ pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, Stri
         .map_err(|error| error.to_string())
 }
 
-/// Whether adding a Watched Folder must first show the Companion Mode warning.
-#[tauri::command]
-pub async fn companion_warning_needed(app: AppHandle) -> bool {
-    let pool = app.state::<SqlitePool>();
-    instance_settings::companion_warning_needed(&pool).await
-}
-
-/// The user chose "Don't show again" in the Companion Mode warning.
-#[tauri::command]
-pub async fn dismiss_companion_warning(app: AppHandle) -> Result<(), String> {
-    let pool = app.state::<SqlitePool>();
-    instance_settings::dismiss_companion_warning(&pool)
-        .await
-        .map_err(|error| error.to_string())
-}
-
 /// Whether Synchronization is paused.
 #[tauri::command]
 pub fn get_sync_paused(app: AppHandle) -> bool {
@@ -567,7 +551,7 @@ pub fn refresh_at_start(app: &AppHandle) {
 /// scan finds are compared against the current archive.
 async fn scan_all(app: &AppHandle) {
     // Signed in with the bound Account (again): a 401 that stopped the queue no longer holds.
-    if app.state::<SyncStatusBoard>().clear_sign_in_required() {
+    if app.state::<SyncStatusBoard>().clear_after_sign_in() {
         app.state::<SyncControl>().wake();
     }
     let pool = app.state::<SqlitePool>().inner().clone();

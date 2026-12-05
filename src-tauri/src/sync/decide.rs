@@ -9,7 +9,7 @@
 //!    would otherwise be uploaded. An Instance without a lookup ([`ChecksumKind::None`]) skips it.
 //! 3. `UploadNew` without a Linked Document.
 //! 4. With a Linked Document (the content changed): `UploadVersion` when the Instance has Document
-//!    Versions, otherwise `UploadNew` (Paperless-ngx 2.x; Companion Mode until US-016).
+//!    Versions, otherwise `UploadNew` (Paperless-ngx 2.x).
 //!
 //! A failed lookup is returned as the error: the caller postpones the file and never uploads it.
 
@@ -154,13 +154,6 @@ mod tests {
     use Action::{MarkDuplicate, Skip, UploadNew, UploadVersion};
     use LocalFileState::{Duplicate, Failed, Pending, Synchronized};
 
-    /// Companion Mode until US-016 removes it: no lookup, no Document Versions.
-    const COMPANION: Capabilities = Capabilities {
-        document_versions: false,
-        checksum: ChecksumKind::None,
-        libraries: false,
-    };
-
     struct Case {
         name: &'static str,
         row: Option<Row>,
@@ -172,7 +165,6 @@ mod tests {
         builtin_ngx3: Action,
         /// Paperless-ngx 2.x (MD5 lookup, no Document Versions).
         ngx2: Action,
-        companion: Action,
     }
 
     #[rustfmt::skip]
@@ -180,55 +172,55 @@ mod tests {
         // Skip
         Case { name: "content this client already uploaded",
             row: row(Pending, Some(NEW), Some(LINKED), Some(NEW)), sha256: NEW, in_archive: true,
-            builtin_ngx3: Skip, ngx2: Skip, companion: Skip },
+            builtin_ngx3: Skip, ngx2: Skip },
         Case { name: "uploaded already, even after a failed attempt",
             row: row(Failed, None, Some(LINKED), Some(NEW)), sha256: NEW, in_archive: false,
-            builtin_ngx3: Skip, ngx2: Skip, companion: Skip },
+            builtin_ngx3: Skip, ngx2: Skip },
         Case { name: "synchronized with the same hash",
             row: row(Synchronized, Some(NEW), None, None), sha256: NEW, in_archive: true,
-            builtin_ngx3: Skip, ngx2: Skip, companion: Skip },
+            builtin_ngx3: Skip, ngx2: Skip },
         Case { name: "duplicate with the same hash",
             row: row(Duplicate, Some(NEW), Some(IN_ARCHIVE), None), sha256: NEW, in_archive: true,
-            builtin_ngx3: Skip, ngx2: Skip, companion: Skip },
+            builtin_ngx3: Skip, ngx2: Skip },
         // MarkDuplicate
         Case { name: "new file already in the archive",
             row: None, sha256: NEW, in_archive: true,
-            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE), companion: UploadNew },
+            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE) },
         Case { name: "pending row already in the archive",
             row: row(Pending, Some(NEW), None, None), sha256: NEW, in_archive: true,
-            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE), companion: UploadNew },
+            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE) },
         Case { name: "duplicate whose content changed to another archived content",
             row: row(Duplicate, Some(OLD), Some(LINKED), None), sha256: NEW, in_archive: true,
-            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE), companion: UploadNew },
+            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE) },
         Case { name: "changed linked file whose new content is in the archive",
             row: row(Pending, None, Some(LINKED), Some(OLD)), sha256: NEW, in_archive: true,
-            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE), companion: UploadNew },
+            builtin_ngx3: MarkDuplicate(IN_ARCHIVE), ngx2: MarkDuplicate(IN_ARCHIVE) },
         // UploadNew: no Linked Document
         Case { name: "new file, no row",
             row: None, sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadNew, ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadNew, ngx2: UploadNew },
         Case { name: "pending row without a Linked Document",
             row: row(Pending, Some(NEW), None, None), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadNew, ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadNew, ngx2: UploadNew },
         Case { name: "failed row without a Linked Document",
             row: row(Failed, Some(NEW), None, None), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadNew, ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadNew, ngx2: UploadNew },
         Case { name: "synchronized upload without a Document id whose content changed",
             row: row(Synchronized, Some(OLD), None, Some(OLD)), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadNew, ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadNew, ngx2: UploadNew },
         // A Linked Document and changed content: a Document Version, or a new Document
         Case { name: "changed linked file",
             row: row(Pending, None, Some(LINKED), Some(OLD)), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadVersion(LINKED), ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadVersion(LINKED), ngx2: UploadNew },
         Case { name: "synchronized row whose stored hash differs",
             row: row(Synchronized, Some(OLD), Some(LINKED), Some(OLD)), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadVersion(LINKED), ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadVersion(LINKED), ngx2: UploadNew },
         Case { name: "changed duplicate (linked to the Document it duplicated)",
             row: row(Duplicate, Some(OLD), Some(IN_ARCHIVE), None), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadVersion(IN_ARCHIVE), ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadVersion(IN_ARCHIVE), ngx2: UploadNew },
         Case { name: "failed version upload, tried again",
             row: row(Failed, Some(NEW), Some(LINKED), Some(OLD)), sha256: NEW, in_archive: false,
-            builtin_ngx3: UploadVersion(LINKED), ngx2: UploadNew, companion: UploadNew },
+            builtin_ngx3: UploadVersion(LINKED), ngx2: UploadNew },
     ];
 
     /// Runs `decide` for `case` and returns the action and the checksums the lookup was asked for.
@@ -252,32 +244,22 @@ mod tests {
     #[tokio::test]
     async fn every_case_for_every_kind_of_instance() {
         let kinds = [
-            ("Built-in Archive", Capabilities::BUILTIN_ARCHIVE, Some(NEW)),
-            (
-                "Paperless-ngx 3.x",
-                Capabilities::paperless_ngx(10),
-                Some(NEW),
-            ),
-            (
-                "Paperless-ngx 2.x",
-                Capabilities::paperless_ngx(9),
-                Some(NEW_MD5),
-            ),
-            ("Companion Mode", COMPANION, None),
+            ("Built-in Archive", Capabilities::BUILTIN_ARCHIVE, NEW),
+            ("Paperless-ngx 3.x", Capabilities::paperless_ngx(10), NEW),
+            ("Paperless-ngx 2.x", Capabilities::paperless_ngx(9), NEW_MD5),
         ];
         for case in CASES {
             for (kind, capabilities, lookup_by) in kinds {
                 let expected = match kind {
                     "Paperless-ngx 2.x" => case.ngx2,
-                    "Companion Mode" => case.companion,
                     _ => case.builtin_ngx3,
                 };
                 let (action, asked) = run(case, capabilities).await;
                 assert_eq!(action, expected, "{} ({kind})", case.name);
                 // Asked once, by the right checksum, only for a file that would be uploaded.
-                let expected_lookups: Vec<String> = match (action, lookup_by) {
-                    (Skip, _) | (_, None) => vec![],
-                    (_, Some(checksum)) => vec![checksum.to_owned()],
+                let expected_lookups: Vec<String> = match action {
+                    Skip => vec![],
+                    _ => vec![lookup_by.to_owned()],
                 };
                 assert_eq!(asked, expected_lookups, "{} ({kind})", case.name);
             }

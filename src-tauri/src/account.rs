@@ -840,7 +840,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pasted_key_is_checked_and_saved() {
-        let fake = FakeInstance::companion();
+        let fake = FakeInstance::builtin();
         let store = MemoryStore::default();
 
         let outcome = sign_in_with_api_key(&fake, &store, URL, "  pai_pasted  ").await;

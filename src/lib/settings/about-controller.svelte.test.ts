@@ -187,12 +187,12 @@ describe("Settings account and Info", () => {
 
   it("shows the Account with Instance, archive mode and user, and signs out", async () => {
     await locale.set("en");
-    const { onSignOut } = await renderWith(signedInFake({ archiveMode: "paperless" }));
+    const { onSignOut } = await renderWith(signedInFake({ archiveMode: "builtin" }));
     const account = within(screen.getByTestId("settings-account"));
     expect(account.getByRole("heading", { name: en.settings_account })).toBeInTheDocument();
     expect(account.getByTestId("settings-account-user")).toHaveTextContent("Anna Schmidt");
     expect(account.getByTestId("settings-account-instance")).toHaveTextContent("https://paperless.example/ai");
-    expect(await account.findByText(en.main_mode_companion)).toBeInTheDocument();
+    expect(await account.findByText(en.main_mode_builtin)).toBeInTheDocument();
     expect(account.getByText(en.settings_sign_out_hint)).toBeInTheDocument();
 
     await fireEvent.click(account.getByRole("button", { name: en.main_sign_out }));

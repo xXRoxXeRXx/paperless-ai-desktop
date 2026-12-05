@@ -11,7 +11,6 @@
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import type { AddFolderRefusal, ExclusionRefusal, StateCounts } from "../tauri/desktop-adapter";
-  import CompanionWarningDialog from "./CompanionWarningDialog.svelte";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
   import type { FolderProblem, PatternProblem, WatchedFoldersController } from "./watched-folders-controller.svelte";
 
@@ -253,15 +252,6 @@
     </ul>
   {/if}
 </section>
-
-{#if controller.companionWarning}
-  <CompanionWarningDialog
-    path={controller.companionWarning.path}
-    busy={controller.adding}
-    onConfirm={(dontShowAgain) => controller.confirmCompanionWarning(dontShowAgain)}
-    onCancel={() => controller.cancelCompanionWarning()}
-  />
-{/if}
 
 {#if controller.removalCandidate}
   <RemoveFolderDialog

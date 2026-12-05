@@ -152,12 +152,12 @@ describe("MainScreen", () => {
     expect(screen.getByTestId("account-instance")).toHaveTextContent("https://ngx2.example");
   });
 
-  it("shows Not encrypted for an http:// Instance and companion mode in German", async () => {
+  it("shows Not encrypted for an http:// Instance and the Built-in Archive in German", async () => {
     await locale.set("de");
-    const fake = new FakeDesktopAdapter({ archiveMode: "paperless" });
+    const fake = new FakeDesktopAdapter({ archiveMode: "builtin" });
     const plain = { ...account, instanceUrl: "http://192.168.1.20:3000" };
     render(MainScreen, { account: plain, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
-    expect(await screen.findByTestId("account-mode")).toHaveTextContent(de.main_mode_companion);
+    expect(await screen.findByTestId("account-mode")).toHaveTextContent(de.main_mode_builtin);
     expect(screen.getByTestId("account-not-encrypted")).toHaveTextContent(de.connect_not_encrypted);
   });
 });
@@ -246,5 +246,29 @@ describe("SyncStatusPanel in the header", () => {
     await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
     expect(onSignOut).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: en.status_pause })).not.toBeInTheDocument();
+  });
+
+  it("sends a Paperless-AI that now keeps its archive in Paperless-ngx to the connect screen", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter();
+    const onSignOut = await renderWith(fake);
+    fake.setSyncStatus("companionMode");
+    expect(await screen.findByTestId("sync-status-title")).toHaveTextContent(en.status_companion_mode);
+    expect(screen.getByTestId("sync-companion-mode")).toHaveTextContent(
+      "This Paperless-AI now uses Paperless-ngx as its archive. Sign in to your Paperless-ngx instead.",
+    );
+    expect(screen.queryByRole("button", { name: en.status_pause })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: en.status_companion_mode_sign_in }));
+    expect(onSignOut).toHaveBeenCalledOnce();
+  });
+
+  it("names the moved archive in German", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter();
+    await renderWith(fake);
+    await locale.set("de");
+    fake.setSyncStatus("companionMode");
+    expect(await screen.findByText(de.status_companion_mode_hint)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bei Paperless-ngx anmelden" })).toBeInTheDocument();
   });
 });

@@ -431,7 +431,7 @@ mod tests {
         assert!(refresh_office_enabled(&pool, &with_office).await);
         assert!(office_enabled(&pool).await);
 
-        let without = FakeInstance::companion();
+        let without = FakeInstance::builtin().with_office_documents(false);
         assert!(!refresh_office_enabled(&pool, &without).await);
         assert!(!office_enabled(&pool).await);
     }

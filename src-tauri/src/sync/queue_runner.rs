@@ -23,9 +23,7 @@ use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
 use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
-use crate::instance::{
-    ArchiveMode, Capabilities, ChecksumKind, InstanceClient, InstanceError, InstanceKind,
-};
+use crate::instance::{ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind};
 use crate::instance_settings;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
 use sqlx::SqlitePool;
@@ -136,6 +134,9 @@ pub enum RunOutcome {
     Interrupted(InstanceError, RunSummary),
     /// The archive mode is not known yet, so no decision can be made.
     ArchiveModeUnknown,
+    /// The Paperless-AI Instance now reports Companion Mode (checked at start): nothing is
+    /// uploaded to it; the user signs in to its Paperless-ngx instead.
+    CompanionMode,
 }
 
 /// What became of one Local File.
@@ -154,8 +155,9 @@ enum FileOutcome {
 /// cannot be reached.
 pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::Error> {
     let pool = &context.pool;
-    let Some(capabilities) = capabilities(context).await else {
-        return Ok(RunOutcome::ArchiveModeUnknown);
+    let capabilities = match capabilities(context).await {
+        Ok(capabilities) => capabilities,
+        Err(outcome) => return Ok(outcome),
     };
     let progress = ProgressTracker::new(context.progress.clone());
     let mut summary = RunSummary::default();
@@ -209,21 +211,18 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
 }
 
 /// What the Instance offers this run: the client's capabilities, as the stored settings confirm
-/// them. `None` while a Paperless-AI Instance's archive mode is not known yet. Companion Mode has
-/// neither a checksum lookup nor Document Versions (removed with Companion Mode in US-016).
-async fn capabilities(context: &QueueContext) -> Option<Capabilities> {
+/// them. Else the outcome that ends the run at once: the archive mode of a Paperless-AI Instance
+/// is not known yet, or it reported Companion Mode at start (the stored mode is refreshed from
+/// `/api/session` at every start).
+async fn capabilities(context: &QueueContext) -> Result<Capabilities, RunOutcome> {
     let pool = &context.pool;
     match instance_settings::archive_mode(pool).await {
-        Some(ArchiveMode::Builtin) => Some(context.client.capabilities()),
-        Some(ArchiveMode::Paperless) => Some(Capabilities {
-            document_versions: false,
-            checksum: ChecksumKind::None,
-            libraries: false,
-        }),
+        Some(ArchiveMode::Builtin) => Ok(context.client.capabilities()),
+        Some(ArchiveMode::Paperless) => Err(RunOutcome::CompanionMode),
         None if instance_settings::kind(pool).await == Some(InstanceKind::PaperlessNgx) => {
-            Some(context.client.capabilities())
+            Ok(context.client.capabilities())
         }
-        None => None,
+        None => Err(RunOutcome::ArchiveModeUnknown),
     }
 }
 
@@ -534,6 +533,7 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
             (SyncStatus::Synchronized, IDLE_POLL)
         }
         RunOutcome::Paused(_) => (SyncStatus::Paused, IDLE_POLL),
+        RunOutcome::CompanionMode => (SyncStatus::CompanionMode, IDLE_POLL),
         RunOutcome::Interrupted(error, _) => match Interruption::of(error) {
             Some(Interruption::Offline) => {
                 *offline_runs = offline_runs.saturating_add(1);
@@ -553,7 +553,7 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
 /// Runs for the life of the app: whenever `client_for` gives a client (signed in with the bound
 /// Account), works through the queue; then waits ([`after_run`]) or until
 /// [`SyncControl::wake`] is called (resume, sign-in). After a 401 nothing runs until
-/// [`SyncStatusBoard::clear_sign_in_required`].
+/// [`SyncStatusBoard::clear_after_sign_in`].
 pub async fn run_service<F, Fut>(service: ServiceContext, client_for: F)
 where
     F: Fn() -> Fut,
@@ -847,22 +847,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn companion_mode_forwards_every_file() {
-        let fixture = Fixture::new(FakeInstance::companion()).await;
-        fixture.add_many(20).await;
+    async fn a_paperless_ai_that_now_reports_companion_mode_stops_synchronization() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        fixture.add_many(3).await;
+        let before = fixture.outcomes().await;
+        // The start check: the session now says the archive is Paperless-ngx.
+        let switched = FakeInstance::builtin().with_session_archive_mode(ArchiveMode::Paperless);
+        instance_settings::refresh(&fixture.pool, &switched).await;
 
-        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(
+            run_until_idle(&fixture.context()).await.unwrap(),
+            RunOutcome::CompanionMode
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        assert_eq!(fixture.fake.call_count(CallKind::FindDocumentByChecksum), 0);
+        assert_eq!(fixture.outcomes().await, before);
 
-        assert!(matches!(
-            outcome,
-            RunOutcome::Idle(RunSummary { uploaded: 20, .. })
-        ));
-        assert_eq!(fixture.fake.documents().len(), 20);
-        assert!(fixture
-            .rows()
+        let status = SyncStatusBoard::default();
+        let service = fixture.spawn_service(status.clone());
+        wait_for("companion mode", Duration::from_secs(3), || {
+            status.get() == SyncStatus::CompanionMode
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn after_moving_to_paperless_ngx_and_the_reset_earlier_uploads_are_duplicates() {
+        use crate::account::AccountSummary;
+        use crate::binding::{self, AccountStatus};
+        use crate::instance::ngx::NgxServer;
+
+        // Synchronized with the Paperless-AI Instance first.
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let contents: Vec<Vec<u8>> = (0..3).map(|n| format!("scan {n}").into_bytes()).collect();
+        for (n, content) in contents.iter().enumerate() {
+            fixture.add(&format!("scan-{n}.pdf"), content).await;
+        }
+        let paperless_ai = AccountSummary {
+            kind: InstanceKind::PaperlessAi,
+            instance_url: "https://ai.example".into(),
+            user_id: "1".into(),
+            display_name: "Anna".into(),
+        };
+        binding::check_binding(&fixture.pool, &paperless_ai)
             .await
+            .unwrap();
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(fixture.fake.documents().len(), 3);
+
+        // Its archive moved to Paperless-ngx 3.x, which now holds those Documents.
+        let ngx = Arc::new(FakeInstance::ngx(10));
+        for content in &contents {
+            ngx.add_document(&sha256_hex(content));
+        }
+        let paperless_ngx = AccountSummary {
+            kind: InstanceKind::PaperlessNgx,
+            instance_url: "https://ngx.example".into(),
+            user_id: "3".into(),
+            display_name: "Anna".into(),
+        };
+        // Signing in to it asks the reset question: a different Account.
+        assert!(matches!(
+            binding::status_for(&fixture.pool, paperless_ngx.clone())
+                .await
+                .unwrap(),
+            AccountStatus::AccountChanged { .. }
+        ));
+        binding::reset_sync_history(&fixture.pool, &paperless_ngx)
+            .await
+            .unwrap();
+        instance_settings::store_ngx(
+            &fixture.pool,
+            &NgxServer {
+                api_version: 10,
+                server_api_version: 10,
+                version: Some("3.5.1".into()),
+            },
+        )
+        .await;
+        assert!(fixture.rows().await.is_empty());
+
+        // The scan records the files again; the checksum lookup finds every one.
+        for (n, content) in contents.iter().enumerate() {
+            fixture.add(&format!("scan-{n}.pdf"), content).await;
+        }
+        let context = QueueContext {
+            client: ngx.clone(),
+            ..fixture.context()
+        };
+        run_until_idle(&context).await.unwrap();
+
+        assert_eq!(ngx.call_count(CallKind::Upload), 0);
+        assert_eq!(ngx.call_count(CallKind::FindDocumentByChecksum), 3);
+        let rows = fixture.rows().await;
+        assert_eq!(rows.len(), 3);
+        assert!(rows
             .iter()
-            .all(|row| row.state == LocalFileState::Synchronized && row.task_id.is_some()));
+            .all(|row| row.state == LocalFileState::Duplicate && row.linked_document_id.is_some()));
     }
 
     fn md5_hex(content: &[u8]) -> String {
@@ -921,7 +1005,7 @@ mod tests {
         let fixture = Fixture::new(FakeInstance::ngx(10)).await;
         let id = fixture.add("scan.pdf", b"uploaded before").await;
         let sha256 = sha256_hex(b"uploaded before");
-        local_files::mark_synchronized(&fixture.pool, id, Some(5), &sha256, None)
+        local_files::mark_synchronized(&fixture.pool, id, Some(5), &sha256)
             .await
             .unwrap();
         // The file is pending again with the same content (e.g. its mtime was touched).
@@ -2066,7 +2150,7 @@ mod tests {
         assert!(fixture.fake.documents().is_empty());
 
         // Signed in again (commands::scan_all).
-        assert!(status.clear_sign_in_required());
+        assert!(status.clear_after_sign_in());
         fixture.control.wake();
         wait_for("the uploads", Duration::from_secs(3), || {
             fixture.fake.documents().len() == 3

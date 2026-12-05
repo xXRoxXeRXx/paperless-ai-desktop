@@ -80,7 +80,6 @@ describe("FakeDesktopAdapter", () => {
       kind: "connected", url: "https://paperless.example.com", instanceKind: "paperlessAi", encrypted: true, version: "4.9.0",
     });
     expect(demoCheck("http://192.168.1.5:3000")).toMatchObject({ kind: "connected", encrypted: false });
-    expect(demoCheck("https://companion.example")).toEqual({ kind: "companionMode" });
     for (const host of ["ngx2.example", "ngx3.example", "ngxold.example"]) {
       expect(demoCheck(`https://${host}`)).toEqual({
         kind: "connected", url: `https://${host}`, instanceKind: "paperlessNgx", encrypted: true, version: null,
@@ -153,17 +152,21 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     await expect(fake.getSyncStatus()).resolves.toBe("synchronized");
   });
 
-  it("learns the archive mode at sign-in and remembers a dismissed Companion Mode warning", async () => {
-    // Companion Mode can no longer be signed in to; only an Account stored earlier has it.
-    const fake = new FakeDesktopAdapter({ archiveMode: "paperless" });
-    await expect(fake.companionWarningNeeded()).resolves.toBe(true);
-    await fake.dismissCompanionWarning();
-    await expect(fake.companionWarningNeeded()).resolves.toBe(false);
-
+  it("learns the archive mode at sign-in", async () => {
     const builtin = new FakeDesktopAdapter();
     await builtin.signIn({ url: "paperless.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
     expect(builtin.state.archiveMode).toBe("builtin");
-    await expect(builtin.companionWarningNeeded()).resolves.toBe(false);
+    await expect(builtin.getSyncStatus()).resolves.toBe("synchronized");
+  });
+
+  it("has a demo Paperless-AI whose archive moves to Paperless-ngx after the sign-in", async () => {
+    const fake = new FakeDesktopAdapter();
+    const handler = vi.fn();
+    await fake.onSyncStatusChanged(handler);
+    await fake.signIn({ url: "switched.example", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
+    expect(fake.state.archiveMode).toBe("paperless");
+    await expect(fake.getSyncStatus()).resolves.toBe("companionMode");
+    expect(handler).toHaveBeenCalledWith("companionMode");
   });
 
   it("normalises and refuses Exclusion Patterns like the Rust side", async () => {
@@ -426,13 +429,6 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.setExclusionPatterns(3, ["!x"])).resolves.toEqual({
       kind: "refused", refusal: { kind: "negation", pattern: "!x" },
     });
-
-    tauri.invoke.mockResolvedValue(true);
-    await expect(adapter.companionWarningNeeded()).resolves.toBe(true);
-    expect(tauri.invoke).toHaveBeenCalledWith("companion_warning_needed");
-    tauri.invoke.mockResolvedValue(undefined);
-    await adapter.dismissCompanionWarning();
-    expect(tauri.invoke).toHaveBeenCalledWith("dismiss_companion_warning");
 
     tauri.invoke.mockResolvedValue(true);
     await expect(adapter.getSyncPaused()).resolves.toBe(true);

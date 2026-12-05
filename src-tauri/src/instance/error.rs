@@ -20,8 +20,8 @@ pub enum InstanceError {
     /// 404, e.g. the Linked Document was deleted.
     #[error("not found")]
     NotFound,
-    /// 409 `not_supported_by_backend`: the archive mode does not offer this, e.g. Document Versions
-    /// in Companion Mode (#1082).
+    /// 409 `not_supported_by_backend` (Paperless-AI) or a Paperless-ngx below 3.0: the Instance does
+    /// not offer this, e.g. Document Versions.
     #[error("not supported by this archive: {0}")]
     NotSupported(String),
     /// 415: the Instance does not accept this kind of file.

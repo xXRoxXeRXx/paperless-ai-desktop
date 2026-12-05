@@ -101,8 +101,6 @@
               </span>
               {#if entry.documentId !== null}
                 <span class="tabular-nums">{$_("activity_document", { values: { id: entry.documentId } })}</span>
-              {:else if entry.kind === "uploaded"}
-                <span data-testid="activity-forwarded">{$_("activity_forwarded")}</span>
               {/if}
             </p>
             <p class="truncate font-mono text-[0.75rem] text-faint" title={locationOf(entry)}>{locationOf(entry)}</p>

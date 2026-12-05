@@ -111,7 +111,7 @@ describe("ConnectScreen", () => {
   });
 
   it("points Companion Mode to Paperless-ngx without offering sign-in", async () => {
-    setup();
+    setup({ "https://companion.example": { kind: "companionMode" } });
     await checkAddress("companion.example");
 
     const message = screen.getByTestId("connect-message");

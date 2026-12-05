@@ -171,8 +171,6 @@ pub fn run() {
             commands::add_watched_folder,
             commands::remove_watched_folder,
             commands::set_exclusion_patterns,
-            commands::companion_warning_needed,
-            commands::dismiss_companion_warning,
             commands::get_sync_paused,
             commands::pause_sync,
             commands::resume_sync,

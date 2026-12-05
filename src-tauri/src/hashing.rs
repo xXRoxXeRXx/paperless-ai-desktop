@@ -619,7 +619,7 @@ mod tests {
     async fn a_file_that_differs_from_its_row_goes_back_to_pending() {
         let fixture = Fixture::new().await;
         let file = fixture.add("a.pdf", b"abc").await;
-        local_files::mark_synchronized(&fixture.pool, file.id, Some(7), ABC, None)
+        local_files::mark_synchronized(&fixture.pool, file.id, Some(7), ABC)
             .await
             .unwrap();
         local_files::set_sha256(&fixture.pool, file.id, ABC)

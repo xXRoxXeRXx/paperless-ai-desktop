@@ -5,7 +5,10 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
 
-/** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
+/**
+ * `builtin`: Built-in Archive. `paperless`: the Paperless-AI keeps its Documents in Paperless-ngx;
+ * the app does not synchronize with it (the user connects to that Paperless-ngx instead).
+ */
 export type ArchiveMode = "builtin" | "paperless";
 
 /** The kind of Instance an Account belongs to (Rust `InstanceKind`). */
@@ -155,9 +158,10 @@ export type AddFolderOutcome =
 /**
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
  * again with back-off; `signInRequired`: the Instance answered 401 and nothing runs until the
- * user signs in again.
+ * user signs in again; `companionMode`: at start the signed-in Paperless-AI reported that its
+ * archive is now Paperless-ngx, so nothing runs until the user signs in to that Paperless-ngx.
  */
-export type SyncStatus = "synchronized" | "synchronizing" | "paused" | "offline" | "signInRequired";
+export type SyncStatus = "synchronized" | "synchronizing" | "paused" | "offline" | "signInRequired" | "companionMode";
 
 /** Progress of the running Synchronization (Rust `SyncProgress`, event `sync-progress`). */
 export interface SyncProgress {
@@ -230,7 +234,7 @@ export interface ActivityEntry {
   folderPath: string;
   /** Path inside the Watched Folder, with `/`. */
   relativePath: string;
-  /** The Document on the Instance; `null` for failures and Companion Mode `forwarded` uploads. */
+  /** The Document on the Instance; `null` for failures (and an answer that named no Document). */
   documentId: number | null;
   /** The Duplicate Copy Paperless-ngx kept of a Duplicate (absent in the fake's older entries). */
   duplicateCopyDocumentId?: number | null;
@@ -298,13 +302,6 @@ export interface DesktopAdapter {
    * forgotten locally (their Documents stay on the Instance) and the folder is scanned again.
    */
   setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome>;
-  /**
-   * Whether adding a Watched Folder must first warn that files already in the archive are added
-   * again: only in Companion Mode, until the user chose "Don't show again".
-   */
-  companionWarningNeeded(): Promise<boolean>;
-  /** Remembers "Don't show again" for the Companion Mode warning. */
-  dismissCompanionWarning(): Promise<void>;
   /** Whether Synchronization is paused. The pause is stored and survives a restart. */
   getSyncPaused(): Promise<boolean>;
   /** Pauses Synchronization: no new Local File starts; uploads already running finish. */
@@ -432,14 +429,6 @@ export class TauriDesktopAdapter implements DesktopAdapter {
       if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
       throw error;
     }
-  }
-
-  companionWarningNeeded(): Promise<boolean> {
-    return invoke<boolean>("companion_warning_needed");
-  }
-
-  dismissCompanionWarning(): Promise<void> {
-    return invoke<void>("dismiss_companion_warning");
   }
 
   getSyncPaused(): Promise<boolean> {

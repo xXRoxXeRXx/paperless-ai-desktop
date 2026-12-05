@@ -445,7 +445,7 @@ mod tests {
             local_files::upsert_discovered(&pool, scans_folder.id, "done.draft.pdf", 1, 1)
                 .await
                 .unwrap();
-        local_files::mark_synchronized(&pool, synchronized.id, Some(42), "abc", None)
+        local_files::mark_synchronized(&pool, synchronized.id, Some(42), "abc")
             .await
             .unwrap();
         local_files::upsert_discovered(&pool, other.id, "tmp/kept.pdf", 1, 1)

@@ -67,7 +67,7 @@ describe("README", () => {
     }
   });
 
-  it("explains the warnings, the requirement and the Companion Mode duplicates", () => {
+  it("explains the warnings, the requirement and the duplicate setting", () => {
     expect(readme).toContain("**More info**, then **Run anyway**");
     expect(readme).toContain("xattr -dr com.apple.quarantine");
     expect(readme).toContain("version 4.9.0 or newer");

@@ -44,12 +44,12 @@
               ? $_("main_kind_ngx", { values: { version: syncStatus.instanceVersion } })
               : $_("main_kind_ngx_unknown")}
           </span>
-        {:else if syncStatus.archiveMode}
+        {:else if syncStatus.archiveMode === "builtin"}
           <span
             class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
             data-testid="account-mode"
           >
-            {syncStatus.archiveMode === "builtin" ? $_("main_mode_builtin") : $_("main_mode_companion")}
+            {$_("main_mode_builtin")}
           </span>
         {/if}
         {#if !encrypted}

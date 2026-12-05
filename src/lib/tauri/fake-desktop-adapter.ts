@@ -115,7 +115,7 @@ export const DEMO_FAILED_SYNCHRONIZATIONS: FailedSynchronization[] = [
 
 const DEMO_FOLDER = "/home/anna/Documents/Paperless";
 
-/** Activity of the demo, newest first: every kind, one forwarded upload without a Document. */
+/** Activity of the demo, newest first: every kind. */
 export const DEMO_ACTIVITY: ActivityEntry[] = [
   {
     id: 6,
@@ -161,7 +161,7 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
     kind: "uploaded",
     folderPath: "/media/anna/USB-STICK/Scans",
     relativePath: "Kontoauszug-November.pdf",
-    documentId: null,
+    documentId: 1248,
     reason: null,
   },
   {
@@ -215,8 +215,6 @@ export interface FakeDesktopState {
   repositoryOpened: number;
   /** How often "Open log folder" was used. */
   logFolderOpened: number;
-  /** "Don't show again" was chosen in the Companion Mode warning. */
-  companionWarningDismissed: boolean;
   /** Synchronization is paused. */
   syncPaused: boolean;
   failedSynchronizations: FailedSynchronization[];
@@ -273,7 +271,6 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       rescans: 0,
       repositoryOpened: 0,
       logFolderOpened: 0,
-      companionWarningDismissed: false,
       syncPaused: false,
       syncStatus: "synchronized",
       failedSynchronizations: [],
@@ -479,14 +476,6 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return { kind: "saved", patterns: [...normalised] };
   }
 
-  async companionWarningNeeded(): Promise<boolean> {
-    return this.state.archiveMode === "paperless" && !this.state.companionWarningDismissed;
-  }
-
-  async dismissCompanionWarning(): Promise<void> {
-    this.state.companionWarningDismissed = true;
-  }
-
   async getSyncPaused(): Promise<boolean> {
     return this.state.syncPaused;
   }
@@ -680,6 +669,12 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       this.state.instanceKind = "paperlessAi";
       this.state.archiveMode = "builtin";
       this.state.instanceVersion = check.version;
+      // `switched`: the app restarts later and this Paperless-AI's session then reports that its
+      // archive moved to Paperless-ngx (the start check stops Synchronization).
+      if (new URL(account.instanceUrl).hostname.includes("switched")) {
+        this.state.archiveMode = "paperless";
+        this.setSyncStatus("companionMode");
+      }
     }
     return this.statusFor(account) as SignInOutcome;
   }
@@ -740,7 +735,7 @@ export function demoNgxServer(url: string): DemoNgxServer | null {
 /**
  * Answers for addresses without a fixed answer, so every message can be seen in a browser:
  * a host containing `ngx` is Paperless-ngx (see `demoNgxServer`), `badhost` is a Paperless-ngx
- * refusing the host name, `companion` is Paperless-AI in Companion Mode, `old` is too old,
+ * refusing the host name, `old` is too old,
  * `setup` has no archive, `missing` is neither, and `http://` is refused unless the host looks
  * local. Anything else is Paperless-AI with the Built-in Archive.
  */
@@ -759,7 +754,6 @@ export function demoCheck(url: string): InstanceCheck {
   if (!encrypted && !looksLocal(host)) return { kind: "httpRefused" };
   if (demoNgxServer(url)) return { kind: "connected", url, instanceKind: "paperlessNgx", encrypted, version: null };
   if (host.includes("badhost")) return { kind: "hostNotAllowed", host };
-  if (host.includes("companion")) return { kind: "companionMode" };
   if (host.includes("old")) return { kind: "versionTooOld", found: "4.8.2" };
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
   return { kind: "connected", url, instanceKind: "paperlessAi", encrypted, version: "4.9.0" };

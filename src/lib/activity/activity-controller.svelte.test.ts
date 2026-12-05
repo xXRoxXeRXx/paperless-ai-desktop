@@ -179,11 +179,9 @@ describe("ActivitySection", () => {
     expect(within(rows[1]).getByTestId("activity-reason")).toHaveTextContent("password-protected");
     expect(within(rows[2]).getByTestId("activity-kind")).toHaveTextContent(en.activity_kind_version_uploaded);
     expect(within(rows[3]).getByTestId("activity-kind")).toHaveTextContent(en.activity_kind_duplicate);
-    // Failed and forwarded entries have no link; the forwarded one says why.
+    // Failed entries have no link.
     expect(within(rows[1]).queryByTestId("activity-open")).not.toBeInTheDocument();
-    expect(within(rows[4]).queryByTestId("activity-open")).not.toBeInTheDocument();
-    expect(within(rows[4]).getByTestId("activity-forwarded")).toHaveTextContent(en.activity_forwarded);
-    expect(screen.getAllByTestId("activity-open")).toHaveLength(4);
+    expect(screen.getAllByTestId("activity-open")).toHaveLength(5);
 
     await fireEvent.click(within(rows[2]).getByRole("button", { name: "Open Kaufvertrag-Auto.pdf in Paperless-AI" }));
     expect(fake.state.openedDocuments).toEqual([1102]);
