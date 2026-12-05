@@ -115,6 +115,22 @@
           </dd>
         </div>
       </dl>
+      {#if about.instance?.kind === "paperlessNgx"}
+        <SwitchRow
+          class="border-t border-border"
+          id="settings-tika"
+          title={$_("settings_tika")}
+          hint={$_("settings_tika_hint")}
+          checked={about.instance.tikaEnabled}
+          onChange={(checked) => about.setTikaEnabled(checked)}
+        />
+        {#if about.tikaSaveFailed}
+          <div class="alert alert-danger mx-4 mb-4" role="alert" data-testid="settings-tika-failed">
+            <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div class="min-w-0 flex-1 font-medium text-fg">{$_("settings_tika_failed")}</div>
+          </div>
+        {/if}
+      {/if}
       <div class="flex flex-wrap items-center gap-3 rounded-b-xl border-t border-border bg-surface-2/70 px-4 py-3">
         <p class="hint min-w-0 flex-1 basis-64">{$_("settings_sign_out_hint")}</p>
         <button

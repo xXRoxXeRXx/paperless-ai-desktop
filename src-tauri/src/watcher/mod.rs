@@ -228,10 +228,10 @@ struct KnownFolder {
     matcher: ExclusionMatcher,
 }
 
-/// The Watched Folders and the Office setting, read once per batch.
+/// The Watched Folders and the file types of the Instance, read once per batch.
 struct KnownFolders {
     folders: Vec<KnownFolder>,
-    office_enabled: bool,
+    types: file_types::FileTypes,
 }
 
 impl KnownFolders {
@@ -250,7 +250,7 @@ impl KnownFolders {
             .collect();
         Ok(KnownFolders {
             folders,
-            office_enabled: file_types::office_enabled(pool).await,
+            types: file_types::current(pool).await,
         })
     }
 
@@ -307,9 +307,7 @@ impl KnownFolders {
                             .is_ok_and(|metadata| file_types::has_hidden_attribute(&metadata)))
             });
         for entry in entries.flatten() {
-            if entry.file_type().is_file()
-                && file_types::is_supported(entry.path(), self.office_enabled)
-            {
+            if entry.file_type().is_file() && file_types::is_supported(entry.path(), self.types) {
                 tracker.observe(entry.path(), now);
             }
         }
@@ -340,7 +338,7 @@ impl KnownFolders {
 
     /// Whether the file at `path` is a Local File: supported type, not excluded, not hidden.
     fn admits(&self, folder: &KnownFolder, relative: &str, path: &Path) -> bool {
-        file_types::is_supported(path, self.office_enabled)
+        file_types::is_supported(path, self.types)
             && !folder.matcher.is_excluded(relative)
             && !hidden_along(&folder.path, relative)
     }

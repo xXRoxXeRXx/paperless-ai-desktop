@@ -246,6 +246,8 @@ export interface InstanceInfo {
   archiveMode: ArchiveMode | null;
   /** The Paperless-AI or Paperless-ngx version, e.g. `4.9.0`; `null` until the Instance was asked once. */
   version: string | null;
+  /** Paperless-ngx: the Account setting "Tika is enabled in Paperless-ngx" (Office documents and e-mails). */
+  tikaEnabled: boolean;
 }
 
 /** The answer of "Show in folder" (Rust `RevealError` on failure). */
@@ -319,6 +321,8 @@ export interface DesktopAdapter {
   getArchiveMode(): Promise<ArchiveMode | null>;
   /** Archive mode and Paperless-AI version of the signed-in Instance, as last read. */
   getInstanceInfo(): Promise<InstanceInfo>;
+  /** Stores "Tika is enabled in Paperless-ngx"; the backend then scans every Watched Folder again. */
+  setTikaEnabled(enabled: boolean): Promise<void>;
   /** Opens the app's source repository in the browser. */
   openRepository(): Promise<void>;
   /** Opens the folder with the app's log files in the file manager. */
@@ -468,6 +472,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   getInstanceInfo(): Promise<InstanceInfo> {
     return invoke<InstanceInfo>("get_instance_info");
+  }
+
+  setTikaEnabled(enabled: boolean): Promise<void> {
+    return invoke<void>("set_tika_enabled", { enabled });
   }
 
   openRepository(): Promise<void> {

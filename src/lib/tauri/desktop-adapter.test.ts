@@ -296,13 +296,18 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.openRepository();
     expect(tauri.invoke).toHaveBeenCalledWith("open_repository");
+
+    await adapter.setTikaEnabled(true);
+    expect(tauri.invoke).toHaveBeenCalledWith("set_tika_enabled", { enabled: true });
   });
 
   it("fake takes archive mode and version from the Instance at sign-in", async () => {
     const fake = new FakeDesktopAdapter();
-    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: null, archiveMode: null, version: null });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: null, archiveMode: null, version: null, tikaEnabled: false });
     await fake.signIn({ url: "https://paperless.example", username: "anna", password: "correct horse", deviceName: "PC" });
-    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: "paperlessAi", archiveMode: "builtin", version: "4.9.0" });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({
+      kind: "paperlessAi", archiveMode: "builtin", version: "4.9.0", tikaEnabled: false,
+    });
   });
 
   it("fake signs in to the demo Paperless-ngx servers with an API Token", async () => {
@@ -322,7 +327,9 @@ describe("TauriDesktopAdapter", () => {
       kind: "signedIn",
       account: { kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster" },
     });
-    await expect(fake.getInstanceInfo()).resolves.toEqual({ kind: "paperlessNgx", archiveMode: null, version: "2.16.3" });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({
+      kind: "paperlessNgx", archiveMode: null, version: "2.16.3", tikaEnabled: false,
+    });
     expect(fake.state.binding).toEqual({ instanceUrl: "https://ngx2.example", userId: "3", kind: "paperlessNgx" });
   });
 

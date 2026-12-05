@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup as cleanupDom, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { get } from "svelte/store";
 import { locale } from "svelte-i18n";
 import { describe, expect, it, vi } from "vitest";
@@ -42,8 +42,33 @@ describe("AboutController", () => {
     expect(about.loaded).toBe(false);
     await about.load();
     expect(about.appVersion).toBe("0.1.0");
-    expect(about.instance).toEqual({ kind: null, archiveMode: "builtin", version: "4.9.2" });
+    expect(about.instance).toEqual({ kind: null, archiveMode: "builtin", version: "4.9.2", tikaEnabled: false });
     expect(about.loaded).toBe(true);
+  });
+
+  it("stores the Tika setting, which rescans every Watched Folder", async () => {
+    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" });
+    const about = new AboutController(fake);
+    await about.load();
+
+    await about.setTikaEnabled(true);
+
+    expect(about.instance?.tikaEnabled).toBe(true);
+    expect(fake.state.tikaEnabled).toBe(true);
+    expect(fake.state.rescans).toBe(1);
+    expect(about.tikaSaveFailed).toBe(false);
+  });
+
+  it("puts the Tika switch back when the setting cannot be stored", async () => {
+    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null });
+    fake.setTikaEnabled = () => Promise.reject(new Error("database locked"));
+    const about = new AboutController(fake);
+    await about.load();
+
+    await about.setTikaEnabled(true);
+
+    expect(about.instance?.tikaEnabled).toBe(false);
+    expect(about.tikaSaveFailed).toBe(true);
   });
 
   it("keeps the other version when one cannot be read", async () => {
@@ -178,6 +203,32 @@ describe("Settings account and Info", () => {
     await locale.set("en");
     await renderWith(signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" }));
     expect(await screen.findByText("Paperless-ngx 3.5.1")).toBeInTheDocument();
+  });
+
+  it("offers the Tika setting for Paperless-ngx only", async () => {
+    await locale.set("en");
+    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" });
+    await renderWith(fake);
+
+    const tika = await screen.findByRole("switch", { name: en.settings_tika });
+    expect(tika).not.toBeChecked();
+    expect(screen.getByText(en.settings_tika_hint)).toBeInTheDocument();
+    await fireEvent.click(tika);
+    await waitFor(() => expect(fake.state.tikaEnabled).toBe(true));
+    expect(fake.state.rescans).toBe(1);
+    expect(tika).toBeChecked();
+  });
+
+  it("does not offer the Tika setting for Paperless-AI, and names it in German", async () => {
+    await locale.set("en");
+    await renderWith(signedInFake());
+    expect(await screen.findByText(en.main_mode_builtin)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: en.settings_tika })).toBeNull();
+    cleanupDom();
+
+    await locale.set("de");
+    await renderWith(signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "2.16.3" }));
+    expect(await screen.findByRole("switch", { name: de.settings_tika })).toBeInTheDocument();
   });
 
   it("says when the archive mode is not known yet, in German", async () => {

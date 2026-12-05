@@ -16,7 +16,7 @@
 
 use crate::db::folders::{self, WatchedFolder};
 use crate::db::local_files;
-use crate::file_types;
+use crate::file_types::{self, FileTypes};
 use crate::watched_folders::cancel::{CancelToken, FolderCancellations};
 use crate::watched_folders::exclusions::ExclusionMatcher;
 use crate::watched_folders::scan_requests::ScanRequests;
@@ -69,20 +69,19 @@ struct Walk {
 pub async fn scan_folder(
     pool: &SqlitePool,
     folder: &WatchedFolder,
-    office_enabled: bool,
+    types: FileTypes,
     cancel: &CancelToken,
 ) -> Result<ScanReport, ScanError> {
     let root = PathBuf::from(&folder.path);
     let matcher = ExclusionMatcher::new(&folder.exclusion_patterns);
     let walk_cancel = cancel.clone();
-    let walk = tokio::task::spawn_blocking(move || {
-        walk_folder(&root, &matcher, office_enabled, &walk_cancel)
-    })
-    .await
-    .map_err(|error| ScanError::FolderUnavailable {
-        path: folder.path.clone(),
-        message: error.to_string(),
-    })??;
+    let walk =
+        tokio::task::spawn_blocking(move || walk_folder(&root, &matcher, types, &walk_cancel))
+            .await
+            .map_err(|error| ScanError::FolderUnavailable {
+                path: folder.path.clone(),
+                message: error.to_string(),
+            })??;
 
     for batch in walk.files.chunks(BATCH) {
         if cancel.is_cancelled() {
@@ -157,10 +156,8 @@ pub async fn scan_folder_by_id(
     let Some(folder) = folders::get_folder(pool, folder_id).await? else {
         return Ok(None);
     };
-    let office_enabled = file_types::office_enabled(pool).await;
-    scan_folder(pool, &folder, office_enabled, &cancel)
-        .await
-        .map(Some)
+    let types = file_types::current(pool).await;
+    scan_folder(pool, &folder, types, &cancel).await.map(Some)
 }
 
 /// Asks for a scan of every Watched Folder (at start, when signed in).
@@ -202,7 +199,7 @@ fn below_any(relative_path: &str, folders: &[String]) -> bool {
 fn walk_folder(
     root: &Path,
     matcher: &ExclusionMatcher,
-    office_enabled: bool,
+    types: FileTypes,
     cancel: &CancelToken,
 ) -> Result<Walk, ScanError> {
     let unavailable = |message: String| ScanError::FolderUnavailable {
@@ -236,7 +233,7 @@ fn walk_folder(
                 continue;
             }
         };
-        if !entry.file_type().is_file() || !file_types::is_supported(entry.path(), office_enabled) {
+        if !entry.file_type().is_file() || !file_types::is_supported(entry.path(), types) {
             continue;
         }
         let Some(relative) = relative_path(root, entry.path()) else {
@@ -290,6 +287,8 @@ mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime};
 
+    const OFF: FileTypes = FileTypes::PaperlessAi { office: false };
+
     /// A Watched Folder on disk with its row in a fresh database.
     struct Fixture {
         dir: tempfile::TempDir,
@@ -326,7 +325,11 @@ mod tests {
         }
 
         async fn scan_with_office(&self, office: bool) -> ScanReport {
-            scan_folder(&self.pool, &self.folder, office, &CancelToken::default())
+            self.scan_with(FileTypes::PaperlessAi { office }).await
+        }
+
+        async fn scan_with(&self, types: FileTypes) -> ScanReport {
+            scan_folder(&self.pool, &self.folder, types, &CancelToken::default())
                 .await
                 .unwrap()
         }
@@ -416,6 +419,30 @@ mod tests {
 
         fixture.scan_with_office(false).await;
         assert_eq!(fixture.paths().await, vec!["scan.pdf"]);
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_takes_office_files_and_mails_only_with_tika() {
+        let fixture = Fixture::new().await;
+        fixture.write("letter.docx", b"office");
+        fixture.write("mail.eml", b"mail");
+        fixture.write("page.html", b"html");
+        fixture.write("photo.heic", b"heic");
+        fixture.write("scan.pdf", b"pdf");
+
+        fixture
+            .scan_with(FileTypes::PaperlessNgx { tika: true })
+            .await;
+        assert_eq!(
+            fixture.paths().await,
+            vec!["letter.docx", "mail.eml", "photo.heic", "scan.pdf"]
+        );
+
+        // Switched off: the rescan forgets them locally (nothing changes on the Instance).
+        fixture
+            .scan_with(FileTypes::PaperlessNgx { tika: false })
+            .await;
+        assert_eq!(fixture.paths().await, vec!["photo.heic", "scan.pdf"]);
     }
 
     #[tokio::test]
@@ -524,7 +551,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = scan_folder(&fixture.pool, &missing, false, &CancelToken::default()).await;
+        let result = scan_folder(&fixture.pool, &missing, OFF, &CancelToken::default()).await;
 
         assert!(matches!(result, Err(ScanError::FolderUnavailable { .. })));
         assert_eq!(fixture.paths().await, vec!["a.pdf", "b.pdf"]);
@@ -557,7 +584,7 @@ mod tests {
         let token = cancellations.token(fixture.folder.id);
         cancellations.cancel(fixture.folder.id);
 
-        let result = scan_folder(&fixture.pool, &fixture.folder, false, &token).await;
+        let result = scan_folder(&fixture.pool, &fixture.folder, OFF, &token).await;
 
         assert!(matches!(result, Err(ScanError::Cancelled)));
         assert!(fixture.rows().await.is_empty());

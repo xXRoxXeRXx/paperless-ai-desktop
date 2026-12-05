@@ -50,6 +50,7 @@ export class AboutController {
   licensesOpen = $state(false);
   licensesFailed = $state(false);
   licenseQuery = $state("");
+  tikaSaveFailed = $state(false);
 
   readonly #adapter: DesktopAdapter;
   readonly #loadLicenses: () => Promise<LicenseList>;
@@ -65,6 +66,23 @@ export class AboutController {
     this.appVersion = app.status === "fulfilled" ? app.value : null;
     this.instance = instance.status === "fulfilled" ? instance.value : null;
     this.loaded = true;
+  }
+
+  /**
+   * Paperless-ngx: "Tika is enabled in Paperless-ngx". Shown at once; when it cannot be stored, the
+   * switch goes back and `tikaSaveFailed` says so.
+   */
+  async setTikaEnabled(enabled: boolean): Promise<void> {
+    const instance = this.instance;
+    if (!instance) return;
+    this.tikaSaveFailed = false;
+    this.instance = { ...instance, tikaEnabled: enabled };
+    try {
+      await this.#adapter.setTikaEnabled(enabled);
+    } catch {
+      if (this.instance) this.instance = { ...this.instance, tikaEnabled: !enabled };
+      this.tikaSaveFailed = true;
+    }
   }
 
   async openRepository(): Promise<void> {

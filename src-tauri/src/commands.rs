@@ -4,6 +4,7 @@ use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOut
 use crate::binding::{self, AccountStatus};
 use crate::credentials::{CredentialStore, StoredAccount};
 use crate::db;
+use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{
     self, connect::InstanceCheck, HttpInstanceClient, InstanceKind, NgxInstanceClient,
@@ -355,6 +356,25 @@ pub async fn get_archive_mode(app: AppHandle) -> Option<instance::ArchiveMode> {
 pub async fn get_instance_info(app: AppHandle) -> instance_settings::InstanceInfo {
     let pool = app.state::<SqlitePool>();
     instance_settings::info(&pool).await
+}
+
+/// Stores the Account setting "Tika is enabled in Paperless-ngx" and rescans every Watched Folder,
+/// so Office documents and e-mails are picked up, or forgotten locally (nothing changes on the
+/// Instance).
+#[tauri::command]
+pub async fn set_tika_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let pool = app.state::<SqlitePool>().inner().clone();
+    file_types::set_tika_enabled(&pool, enabled)
+        .await
+        .map_err(|error| error.to_string())?;
+    log::info!(
+        "Tika in Paperless-ngx: {}",
+        if enabled { "on" } else { "off" }
+    );
+    if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
+        log::warn!("cannot request a scan of the watched folders: {error}");
+    }
+    Ok(())
 }
 
 /// The app's source repository, from `Cargo.toml`.

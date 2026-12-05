@@ -205,6 +205,10 @@ export interface FakeDesktopState {
   archiveMode: ArchiveMode | null;
   /** The Paperless-AI version of the signed-in Instance; signing in sets it from `demoCheck`. */
   instanceVersion: string | null;
+  /** Paperless-ngx: "Tika is enabled in Paperless-ngx". */
+  tikaEnabled: boolean;
+  /** How often every Watched Folder was scanned again (after the Tika setting changed). */
+  rescans: number;
   /** How often "Repository" in Settings → About was opened. */
   repositoryOpened: number;
   /** How often "Open log folder" was used. */
@@ -263,6 +267,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       instances: {},
       archiveMode: null,
       instanceVersion: null,
+      tikaEnabled: false,
+      rescans: 0,
       repositoryOpened: 0,
       logFolderOpened: 0,
       companionWarningDismissed: false,
@@ -522,7 +528,18 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async getInstanceInfo(): Promise<InstanceInfo> {
     await this.delay();
-    return { kind: this.state.instanceKind, archiveMode: this.state.archiveMode, version: this.state.instanceVersion };
+    return {
+      kind: this.state.instanceKind,
+      archiveMode: this.state.archiveMode,
+      version: this.state.instanceVersion,
+      tikaEnabled: this.state.tikaEnabled,
+    };
+  }
+
+  async setTikaEnabled(enabled: boolean): Promise<void> {
+    await this.delay();
+    this.state.tikaEnabled = enabled;
+    this.state.rescans += 1;
   }
 
   async openRepository(): Promise<void> {

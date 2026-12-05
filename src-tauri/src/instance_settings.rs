@@ -36,6 +36,8 @@ pub struct InstanceInfo {
     pub archive_mode: Option<ArchiveMode>,
     /// The Paperless-AI or Paperless-ngx version; `None` until the Instance was asked once.
     pub version: Option<String>,
+    /// Paperless-ngx: the Account setting "Tika is enabled in Paperless-ngx".
+    pub tika_enabled: bool,
 }
 
 /// Asks the Instance for its session and stores the archive mode, the version and the Office
@@ -103,6 +105,7 @@ pub async fn info(pool: &SqlitePool) -> InstanceInfo {
         kind: kind(pool).await,
         archive_mode: archive_mode(pool).await,
         version: instance_version(pool).await,
+        tika_enabled: file_types::tika_enabled(pool).await,
     }
 }
 
@@ -195,7 +198,8 @@ mod tests {
             InstanceInfo {
                 kind: None,
                 archive_mode: None,
-                version: None
+                version: None,
+                tika_enabled: false,
             }
         );
 
@@ -205,7 +209,8 @@ mod tests {
             InstanceInfo {
                 kind: Some(InstanceKind::PaperlessAi),
                 archive_mode: Some(ArchiveMode::Paperless),
-                version: Some("4.10.1".into())
+                version: Some("4.10.1".into()),
+                tika_enabled: false,
             }
         );
     }
@@ -229,7 +234,8 @@ mod tests {
             InstanceInfo {
                 kind: Some(InstanceKind::PaperlessNgx),
                 archive_mode: None,
-                version: Some("3.5.1".into())
+                version: Some("3.5.1".into()),
+                tika_enabled: false,
             }
         );
         assert_eq!(api_version(&pool).await, Some(10));
@@ -264,11 +270,17 @@ mod tests {
             kind: Some(InstanceKind::PaperlessNgx),
             archive_mode: None,
             version: Some("2.16.3".into()),
+            tika_enabled: true,
         })
         .unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"kind": "paperlessNgx", "archiveMode": null, "version": "2.16.3"})
+            serde_json::json!({
+                "kind": "paperlessNgx",
+                "archiveMode": null,
+                "version": "2.16.3",
+                "tikaEnabled": true
+            })
         );
     }
 

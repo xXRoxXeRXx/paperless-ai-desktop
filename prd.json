@@ -235,8 +235,8 @@
         "Verify in browser using dev-browser skill"
       ],
       "priority": 14,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Lists in src-tauri/src/file_types.rs (NGX_ALWAYS_SUPPORTED, NGX_WITH_TIKA) with the FAQ link and the parser sources of 2.16.3/3.5.1. Deviation from the PRD: .html is not offered at all, because Paperless-ngx has no parser for HTML files (neither 2.16 nor 3.x). Browser-checked with Playwright (light/dark, en/de)."
     },
     {
       "id": "US-015",
