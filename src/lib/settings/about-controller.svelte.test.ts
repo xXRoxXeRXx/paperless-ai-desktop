@@ -17,7 +17,8 @@ import {
   REPOSITORY_URL,
 } from "./about-controller.svelte";
 import { UpdateController } from "../update/update-controller.svelte";
-import SettingsScreen from "./SettingsScreen.svelte";
+import InfoView from "./InfoView.svelte";
+import SettingsView from "./SettingsView.svelte";
 import { SettingsController } from "./settings-controller.svelte";
 
 const ACCOUNT: Account = { instanceUrl: "https://paperless.example/ai", userId: "7", displayName: "Anna Schmidt" };
@@ -137,7 +138,7 @@ describe("generated licence list", () => {
   });
 });
 
-describe("SettingsScreen account and about", () => {
+describe("Settings account and Info", () => {
   async function renderWith(fake: FakeDesktopAdapter, licenses: LicenseList = LICENSES, signingOut = false) {
     // The stored language wins over the locale set before rendering.
     fake.state.preferences.language = get(locale) === "de" ? "de" : "en";
@@ -146,8 +147,12 @@ describe("SettingsScreen account and about", () => {
     const about = new AboutController(fake, async () => licenses);
     const onSignOut = vi.fn();
     const updates = new UpdateController(fake);
-    render(SettingsScreen, { controller, about, updates, account: ACCOUNT, signingOut, onSignOut });
+    render(SettingsView, { controller, about, updates, account: ACCOUNT, signingOut, onSignOut });
     return { about, onSignOut };
+  }
+
+  function renderInfo(fake: FakeDesktopAdapter, licenses: LicenseList = LICENSES) {
+    render(InfoView, { about: new AboutController(fake, async () => licenses) });
   }
 
   it("shows the Account with Instance, archive mode and user, and signs out", async () => {
@@ -180,9 +185,9 @@ describe("SettingsScreen account and about", () => {
   it("shows both versions, opens the repository and the licences", async () => {
     await locale.set("en");
     const fake = signedInFake();
-    await renderWith(fake);
+    renderInfo(fake);
     const about = within(screen.getByTestId("settings-about"));
-    expect(about.getByRole("heading", { name: en.settings_about })).toBeInTheDocument();
+    expect(about.getByRole("heading", { name: en.app_name })).toBeInTheDocument();
     await waitFor(() => expect(about.getByTestId("settings-app-version")).toHaveTextContent("0.1.0"));
     expect(about.getByTestId("settings-instance-version")).toHaveTextContent("4.9.2");
     expect(about.getByText(en.settings_about_license_value)).toBeInTheDocument();
@@ -210,7 +215,7 @@ describe("SettingsScreen account and about", () => {
     await locale.set("de");
     const fake = signedInFake({ instanceVersion: null });
     fake.openRepository = () => Promise.reject("no browser");
-    await renderWith(fake);
+    renderInfo(fake);
     await waitFor(() => expect(screen.getByTestId("settings-instance-version")).toHaveTextContent(de.settings_about_unknown));
     await fireEvent.click(screen.getByTestId("settings-repository"));
     expect(await screen.findByTestId("settings-open-failed")).toHaveTextContent(de.settings_about_open_failed);
@@ -240,7 +245,7 @@ describe("SettingsScreen account and about", () => {
     const updates = new UpdateController(fake);
     await updates.check();
     updates.later();
-    render(SettingsScreen, { controller, about: new AboutController(fake), updates, account: ACCOUNT });
+    render(SettingsView, { controller, about: new AboutController(fake), updates, account: ACCOUNT });
     expect(screen.getByTestId("settings-updates-status")).toHaveTextContent("Version 0.2.0 ist verfügbar.");
     await fireEvent.click(screen.getByRole("button", { name: de.settings_updates_show }));
     expect(updates.dialogOpen).toBe(true);

@@ -41,7 +41,7 @@ describe("app shell", () => {
     fake.state.account = account;
     fake.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };
     render(Page);
-    await fireEvent.click(await screen.findByRole("button", { name: en.settings_open }));
+    await fireEvent.click(await screen.findByRole("button", { name: en.nav_settings }));
     expect(await screen.findByTestId("settings-account-user")).toHaveTextContent("Anna");
     await fireEvent.click(screen.getByTestId("settings-sign-out"));
     expect(await screen.findByText(en.home_tagline, {}, { timeout: 3000 })).toBeInTheDocument();

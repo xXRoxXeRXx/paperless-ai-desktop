@@ -10,7 +10,6 @@
   import MainScreen from "#lib/main/MainScreen.svelte";
   import { ProblemsController } from "#lib/problems/problems-controller.svelte.ts";
   import { AboutController } from "#lib/settings/about-controller.svelte.ts";
-  import SettingsScreen from "#lib/settings/SettingsScreen.svelte";
   import { SettingsController } from "#lib/settings/settings-controller.svelte.ts";
   import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
   import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
@@ -28,7 +27,6 @@
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
-  let settingsOpen = $state(false);
 
   onMount(() => {
     let stopped = false;
@@ -49,29 +47,18 @@
   });
 </script>
 
-{#if app.view === "main" && app.account && settingsOpen}
-  <SettingsScreen
-    controller={settings}
-    {about}
-    {updates}
-    account={app.account}
-    signingOut={app.signingOut}
-    onSignOut={async () => {
-      await app.signOut();
-      settingsOpen = false;
-    }}
-    onBack={() => (settingsOpen = false)}
-  />
-{:else if app.view === "main" && app.account}
+{#if app.view === "main" && app.account}
   <MainScreen
     account={app.account}
     {folders}
     {syncStatus}
     {problems}
     {activity}
+    {settings}
+    {about}
+    {updates}
     signingOut={app.signingOut}
     onSignOut={() => app.signOut()}
-    onOpenSettings={() => (settingsOpen = true)}
   />
 {:else if app.view === "connect"}
   <!-- Behind the open question, the form cannot be reached with Tab. -->

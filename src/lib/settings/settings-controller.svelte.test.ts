@@ -8,7 +8,7 @@ import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { UpdateController } from "../update/update-controller.svelte";
 import { AboutController } from "./about-controller.svelte";
 import { applyAppearance, DEFAULT_PREFERENCES, effectiveTheme } from "./preferences";
-import SettingsScreen from "./SettingsScreen.svelte";
+import SettingsView from "./SettingsView.svelte";
 import { SettingsController, uiLocaleFor } from "./settings-controller.svelte";
 
 /** A fake `matchMedia` for the dark scheme query whose answer tests can flip. */
@@ -155,23 +155,22 @@ describe("SettingsController", () => {
 
 });
 
-describe("SettingsScreen", () => {
+describe("SettingsView", () => {
   async function renderWith(fake: FakeDesktopAdapter) {
     fakeDarkScheme(false);
     const element = root();
     const controller = new SettingsController(fake, element);
     await controller.load();
-    const onBack = vi.fn();
     const about = new AboutController(fake, async () => ({ rust: [], npm: [] }));
     const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
     const updates = new UpdateController(fake);
-    render(SettingsScreen, { controller, about, updates, account, onBack });
-    return { element, onBack, controller };
+    render(SettingsView, { controller, about, updates, account });
+    return { element, controller };
   }
 
   it("shows every option in English with the stored values checked", async () => {
-    const { onBack } = await renderWith(new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "en" } }));
-    expect(screen.getByRole("heading", { name: en.settings_title })).toBeInTheDocument();
+    await renderWith(new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "en" } }));
+    expect(screen.getByRole("heading", { name: en.settings_appearance })).toBeInTheDocument();
 
     const language = within(screen.getByRole("group", { name: en.settings_language }));
     expect(language.getAllByRole("radio").map((radio) => radio.closest("label")?.textContent?.trim())).toEqual([
@@ -188,9 +187,6 @@ describe("SettingsScreen", () => {
     // No accent colour and no upload parallelism to choose.
     expect(screen.queryByTestId("settings-accent")).not.toBeInTheDocument();
     expect(screen.queryByTestId("settings-parallelism")).not.toBeInTheDocument();
-
-    await fireEvent.click(screen.getByRole("button", { name: en.settings_back }));
-    expect(onBack).toHaveBeenCalledOnce();
   });
 
   it("changes and stores each setting, switching the UI to German at once", async () => {
@@ -204,7 +200,7 @@ describe("SettingsScreen", () => {
 
     expect(element.dataset.theme).toBe("dark");
     expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", startWithSystem: true, checkForUpdates: true });
-    expect(await screen.findByRole("heading", { name: de.settings_title })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: de.settings_appearance })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: de.settings_theme_dark })).toBeChecked();
   });
 

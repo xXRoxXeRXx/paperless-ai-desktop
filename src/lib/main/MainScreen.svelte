@@ -1,18 +1,19 @@
 <script lang="ts">
-  import LoaderCircle from "lucide-svelte/icons/loader-circle";
-  import LockOpen from "lucide-svelte/icons/lock-open";
-  import LogOut from "lucide-svelte/icons/log-out";
-  import Settings from "lucide-svelte/icons/settings";
   import { _ } from "svelte-i18n";
-  import ActivitySection from "../activity/ActivitySection.svelte";
+  import LogsView from "../activity/LogsView.svelte";
   import type { ActivityController } from "../activity/activity-controller.svelte";
-  import WatchedFoldersSection from "../folders/WatchedFoldersSection.svelte";
+  import logo from "../assets/logo.png";
   import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
-  import ProblemsSection from "../problems/ProblemsSection.svelte";
   import type { ProblemsController } from "../problems/problems-controller.svelte";
-  import SyncStatusPanel from "../sync/SyncStatusPanel.svelte";
-  import type { SyncStatusController } from "../sync/sync-status-controller.svelte";
+  import type { AboutController } from "../settings/about-controller.svelte";
+  import InfoView from "../settings/InfoView.svelte";
+  import SettingsView from "../settings/SettingsView.svelte";
+  import type { SettingsController } from "../settings/settings-controller.svelte";
+  import SyncView from "../sync/SyncView.svelte";
+  import { instanceHost, type SyncStatusController } from "../sync/sync-status-controller.svelte";
   import type { Account } from "../tauri/desktop-adapter";
+  import type { UpdateController } from "../update/update-controller.svelte";
+  import { labelOf, NAVIGATION_GROUPS, type MainView } from "./navigation";
 
   let {
     account,
@@ -20,82 +21,105 @@
     syncStatus,
     problems,
     activity,
+    settings,
+    about,
+    updates,
+    initialView = "sync",
     signingOut = false,
     onSignOut,
-    onOpenSettings,
   }: {
     account: Account;
     folders: WatchedFoldersController;
     syncStatus: SyncStatusController;
     problems: ProblemsController;
     activity: ActivityController;
+    settings: SettingsController;
+    about: AboutController;
+    updates: UpdateController;
+    initialView?: MainView;
     signingOut?: boolean;
     onSignOut?: () => void;
-    onOpenSettings?: () => void;
   } = $props();
 
-  const encrypted = $derived(!account.instanceUrl.toLowerCase().startsWith("http://"));
+  // svelte-ignore state_referenced_locally
+  let view = $state<MainView>(initialView);
+  let content = $state<HTMLElement>();
+
+  function show(next: MainView) {
+    if (view === next) return;
+    view = next;
+    if (content) content.scrollTop = 0;
+  }
 </script>
 
-<!-- The main window: the signed-in Account, its Instance and the overall state, the Failed
-     Synchronizations when there are any, the Watched Folders, then the Activity log. -->
-<main class="min-h-screen bg-canvas px-6 py-8" data-testid="app-root">
-  <div class="mx-auto w-full max-w-[720px]">
-    <div class="flex items-center justify-between gap-3">
-      <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
-      <button class="btn btn-ghost -mr-3" type="button" onclick={() => onOpenSettings?.()}>
-        <Settings class="size-4" aria-hidden="true" />
-        {$_("settings_open")}
-      </button>
+<!-- The main window: the sidebar on the left, the open view on the right. -->
+<div class="flex h-screen overflow-hidden bg-canvas" data-testid="app-root">
+  <aside class="flex w-56 shrink-0 flex-col justify-between border-r border-border bg-sheet px-3 pt-5 pb-4 select-none">
+    <div class="min-h-0 space-y-6 overflow-y-auto">
+      <div class="flex items-center gap-2.5 px-2">
+        <img src={logo} alt="" class="size-8 shrink-0 object-contain" />
+        <div class="min-w-0 leading-tight">
+          <p class="truncate text-[0.9rem] font-semibold text-fg">{$_("app_brand")}</p>
+          <p class="truncate text-[0.68rem] font-semibold tracking-wider text-faint uppercase">{$_("app_brand_subtitle")}</p>
+        </div>
+      </div>
+
+      <nav class="space-y-4" aria-label={$_("nav_label")}>
+        {#each NAVIGATION_GROUPS as group, index (index)}
+          <ul class="space-y-0.5">
+            {#each group as entry (entry.view)}
+              {@const active = view === entry.view}
+              <li>
+                <button
+                  type="button"
+                  class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[0.86rem] transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent {active
+                    ? 'bg-surface-3 font-semibold text-fg'
+                    : 'font-medium text-muted hover:bg-surface-3/60 hover:text-fg'}"
+                  aria-current={active ? "page" : undefined}
+                  onclick={() => show(entry.view)}
+                  data-testid="nav-{entry.view}"
+                >
+                  <entry.icon class="size-4 shrink-0 {active ? 'text-accent-text' : 'text-faint'}" aria-hidden="true" />
+                  <span class="truncate">{$_(entry.label)}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/each}
+      </nav>
     </div>
-    <header class="mt-3 rounded-xl border border-border bg-sheet shadow-card" data-testid="account-header">
-      <div class="flex items-center gap-3 p-4">
-        <div
-          class="grid size-10 shrink-0 place-items-center rounded-full bg-accent-soft text-[15px] font-semibold text-accent-text"
-          aria-hidden="true"
-        >
-          {account.displayName.trim().charAt(0).toUpperCase()}
-        </div>
-        <div class="min-w-0 flex-1">
-          <p class="text-[0.8rem] text-muted">{$_("main_signed_in_as")}</p>
-          <p class="truncate text-[15px] font-semibold text-fg" data-testid="account-name">{account.displayName}</p>
-          <p class="truncate font-mono text-[0.8rem] text-muted" data-testid="account-instance">{account.instanceUrl}</p>
-          <div class="mt-1.5 flex flex-wrap gap-1.5">
-            {#if syncStatus.archiveMode}
-              <span
-                class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
-                data-testid="account-mode"
-              >
-                {syncStatus.archiveMode === "builtin" ? $_("main_mode_builtin") : $_("main_mode_companion")}
-              </span>
-            {/if}
-            {#if !encrypted}
-              <span
-                class="inline-flex items-center gap-1 rounded-full border border-warn/15 bg-warn-soft px-2 py-0.5 text-[0.72rem] font-medium text-warn"
-                title={$_("connect_not_encrypted_hint")}
-                data-testid="account-not-encrypted"
-              >
-                <LockOpen class="size-3" aria-hidden="true" />
-                {$_("connect_not_encrypted")}
-              </span>
-            {/if}
-          </div>
-        </div>
-        <button class="btn btn-secondary" type="button" disabled={signingOut} onclick={() => onSignOut?.()}>
-          {#if signingOut}
-            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-          {:else}
-            <LogOut class="size-4" aria-hidden="true" />
-          {/if}
-          {$_("main_sign_out")}
-        </button>
+
+    <div class="flex items-center gap-2.5 border-t border-border px-2 pt-3" title={account.instanceUrl}>
+      <span
+        class="grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-[0.78rem] font-semibold text-accent-text"
+        aria-hidden="true"
+      >
+        {account.displayName.trim().charAt(0).toUpperCase()}
+      </span>
+      <div class="min-w-0 leading-tight">
+        <p class="sr-only">{$_("main_signed_in_as")}</p>
+        <p class="truncate text-[0.8rem] font-medium text-fg" data-testid="account-name">{account.displayName}</p>
+        <p class="truncate text-[0.72rem] text-faint">{instanceHost(account.instanceUrl)}</p>
       </div>
-      <div class="border-t border-border px-4 py-3.5">
-        <SyncStatusPanel controller={syncStatus} instanceUrl={account.instanceUrl} onSignInAgain={() => onSignOut?.()} />
-      </div>
+    </div>
+  </aside>
+
+  <div class="flex min-w-0 flex-1 flex-col">
+    <header class="flex h-14 shrink-0 items-center px-8">
+      <h1 class="text-[19px] font-semibold tracking-tight text-fg">{$_(labelOf(view))}</h1>
     </header>
-    <ProblemsSection controller={problems} />
-    <WatchedFoldersSection controller={folders} />
-    <ActivitySection controller={activity} />
+    <main bind:this={content} class="min-h-0 flex-1 overflow-y-auto px-8 pt-2 pb-10">
+      <div class="mx-auto w-full max-w-[760px]">
+        {#if view === "sync"}
+          <SyncView {account} {folders} {syncStatus} {problems} onSignInAgain={() => onSignOut?.()} />
+        {:else if view === "logs"}
+          <LogsView {activity} {about} />
+        {:else if view === "settings"}
+          <SettingsView controller={settings} {about} {updates} {account} {signingOut} {onSignOut} />
+        {:else}
+          <InfoView {about} />
+        {/if}
+      </div>
+    </main>
   </div>
-</main>
+</div>
