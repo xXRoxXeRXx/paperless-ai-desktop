@@ -1,718 +1,289 @@
 {
   "project": "Paperless-AI Desktop",
-  "branchName": "ralph/desktop-sync-client-v1",
-  "description": "Paperless-AI Desktop sync client v1: a Tauri 2 + Rust + SvelteKit app (Windows, macOS, Linux) that uploads Local Files from Watched Folders one-way to a Paperless-AI >= 4.9.0 Instance (Built-in Archive or Companion Mode). Source of truth: tasks/prd-desktop-sync-client-v1.md, GLOSSARY.md, docs/adr/. Reference implementation for ported parts: Lymic (github.com/xXRoxXeRXx/lymic). 'Typecheck passes' means `npm run check` (svelte-check) and `cargo check` and `cargo clippy -- -D warnings` succeed. 'Tests pass' means `npm test` (vitest) and `cargo test` succeed. UI is verified in the browser via `npm run dev` using the fake desktop adapter (no Tauri runtime needed).",
+  "branchName": "ralph/paperless-ngx-instance",
+  "description": "Paperless-ngx Instances: the app talks directly to Paperless-ngx >= 2.16 with an API Token and drops Companion Mode; Paperless-AI Instances (Built-in Archive) stay as in v1. Source of truth: tasks/prd-paperless-ngx-instance.md, GLOSSARY.md, docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md. 'Typecheck passes' means `npm run check`, `cargo check` and `cargo clippy --all-targets -- -D warnings` succeed. 'Tests pass' means `npm test` and `cargo test` succeed. UI is verified in the browser via `npm run dev` using the fake desktop adapter.",
   "userStories": [
     {
       "id": "US-001",
-      "title": "Scaffold Tauri 2 + SvelteKit app",
-      "description": "As a developer, I need a Tauri 2 app with a Rust backend and a SvelteKit frontend laid out like Lymic, so all later stories have a place to go.",
+      "title": "Instance kind in the model",
+      "description": "As a developer, I need to know which kind of Instance an Account belongs to, so every later story can branch on it.",
       "acceptanceCriteria": [
-        "Tauri 2 project with Rust backend in src-tauri/ and SvelteKit frontend (Svelte 5 runes, TypeScript, adapter-static) in src/",
-        "Tailwind CSS 4 configured via @tailwindcss/vite",
-        "tauri.conf.json: productName 'Paperless-AI Desktop', identifier 'io.github.xxroxxerxx.paperless-ai-desktop'",
-        "npm scripts exist: dev, build, check (svelte-check), test (vitest run), tauri",
-        "vitest configured with jsdom and @testing-library/svelte; one passing smoke test",
-        "`cargo test` runs with one passing smoke test",
-        "Typecheck passes"
+        "Rust enum InstanceKind { PaperlessAi, PaperlessNgx }, serialised as paperlessAi / paperlessNgx",
+        "StoredAccount holds the kind and the API Key or API Token; a v1 keyring entry without a kind reads as PaperlessAi",
+        "account_binding stores the kind (new migration, next free number); URL, user id and kind together decide whether a sign-in is the same Account",
+        "instance_settings stores the kind and, for a Paperless-ngx Instance, the negotiated API version",
+        "Unit tests: reading a v1 keyring entry; a binding change caused by the kind alone",
+        "Typecheck passes",
+        "Tests pass"
       ],
       "priority": 1,
-      "passes": true,
+      "passes": false,
       "notes": ""
     },
     {
       "id": "US-002",
-      "title": "Desktop adapter interface with fake",
-      "description": "As a developer, I need the frontend to call the backend only through a desktop adapter interface, so UI and controllers can run and be tested without Tauri.",
+      "title": "InstanceClient for both kinds",
+      "description": "As a developer, I need one trait the sync engine uses for both kinds, where a later outcome and a checksum lookup are normal calls.",
       "acceptanceCriteria": [
-        "src/lib/tauri/desktop-adapter.ts defines a DesktopAdapter interface (start with getAppVersion(): Promise<string>)",
-        "TauriDesktopAdapter implements it with @tauri-apps/api invoke; FakeDesktopAdapter implements it in memory",
-        "The adapter is chosen at startup: Tauri when window.__TAURI_INTERNALS__ exists, otherwise the fake",
-        "Rust command get_app_version is registered and returns the package version",
-        "Vitest test covers the fake adapter",
+        "UploadStatus gains Pending { task_id }; trait gains upload_outcome(task_id) -> UploadResult (Pending while Paperless-ngx works)",
+        "Trait gains find_document_by_checksum(hash) -> Option<i64> and capabilities() -> { document_versions, checksum: Sha256|Md5|None, libraries }",
+        "Paperless-AI-only calls (session, password/2FA sign-in, sign-out) are split off or clearly marked; the sync engine uses only the shared part (FR-30)",
+        "Paperless-AI implementation behaves as in v1: find_document_by_checksum reads the local remote checksum index",
+        "FakeInstance::ngx(api_version): tasks pending for N polls, task failure, Duplicate on API 9 (task fails) and API 10 (duplicate_documents), checksum lookup, update_version only on API 10",
+        "Existing sync tests still pass against FakeInstance::builtin()",
         "Typecheck passes",
         "Tests pass"
       ],
       "priority": 2,
-      "passes": true,
+      "passes": false,
       "notes": ""
     },
     {
       "id": "US-003",
-      "title": "CI workflow for checks on three OSes",
-      "description": "As a developer, I want every push and PR checked on Windows, macOS and Linux.",
+      "title": "Paperless-ngx HTTP client: connection and errors",
+      "description": "As a developer, I need a typed client for Paperless-ngx's API.",
       "acceptanceCriteria": [
-        ".github/workflows/ci.yml runs on push and pull_request with a matrix of windows-latest, macos-latest, ubuntu-latest",
-        "Steps: npm ci, npm run check, npm test, cargo fmt --check, cargo clippy -- -D warnings, cargo test",
-        "Linux job installs the Tauri system dependencies (webkit2gtk-4.1, libappindicator3, librsvg2, patchelf)",
-        "Typecheck passes"
+        "NgxInstanceClient::new(base_url, api_token): rustls, no redirects, User-Agent Paperless-AI-Desktop/<version>, Authorization: Token <token>; never logs the token or file contents",
+        "Reads X-Api-Version / X-Version and sends Accept: application/json; version=min(server max, 10); below API 9 gives 'version too old' (Paperless-ngx 2.16 or newer required)",
+        "Error mapping: 401, 403, 404, 5xx, network; a 400 naming the host gives its own error with the PAPERLESS_ALLOWED_HOSTS hint",
+        "Reads the signed-in user's id and display name (GET /api/profile/ or equivalent)",
+        "wiremock tests for API 9 and API 10 servers",
+        "Typecheck passes",
+        "Tests pass"
       ],
       "priority": 3,
-      "passes": true,
-      "notes": "Workflow not yet run on GitHub: the branch is local only. Check the first CI run after pushing."
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-004",
-      "title": "Port design tokens and fonts from Paperless-AI web UI",
-      "description": "As a user, I want the app to look like the Paperless-AI web UI.",
+      "title": "Paperless-ngx HTTP client: upload and outcome",
+      "description": "As a developer, I need to upload a Local File to Paperless-ngx and learn what happened to it.",
       "acceptanceCriteria": [
-        "All CSS variables from clusterzx/paperless-ai src/web/styles.css are ported into src/app.css: surfaces, text, borders, status colours, shadows, light and dark ([data-theme='dark']), and accents iris (default), blue, green, orange via [data-accent]",
-        "Tailwind 4 dark custom variant matches the web UI: @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *))",
-        "Geist and Geist Mono variable fonts are bundled via @fontsource-variable (no network font loading)",
-        "A dev-only route /dev/tokens shows every surface, text colour, status colour and accent swatch",
+        "Record real responses of post_document and GET /api/tasks/?task_id= from Paperless-ngx 2.16+ and 3.x (stored, failed, Duplicate with and without PAPERLESS_CONSUMER_DELETE_DUPLICATES) as fixtures in src-tauri/tests/fixtures/ngx/, each naming its server version. If no real server is available, stop and write the blocker in notes",
+        "upload streams multipart 'document' with the original file name, sends no metadata fields, answers Pending { task_id }",
+        "upload_outcome for API 9 and 10: success -> Stored{document_id}; duplicate failure -> Duplicate{existing id}; 3.x success with non-empty duplicate_documents -> Duplicate{lowest existing id, duplicate_copy: new id}; other failure -> Failed{reason}; pending/started -> Pending",
+        "Tests run the mapping over every fixture",
         "Typecheck passes",
-        "Verify in browser using dev-browser skill"
+        "Tests pass"
       ],
       "priority": 4,
-      "passes": true,
-      "notes": "Accent names map to the web UI: blue=ocean, green=emerald, orange=amber (values ported 1:1); web 'rose' not ported. Verified with Playwright on /dev/tokens: light and dark x 4 accents, Geist loaded locally, no external requests. No translated copy on this dev-only page (i18n comes in US-005), so DE/EN check does not apply."
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-005",
-      "title": "i18n setup with German and English",
-      "description": "As a user, I want the UI in German or English.",
+      "title": "Paperless-ngx HTTP client: checksum lookup and versions",
+      "description": "As a developer, I need to look up Documents by checksum and upload Document Versions to Paperless-ngx.",
       "acceptanceCriteria": [
-        "svelte-i18n configured with src/lib/i18n/en.json (source) and de.json; the browser/system language picks the initial locale, fallback en",
-        "All visible strings in existing pages come from the locale files",
-        "Vitest test fails if de.json lacks any key present in en.json",
-        "src/lib/i18n/terms.md lists the German UI word for every GLOSSARY.md term (e.g. Watched Folder = Überwachter Ordner, Duplicate = Duplikat, Document = Dokument, Local File = Lokale Datei)",
+        "find_document_by_checksum: GET /api/documents/?checksum__iexact=<hash>&fields=id&ordering=id&page_size=1, answers the lowest id or None",
+        "capabilities(): API 10 -> versions + Sha256; API 9 -> no versions + Md5; no Libraries",
+        "upload_version sends update_version/ with version_label 'Updated by Paperless-AI Desktop', answers Pending { task_id }; 404 maps to not found",
+        "wiremock tests for both API versions",
         "Typecheck passes",
         "Tests pass"
       ],
       "priority": 5,
-      "passes": true,
-      "notes": "Initial locale from navigator language (de* -> de, else en). The persisted language setting (System/Deutsch/English) and the tray locale follow in US-038. German words follow the Paperless-AI mobile app's app_de.arb where it has them; copy uses 'du'. Verified with Playwright: en-US, de-DE, fr-FR (-> en) in light and dark."
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-006",
-      "title": "SQLite database with migrations and app_settings",
-      "description": "As a developer, I need durable local state with migrations and a key/value settings store.",
+      "title": "MD5 for Paperless-ngx 2.x",
+      "description": "As a user of Paperless-ngx 2.x, I want files already in my archive recognised although 2.x stores MD5 checksums.",
       "acceptanceCriteria": [
-        "sqlx with SQLite; database file in the Tauri app data directory; migrations in src-tauri/migrations/ run at startup",
-        "Migration 0001 creates app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "Rust module db::settings with get/set/delete for typed values (serde_json)",
-        "Unit tests with an in-memory database cover get/set/delete and migration run",
+        "local_files gains an md5 column (new migration)",
+        "The streaming hasher computes SHA-256 and MD5 in one pass when capabilities report Md5, otherwise only SHA-256",
+        "The MD5 is reused under the same size + mtime rule as the SHA-256",
+        "SHA-256 stays the identity for last_uploaded_sha256, Skip and Idempotency-Key; MD5 is used only for the lookup",
+        "Tests: both hashes of a known file; no MD5 computed for a SHA-256 Instance",
         "Typecheck passes",
         "Tests pass"
       ],
       "priority": 6,
-      "passes": true,
-      "notes": "Verified at startup: the debug build created %APPDATA%/io.github.xxroxxerxx.paperless-ai-desktop/paperless-ai-desktop.db with migration 1 applied. Lymic's corruption repair (backup + salvage) is not ported; add it if a later story asks for it."
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-007",
-      "title": "Tables for Watched Folders, Local Files, sync state and account binding",
-      "description": "As a developer, I need tables that hold the Synchronization state of every Local File.",
+      "title": "Connect to a Paperless-ngx Instance",
+      "description": "As a user, I want to enter my server address and have the app find out whether it is Paperless-AI or Paperless-ngx.",
       "acceptanceCriteria": [
-        "watched_folders: id, path, volume_id (nullable), relative_path (nullable), exclusion_patterns (JSON text, default '[]'), added_at",
-        "local_files: id, watched_folder_id (FK, ON DELETE CASCADE), relative_path, size, mtime, sha256 (nullable), state ('pending'|'synchronized'|'duplicate'|'failed'), linked_document_id (nullable), last_uploaded_sha256 (nullable), task_id (nullable), failure_reason (nullable), attempts (default 0), next_attempt_at (nullable), updated_at; UNIQUE(watched_folder_id, relative_path)",
-        "sync_state: single row with paused (bool) and remote_index_synced_at (nullable)",
-        "account_binding: single row with instance_url and user_id",
-        "Rust repo modules db::folders, db::local_files, db::sync_state, db::account_binding with CRUD functions used by later stories",
-        "Unit tests with in-memory database for each repo",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 7,
-      "passes": true,
-      "notes": "Timestamps (added_at, mtime, next_attempt_at, updated_at) are Unix ms INTEGER; remote_index_synced_at is TEXT (the modifiedFrom value sent to the Instance). account_binding.user_id is TEXT: /api/session reports only `username` (mobile app SessionUser), no numeric id. Document ids are i64 (mobile app Document.id is int). Barcode-split 'store all ids' (US-030) needs an extra column or table later."
-    },
-    {
-      "id": "US-008",
-      "title": "Table for the remote checksum index",
-      "description": "As a developer, I need to store the checksums of Documents on a Built-in Archive Instance for Duplicate detection.",
-      "acceptanceCriteria": [
-        "remote_checksums: document_id INTEGER PRIMARY KEY, sha256 (nullable), original_sha256 (nullable), modified TEXT; indexes on sha256 and original_sha256",
-        "db::remote_checksums with upsert_many, delete_not_in(ids), find_document_by_sha256(sha) matching either column, clear()",
-        "Unit tests cover upsert, delete_not_in and lookup by either column",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 8,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-009",
-      "title": "InstanceClient trait, error type and FakeInstance",
-      "description": "As a developer, I need one trait for the Paperless-AI API, so the sync engine never depends on HTTP code and can be tested with a fake.",
-      "acceptanceCriteria": [
-        "Rust trait InstanceClient (async) with: get_session, sign_in(username,password,device_name,code), sign_in_ticket(ticket,code), sign_out, upload(path, filename, idempotency_key), upload_version(document_id, path, filename, comment), list_documents(cursor, modified_from), list_document_ids",
-        "Types: SessionInfo (version, user, archive {mode: builtin|paperless, office_documents}), SignInResult (Token{token,key_id,user} | TwoFactor{ticket}), UploadResult (status stored|duplicate|rejected|failed|forwarded|queued, document_id, document_ids, task_id, reason), DocumentRow (id, sha256, original_sha256, modified), DocumentPage (results, next_cursor)",
-        "InstanceError enum: Network, Unauthorized, Forbidden{code}, NotFound, UnsupportedFile{reason}, RateLimited{retry_after_secs}, Server{status}, VersionTooOld{found}, Other",
-        "FakeInstance implements the trait in memory, configurable for Built-in Archive or Companion Mode (Companion: upload returns forwarded, sha256 fields null, upload_version returns NotFound/unsupported), and can inject errors per call",
-        "Unit tests for FakeInstance behaviour in both modes",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 9,
-      "passes": true,
-      "notes": "InstanceError has two extras beyond the list: Unauthorized/Forbidden carry {code, message} (ticket_expired, second_factor, password_login_disabled), and NotSupported for 409 not_supported_by_backend (Companion Mode Document Versions)."
-    },
-    {
-      "id": "US-010",
-      "title": "HTTP client: session, sign-in and sign-out",
-      "description": "As a developer, I need the reqwest implementation of the account endpoints.",
-      "acceptanceCriteria": [
-        "HttpInstanceClient (reqwest, rustls) with base URL and optional API key; sends x-api-key header when a key is set; User-Agent 'Paperless-AI-Desktop/<version>'; redirects disabled; never logs the API key",
-        "get_session: GET /api/session; returns VersionTooOld when version < 4.9.0 (semver compare)",
-        "sign_in: POST /api/auth/token with {username,password,deviceName,scopes:['read','write','upload'],code?}; maps {twoFactor:true,ticket} to SignInResult::TwoFactor; sign_in_ticket sends {ticket,code,deviceName,scopes}",
-        "Maps 401 code 'ticket_expired' and 403 code 'password_login_disabled' to Forbidden/Unauthorized with the code preserved",
-        "sign_out: DELETE /api/auth/token",
-        "Tests use a local mock HTTP server (e.g. wiremock) for success, 2FA, ticket expired, password login disabled, 401, 429 with Retry-After",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 10,
-      "passes": true,
-      "notes": "Trait change: sign_in_ticket now takes device_name (the server accepts deviceName/scopes on the ticket step). upload/upload_version/list_documents/list_document_ids return Other(\"not implemented in the HTTP client yet\") until US-011/US-012."
-    },
-    {
-      "id": "US-011",
-      "title": "HTTP client: upload and version upload",
-      "description": "As a developer, I need the reqwest implementation of the upload endpoints, streaming files from disk.",
-      "acceptanceCriteria": [
-        "upload: POST /api/documents/upload, multipart field 'file' with the original file name, streamed from disk (not read fully into memory), header Idempotency-Key; no other form fields; parses {results:[UploadResult]}",
-        "upload_version: POST /api/documents/:id/versions, multipart 'file' and 'comment'",
-        "HTTP 415 maps to UnsupportedFile with the server's error text; 404 to NotFound",
-        "Mock-server tests cover stored, duplicate, forwarded (with taskId), failed with reason, 415, 404 on version upload",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 11,
-      "passes": true,
-      "notes": "Also maps 413 (file larger than the Instance's upload limit) to UnsupportedFile, so it fails without retries like 415."
-    },
-    {
-      "id": "US-012",
-      "title": "HTTP client: document list and ids",
-      "description": "As a developer, I need the reqwest implementation of the sync-client listing endpoints.",
-      "acceptanceCriteria": [
-        "list_documents: GET /api/documents?limit=250&count=false with optional cursor and modifiedFrom (ISO 8601); returns id, sha256, original_sha256, modified and nextCursor",
-        "list_document_ids: GET /api/documents/ids returning {ids:[...]}",
-        "Mock-server tests cover paging over 3 pages and modifiedFrom being sent",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 12,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-013",
-      "title": "Instance URL normalisation and HTTP policy",
-      "description": "As a user, I want to type my server address loosely, and I want plain HTTP only inside my home network.",
-      "acceptanceCriteria": [
-        "Pure Rust function normalise_url: trims, adds https:// when no scheme, removes trailing '/'",
-        "Pure function http_allowed(host, resolved_ips): true for localhost, loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10, single-label host names, *.local, *.lan, *.home.arpa; false otherwise",
-        "For http:// URLs the host is resolved and every resolved IP must pass; result is Allowed{encrypted:bool} or Refused",
-        "Table-driven unit tests for all address classes and URL forms",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 13,
-      "passes": true,
-      "notes": "Rule chosen: an IP literal is judged by its class; a name that resolves must resolve only to local addresses (split-horizon names pass, a *.local name resolving to a public IP is refused); the name rules decide only when the name does not resolve. Also *.localhost and IPv4-mapped IPv6. URLs with user:password, or schemes other than http/https, are InvalidUrl."
-    },
-    {
-      "id": "US-014",
-      "title": "Credential store in the OS keyring",
-      "description": "As a user, I want my API Key kept in the system keychain and my password never stored.",
-      "acceptanceCriteria": [
-        "Rust module credentials using the keyring crate, service 'paperless-ai-desktop', entry 'account'; stores JSON {instance_url, api_key, user_id, display_name}",
-        "Functions load, save, delete; a trait CredentialStore with an in-memory fake for tests",
-        "No code path writes a password anywhere",
-        "Unit tests with the fake store",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 14,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-015",
-      "title": "Connect screen",
-      "description": "As a user, I want to enter my Paperless-AI address and immediately learn whether the app can work with it.",
-      "acceptanceCriteria": [
-        "Tauri command check_instance(url) uses normalise_url, http policy and get_session",
-        "Screen shows: 'Connected: Built-in Archive' or 'Connected: Companion Mode (Paperless-ngx)'; 'Paperless-AI 4.9.0 or newer is required (found X)'; 'The archive of this Instance is not set up yet' when archive is null; 'Use https:// for addresses outside your home network'; 'No Paperless-AI found at this address' otherwise",
-        "The sign-in form is enabled only after a successful check",
-        "Logic lives in a connect-controller.svelte.ts tested with the fake adapter",
+        "URL normalisation and HTTP policy unchanged",
+        "The app tries Paperless-AI GET /api/session first; otherwise detects Paperless-ngx (GET /api/ with Paperless-ngx headers or its 401 body)",
+        "New outcomes: 'Connected: Paperless-ngx' (sign-in asks for an API Token); Paperless-AI in Companion Mode: 'This Paperless-AI uses Paperless-ngx as its archive. Connect to your Paperless-ngx address instead.' without sign-in",
+        "Paperless-ngx version check happens after the token is entered (US-008)",
+        "Fake adapter demo addresses for Paperless-ngx 2.x, 3.x, too old, and Companion Mode; listed in progress.txt",
         "All strings in en.json and de.json",
         "Typecheck passes",
         "Tests pass",
         "Verify in browser using dev-browser skill"
       ],
+      "priority": 7,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-008",
+      "title": "Sign in with an API Token",
+      "description": "As a Paperless-ngx user, I want to paste my API Token so the app can upload for me.",
+      "acceptanceCriteria": [
+        "One field 'API Token' with the hint 'In Paperless-ngx, open My Profile and copy or generate the API Auth Token.'; no password sign-in for Paperless-ngx",
+        "Validates the token with an authenticated request; shows invalid token (401), version too old (< 2.16), host name not allowed, or not reachable",
+        "On success stores the Account (kind paperlessNgx, URL, user id, display name, token) in the OS keyring and runs the v1 binding check",
+        "Main window shows user, Instance URL and 'Paperless-ngx <version>'",
+        "Typecheck passes",
+        "Tests pass",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 8,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-009",
+      "title": "Sign out of a Paperless-ngx Instance",
+      "description": "As a user, I want to sign out and know that my token stays valid in Paperless-ngx.",
+      "acceptanceCriteria": [
+        "Sign out removes the keyring entry, stops Synchronization, keeps Watched Folders and local_files; makes no request to Paperless-ngx",
+        "Confirmation says: 'The API Token stays valid in Paperless-ngx. To revoke it, generate a new one in My Profile.'",
+        "A 401 during Synchronization shows 'Please sign in again' as in v1",
+        "Typecheck passes",
+        "Tests pass",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 9,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-010",
+      "title": "Decide with the checksum lookup",
+      "description": "As a user, I want files already in my Paperless-ngx archive not to be uploaded again.",
+      "acceptanceCriteria": [
+        "decide() takes capabilities instead of the archive mode; the lookup answers by SHA-256 (Built-in index, Paperless-ngx 3.x) or MD5 (Paperless-ngx 2.x)",
+        "For Paperless-ngx the lookup is a find_document_by_checksum request, made only for a file that would otherwise be uploaded; a transient lookup error postpones the file, never uploads it",
+        "A hit gives MarkDuplicate(document_id)",
+        "Table-driven tests for Built-in Archive, Paperless-ngx 2.x and 3.x",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 10,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-011",
+      "title": "Wait for the outcome of an upload",
+      "description": "As a user, I want a file to count as synchronized only once Paperless-ngx has stored it.",
+      "acceptanceCriteria": [
+        "After Pending { task_id } the Local File stays in Queued Synchronization with task_id and uploaded SHA-256 stored; it is not uploaded again",
+        "Poller: every 5 s for the first minute, then every 30 s; after 24 h without outcome -> failed 'Paperless-ngx did not report an outcome'",
+        "Stored -> synchronized with Linked Document; Duplicate -> duplicate linked to the existing Document; Failed -> failed with reason",
+        "Duplicate Copy id stored in new column local_files.duplicate_copy_document_id (new migration) and in the Activity entry",
+        "Pause stops the poller; a restart resumes polling every stored task_id",
+        "Tests against FakeInstance::ngx(9) and ::ngx(10) for every outcome",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 11,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-012",
+      "title": "Changed Local Files on Paperless-ngx",
+      "description": "As a user of Paperless-ngx 3.x, I want an overwritten scan to become a new version of its Document.",
+      "acceptanceCriteria": [
+        "With document_versions: upload_version to the Linked Document, outcome as in US-011; a 404 uploads as new",
+        "Without (2.x): uploaded as a new Document; the old Linked Document stays",
+        "Tests on both fakes",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-013",
+      "title": "Crash safety without Idempotency-Key",
+      "description": "As a user, I want no second Document when the app crashes or the network drops mid-upload to Paperless-ngx.",
+      "acceptanceCriteria": [
+        "Before an upload starts, the Local File is persisted as 'upload started' with its SHA-256",
+        "A file in that state without task_id first gets find_document_by_checksum: hit -> duplicate with that Document; no hit -> upload again",
+        "Known gap (a file still being consumed is not found yet) documented in a code comment",
+        "Test: a fake that accepts the upload but drops the answer ends with one Document after restart",
+        "Typecheck passes",
+        "Tests pass"
+      ],
+      "priority": 13,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-014",
+      "title": "Supported file types for Paperless-ngx",
+      "description": "As a user, I want only files Paperless-ngx can take to be picked up.",
+      "acceptanceCriteria": [
+        "Type list for Paperless-ngx taken from its documentation (2.16 and 3.x), source link next to the list in code",
+        "Office documents, .eml and .html only when the Account setting 'Tika is enabled in Paperless-ngx' is on (default off, Settings -> Account, Paperless-ngx only)",
+        "Changing the setting rescans every Watched Folder",
+        "Unit tests for both lists",
+        "Typecheck passes",
+        "Tests pass",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 14,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-015",
+      "title": "Main window for a Paperless-ngx Instance",
+      "description": "As a user, I want the main window to name my archive correctly.",
+      "acceptanceCriteria": [
+        "Header shows 'Paperless-ngx <version>' instead of the archive mode",
+        "Activity links open <url>/documents/<id>/details, labelled 'Open in Paperless-ngx'; unchanged for Paperless-AI",
+        "A Duplicate with a Duplicate Copy shows 'Paperless-ngx kept a copy (#<id>). Set PAPERLESS_CONSUMER_DELETE_DUPLICATES=true to stop this.' with a link to the copy",
+        "Typecheck passes",
+        "Tests pass",
+        "Verify in browser using dev-browser skill"
+      ],
       "priority": 15,
-      "passes": true,
-      "notes": "The sign-in form is rendered and enabled after a successful check; submitting calls the optional onSignIn prop, which US-016 wires to the sign_in command."
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-016",
-      "title": "Sign-in with password and two-factor code",
-      "description": "As a user, I want to sign in with username and password so the app gets its own API Key.",
+      "title": "Remove Companion Mode",
+      "description": "As a developer, I want the Companion Mode code gone so only the two supported kinds remain.",
       "acceptanceCriteria": [
-        "Form: username, password, device name prefilled with 'Paperless-AI Desktop (<host name>)' cut to 60 characters",
-        "Tauri command sign_in calls InstanceClient.sign_in; on TwoFactor the UI shows a code field and calls sign_in_ticket; on ticket_expired it returns to the password step with a message",
-        "On success the credentials are saved via the credential store and the app navigates to the main window, which shows display name (or username) and Instance URL",
-        "Wrong password shows the server message; the password field is cleared",
-        "Controller tested with the fake adapter, including the 2FA path",
+        "Removed: Companion Mode warning (dialog, commands, ui.companion_warning_dismissed, i18n keys), forwarded handling, ArchiveMode::Paperless branches in the sync engine, FakeInstance::companion(), the 'companion' demo address",
+        "At start, a stored Paperless-AI Account whose session now reports Companion Mode stops Synchronization and shows 'This Paperless-AI now uses Paperless-ngx as its archive. Sign in to your Paperless-ngx instead.' with a button to the connect screen",
+        "Signing in to the Paperless-ngx Instance then asks the v1 reset question; afterwards the checksum lookup recognises earlier uploads as Duplicates",
+        "Codebase Patterns in progress.txt no longer mention Companion Mode helpers",
+        "grep -ri companion src src-tauri/src finds only the US-007 detection and this start check",
         "Typecheck passes",
         "Tests pass",
         "Verify in browser using dev-browser skill"
       ],
       "priority": 16,
-      "passes": true,
-      "notes": "Verified in the browser with the fake adapter (en/de, light/dark): wrong password, 2FA wrong code, expired ticket, success -> main window. Not yet run in the Tauri window against a real Instance."
+      "passes": false,
+      "notes": ""
     },
     {
       "id": "US-017",
-      "title": "Sign-in by pasting an API Key",
-      "description": "As a user whose Instance has password sign-in switched off, I want to paste an API Key instead.",
+      "title": "Documentation for both kinds of Instance",
+      "description": "As a user, I want the README to explain both kinds of Instance.",
       "acceptanceCriteria": [
-        "When sign_in answers Forbidden{code:'password_login_disabled'}, the server message is shown with a 'Use an API key' option; the option is also reachable from a link under the form",
-        "The pasted key is validated with an authenticated request (list_document_ids) before it is saved; 401 shows 'This API key is not valid'",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
+        "README: supported servers (Paperless-AI >= 4.9.0 Built-in Archive, Paperless-ngx >= 2.16, Document Versions from 3.0), getting an API Token, PAPERLESS_CONSUMER_DELETE_DUPLICATES=true recommendation, the US-013 crash gap, Paperless-AI in Companion Mode is used through its Paperless-ngx",
+        "src/lib/i18n/terms.md lists German words for Paperless-ngx Instance, API Token and Duplicate Copy",
+        "Typecheck passes"
       ],
       "priority": 17,
-      "passes": true,
-      "notes": "Verified in the browser with the fake adapter (en/de, light/dark). The global legacy key is refused (no user to bind). Not yet run in the Tauri window against a real Instance."
-    },
-    {
-      "id": "US-018",
-      "title": "Sign-out and account binding",
-      "description": "As a user, I want to sign out and keep my sync history if I sign in to the same Account again.",
-      "acceptanceCriteria": [
-        "Tauri command sign_out: calls sign_out on the Instance (errors ignored, works offline), deletes the keyring entry, keeps Watched Folders and local_files",
-        "After sign-in, if instance_url and user_id equal account_binding, state is kept; if no binding exists, it is created",
-        "If they differ, the UI asks 'This is a different Account. Reset the sync history of all Watched Folders?'; confirm deletes all local_files and remote_checksums rows and updates the binding; cancel deletes the new key from the keyring and calls sign_out",
-        "Sign out button in the main window header",
-        "Rust tests for the binding logic; controller tests for the dialog",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 18,
-      "passes": true,
-      "notes": "Verified in the browser with the fake adapter (en/de, light/dark). Synchronization does not exist yet, so 'stop Synchronization' on sign-out is for the sync engine story. Not yet run in the Tauri window."
-    },
-    {
-      "id": "US-019",
-      "title": "Supported file types",
-      "description": "As a developer, I need one place that decides which files are Local Files.",
-      "acceptanceCriteria": [
-        "Pure Rust function is_supported(path, office_enabled): case-insensitive extensions .pdf .jpg .jpeg .png .tif .tiff .webp .gif .bmp .txt .md .markdown .csv .tsv .html .htm .eml always; .docx .doc .xlsx .xls .pptx .ppt .odt .ods .odp .rtf only when office_enabled",
-        "Always excluded: hidden files, '~$*', '*.tmp', '*.part', '.DS_Store', 'Thumbs.db'",
-        "office_enabled comes from SessionInfo.archive.office_documents, refreshed at start and after sign-in",
-        "Table-driven unit tests",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 19,
-      "passes": true,
-      "notes": "No UI. Windows hidden attribute is a separate helper (has_hidden_attribute) for the scanner/watcher."
-    },
-    {
-      "id": "US-020",
-      "title": "Watched Folders backend: add and remove",
-      "description": "As a developer, I need commands to add and remove Watched Folders with Lymic's overlap rules.",
-      "acceptanceCriteria": [
-        "Tauri commands add_watched_folder(path), remove_watched_folder(id), list_watched_folders() returning path and counts per state",
-        "Adding a folder inside or containing an existing Watched Folder is refused (port Lymic src-tauri/src/watched_folders overlap check)",
-        "Removing deletes the folder row and its local_files rows (cascade) and cancels its queued work; it never touches files on disk or Documents",
-        "Unit tests for overlap on Windows-style and POSIX paths, and for remove",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 20,
-      "passes": true,
+      "passes": false,
       "notes": ""
-    },
-    {
-      "id": "US-021",
-      "title": "Watched Folders UI",
-      "description": "As a user, I want to see, add and remove my Watched Folders.",
-      "acceptanceCriteria": [
-        "Main window section lists Watched Folders with path and counts: synchronized, Duplicates, failed, pending",
-        "'Add folder' opens the native folder picker (fake adapter returns a fixed path in the browser)",
-        "'Remove' asks for confirmation and explains that no files and no Documents are deleted",
-        "Overlap refusal shows the error message",
-        "Controller tests with the fake adapter",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 21,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-022",
-      "title": "Companion Mode warning when adding a folder",
-      "description": "As a Companion Mode user, I want to be warned that files already in my archive will be added again.",
-      "acceptanceCriteria": [
-        "In Companion Mode, before a folder is added, a dialog says that files already in the archive are added again and Paperless-ngx marks them as duplicates, and that setting PAPERLESS_CONSUMER_DELETE_DUPLICATES=true in Paperless-ngx prevents this",
-        "Buttons 'Add anyway' and 'Cancel'; checkbox 'Don't show again' stored in app_settings",
-        "No dialog in Built-in Archive mode",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 22,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-023",
-      "title": "Exclusion Patterns",
-      "description": "As a user, I want to exclude sub-folders or file patterns from a Watched Folder.",
-      "acceptanceCriteria": [
-        "Backend: glob matching of exclusion_patterns against paths relative to the Watched Folder (globset), on Windows and POSIX separators; command set_exclusion_patterns(folder_id, patterns) triggers a rescan of that folder",
-        "Files that become excluded are left unchanged on the Instance; their local_files rows are deleted",
-        "UI: per-folder editor to add and remove patterns, with examples '**/tmp/**' and '*.draft.pdf'",
-        "Unit tests for matching; controller test for the editor",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 23,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-024",
-      "title": "Initial scan of Watched Folders",
-      "description": "As a user, I want all supported files in a Watched Folder found when the app starts or the folder is added.",
-      "acceptanceCriteria": [
-        "Recursive scan (walkdir) using is_supported and the folder's Exclusion Patterns",
-        "New files get a local_files row in state 'pending'; files with changed size or mtime are reset to 'pending' with sha256 cleared; rows of files no longer on disk are deleted locally only",
-        "Runs at app start (signed in) and after add_watched_folder",
-        "Integration test on a temp directory tree",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 24,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-025",
-      "title": "File watcher with debounce and stability check",
-      "description": "As a user, I want new and changed files picked up automatically, but never while they are still being written.",
-      "acceptanceCriteria": [
-        "notify watcher per Watched Folder; create and modify events are batched until 2 s without new events (port Lymic src-tauri/src/watcher)",
-        "Overflow or ambiguous events trigger a rescan of that folder; delete and rename-away events are ignored",
-        "A file is queued only after its size and mtime are unchanged for 2 s",
-        "Tests: a file written in chunks over 3 s is queued once, after writing ends",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 25,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-026",
-      "title": "Removable Watched Folders and unavailable folders",
-      "description": "As a user, I want a folder on a USB drive to keep working when its drive letter changes, and unavailable folders not to produce errors.",
-      "acceptanceCriteria": [
-        "Port Lymic's removable folder binding (volume id + relative path); detection on Windows, plain path behaviour on macOS and Linux",
-        "A Watched Folder that does not exist is marked 'Not available' and rechecked every 30 s; no Failed Synchronizations are created for it",
-        "UI shows 'Not available' for such folders",
-        "Unit tests port Lymic's removable tests that apply",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 26,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-027",
-      "title": "Streaming SHA-256 hashing with cache",
-      "description": "As a developer, I need the SHA-256 of every Local File without loading files into memory.",
-      "acceptanceCriteria": [
-        "Hashes stream the file in chunks (sha2 crate); up to 4 files are hashed in parallel",
-        "A stored sha256 is reused while size and mtime are unchanged",
-        "Test: hashing a 500 MB generated file keeps resident memory growth below 100 MB",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 27,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-028",
-      "title": "Remote checksum index for the Built-in Archive",
-      "description": "As a Built-in Archive user, I want files already in my archive recognised without uploading them.",
-      "acceptanceCriteria": [
-        "Runs only when the archive mode is builtin; does nothing in Companion Mode",
-        "Covers all Documents the API Key can read, in every Library (no library filter)",
-        "First run pages list_documents until next_cursor is null and upserts every row; later runs use modified_from = remote_index_synced_at, then list_document_ids and delete_not_in",
-        "Refreshed before each full scan and at most every 10 minutes while running",
-        "Test with FakeInstance: 3,000 Documents indexed with 12 list calls; a deleted Document disappears on the next run",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 28,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-029",
-      "title": "Decide the action for a Local File",
-      "description": "As a developer, I need one pure function that decides what to do with a Local File, so the rules live in one tested place.",
-      "acceptanceCriteria": [
-        "Pure Rust function decide(row, sha256, mode, index_lookup) -> Skip | MarkDuplicate(doc_id) | UploadNew | UploadVersion(doc_id)",
-        "Skip when sha256 equals last_uploaded_sha256, or state is synchronized/duplicate with the same sha256",
-        "MarkDuplicate when mode is builtin and the index has a Document with that sha256 (sha256 or original_sha256)",
-        "UploadNew when there is no Linked Document; UploadVersion when a Linked Document exists, sha256 changed and mode is builtin; UploadNew when the same happens in Companion Mode",
-        "Table-driven unit tests covering every case in both modes",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 29,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-030",
-      "title": "Process uploads of new Local Files",
-      "description": "As a user, I want each new Local File to become a Document.",
-      "acceptanceCriteria": [
-        "Processor depends only on the InstanceClient trait",
-        "Calls upload with Idempotency-Key = sha256",
-        "stored: state synchronized, linked_document_id = document_id; duplicate: state duplicate with linked_document_id; forwarded: state synchronized, task_id stored, no linked id; several document_ids: link the first",
-        "rejected, failed or UnsupportedFile: state failed with the reason, not retried automatically",
-        "On success last_uploaded_sha256 = sha256",
-        "MarkDuplicate decisions set state duplicate and linked_document_id without an upload",
-        "Tests with FakeInstance in both modes",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 30,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-031",
-      "title": "Process changed Local Files as Document Versions",
-      "description": "As a user, when I overwrite a scanned file, I want the Document to get the new file instead of a second copy where the Instance allows it.",
-      "acceptanceCriteria": [
-        "UploadVersion calls upload_version with comment 'Updated by Paperless-AI Desktop'; success sets state synchronized and last_uploaded_sha256",
-        "NotFound (Linked Document deleted) falls back to a new upload and links the new Document",
-        "Test: changing a file on a builtin FakeInstance adds a version to the same Document and creates no new Document; in Companion Mode a new Document is created",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 31,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-032",
-      "title": "Durable queue runner with parallelism",
-      "description": "As a user, I want Synchronization to run in the background with a configurable number of parallel uploads.",
-      "acceptanceCriteria": [
-        "Port Lymic's queue runner (src-tauri/src/sync/queue_runner.rs) on local_files: picks pending rows whose next_attempt_at is null or past, in batches of 50",
-        "Pipeline per file: hash (if needed) -> decide -> process",
-        "Upload parallelism from app_settings 'upload_parallelism' (1-8, default 3)",
-        "Progress events (current file, done/total, bytes per second) are emitted to the frontend",
-        "Test: 200 files on FakeInstance end as 200 Documents with parallelism 3",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 32,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-033",
-      "title": "Pause, resume and crash recovery",
-      "description": "As a user, I want to pause Synchronization and have it continue correctly after a crash or reboot.",
-      "acceptanceCriteria": [
-        "Commands pause_sync and resume_sync persist sync_state.paused; a restart keeps a paused sync paused",
-        "Work that was in progress when the app died is pending again at the next start",
-        "Test: aborting the runner at random points over 20 runs of 200 files and restarting always ends with exactly 200 Documents on a builtin FakeInstance that honours Idempotency-Key",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 33,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-034",
-      "title": "Retries, back-off, rate limits and offline state",
-      "description": "As a user, I want temporary problems to fix themselves without creating errors.",
-      "acceptanceCriteria": [
-        "Network and Server errors set next_attempt_at with back-off 5 s, 30 s, 2 min, 10 min, then 30 min, and never set state failed",
-        "RateLimited waits Retry-After seconds for all uploads",
-        "When the Instance is unreachable the overall state is 'Offline' and the runner waits; Unauthorized stops the runner and sets the state 'Sign-in required' without changing any local_files rows",
-        "Unit tests for the back-off schedule and state transitions",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 34,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-035",
-      "title": "Main window status header",
-      "description": "As a user, I want to see at a glance whether everything is synchronized.",
-      "acceptanceCriteria": [
-        "Header shows Account (name, Instance URL, archive mode), a 'Not encrypted' note for http:// Instances, and overall state: Synchronized / Synchronizing n of m / Paused / Offline / Sign-in required",
-        "While running: current file name, transfer rate, remaining count",
-        "Pause/Resume button",
-        "Status colours use --success, --warn, --danger, --info tokens",
-        "Controller tests with fake progress events",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 35,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-036",
-      "title": "Problems view for Failed Synchronizations",
-      "description": "As a user, I want to see which files failed and why, and retry them.",
-      "acceptanceCriteria": [
-        "Lists every local_files row in state failed: file name, Watched Folder, reason, time",
-        "'Retry' per row and 'Retry all' set state pending and clear next_attempt_at",
-        "'Show in folder' reveals the file in Explorer / Finder / file manager (tauri-plugin-opener)",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 36,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-037",
-      "title": "Activity log",
-      "description": "As a user, I want to see what the app did recently.",
-      "acceptanceCriteria": [
-        "Backend keeps the last 500 events (uploaded, Duplicate, version uploaded, failed) with time, file name and document id in SQLite",
-        "Activity section lists them newest first",
-        "Entries with a document id have 'Open in Paperless-AI', opening <Instance>/documents/<id> in the browser; forwarded uploads have no link",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 37,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-038",
-      "title": "Settings: language, theme, accent, parallelism",
-      "description": "As a user, I want to configure how the app looks and behaves.",
-      "acceptanceCriteria": [
-        "Settings page with: language (System, Deutsch, English), theme (System, Light, Dark), accent (iris, blue, green, orange), upload parallelism (1-8)",
-        "Values persist in app_settings and apply immediately (data-theme / data-accent on <html>, svelte-i18n locale, Rust tray locale)",
-        "Typecheck passes",
-        "Tests pass",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 38,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-039",
-      "title": "Settings: account and about",
-      "description": "As a user, I want to see my Account, sign out, and see version information.",
-      "acceptanceCriteria": [
-        "Account section shows Instance URL, archive mode and user, with 'Sign out'",
-        "About section shows app version, Instance version, repository link and open-source licences",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 39,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-040",
-      "title": "System tray",
-      "description": "As a user, I want the app to run quietly in the tray.",
-      "acceptanceCriteria": [
-        "Closing the window hides it; tray menu has a state line, Open, Pause/Resume, Quit (port Lymic src-tauri/src/app/tray.rs)",
-        "Tray icon variants for idle, synchronizing, paused, problem",
-        "Tray texts come from the Rust locale module in German or English per the language setting",
-        "Unit tests for the state-to-icon/menu mapping",
-        "Typecheck passes",
-        "Tests pass"
-      ],
-      "priority": 40,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-041",
-      "title": "Start with the system",
-      "description": "As a user, I want the app to start hidden with my computer.",
-      "acceptanceCriteria": [
-        "tauri-plugin-autostart with a --hidden argument; with it the app starts without a window",
-        "Setting 'Start with the system' (default on) in Settings turns it on and off",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 41,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-042",
-      "title": "Self-update",
-      "description": "As a user, I want updates without reinstalling by hand.",
-      "acceptanceCriteria": [
-        "tauri-plugin-updater with the GitHub Releases latest.json endpoint and the updater public key in tauri.conf.json",
-        "Check at start and every 24 hours when 'Check for updates automatically' (default on) is enabled",
-        "Update dialog (port Lymic UpdateDialog.svelte) shows version and notes with 'Install and restart' and 'Later'",
-        "Before installing, Synchronization is paused; after restart it resumes if it was running",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 42,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-043",
-      "title": "Release workflow and installers",
-      "description": "As the maintainer, I want CI to build installers for all three systems from a tag.",
-      "acceptanceCriteria": [
-        ".github/workflows/release.yml triggers on tags v*; tauri-action matrix builds NSIS (Windows), universal dmg (macOS), deb and AppImage (Linux), updater artifacts and latest.json, and publishes a draft GitHub Release",
-        "TAURI_SIGNING_PRIVATE_KEY and its password come from GitHub secrets; installers are not code-signed or notarized",
-        "Typecheck passes"
-      ],
-      "priority": 43,
-      "passes": true,
-      "notes": "release.yml not yet run on GitHub (branch is local). Before the first tag: add the secrets TAURI_SIGNING_PRIVATE_KEY (content of %USERPROFILE%\\.tauri\\paperless-ai-desktop.key) (no password secret: GitHub refuses empty values, a missing secret reads as empty), and check the first draft release (assets per OS, latest.json with darwin/linux/windows entries). THIRD-PARTY-NOTICES (licence texts) still not bundled."
-    },
-    {
-      "id": "US-044",
-      "title": "README with install instructions",
-      "description": "As a user, I want to know how to install and use the app.",
-      "acceptanceCriteria": [
-        "README.md describes what the app does (one-way sync, never changes Local Files), requirements (Paperless-AI >= 4.9.0), and the Companion Mode duplicate note with PAPERLESS_CONSUMER_DELETE_DUPLICATES",
-        "Install steps for Windows (SmartScreen: More info -> Run anyway), macOS (right-click -> Open, or xattr -dr com.apple.quarantine) and Linux (deb, AppImage)",
-        "Links to GLOSSARY.md, docs/adr and clusterzx/paperless-ai#1080, #1081, #1082",
-        "Typecheck passes"
-      ],
-      "priority": 44,
-      "passes": true,
-      "notes": "Install steps not yet followed with a real release (none published yet); check asset names and the macOS/Linux steps against the first draft release."
     }
   ]
 }

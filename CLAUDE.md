@@ -1,30 +1,37 @@
 # Paperless-AI Desktop
 
-Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watched Folders one-way into a Paperless-AI Instance. Tauri 2 + Rust backend (`src-tauri/`), SvelteKit + Svelte 5 + Tailwind 4 frontend (`src/`).
+Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watched Folders one-way into an Instance: a Paperless-AI Instance (Built-in Archive) or a Paperless-ngx Instance. Tauri 2 + Rust backend (`src-tauri/`), SvelteKit + Svelte 5 + Tailwind 4 frontend (`src/`).
 
 ## Read before changing behaviour
 
 - **Vocabulary**: [GLOSSARY.md](GLOSSARY.md). Name code, UI copy and commits with its terms (Instance, Watched Folder, Local File, Duplicate, Linked Document, Document Version, …).
 - **Decisions**: [docs/adr/](docs/adr/). Read them before touching the Instance client, the stack, or Duplicate and version handling.
-- **Scope and acceptance criteria**: [tasks/prd-desktop-sync-client-v1.md](tasks/prd-desktop-sync-client-v1.md). The same work split into stories is in [prd.json](prd.json). Notes from earlier stories are in [progress.txt](progress.txt).
+- **Scope and acceptance criteria**: [tasks/prd-paperless-ngx-instance.md](tasks/prd-paperless-ngx-instance.md) is the current work, split into stories in [prd.json](prd.json). [tasks/prd-desktop-sync-client-v1.md](tasks/prd-desktop-sync-client-v1.md) (shipped) still applies where the newer PRD does not change it. Notes from earlier stories are in [progress.txt](progress.txt); the v1 run is in [archive/2026-12-05-desktop-sync-client-v1/](archive/2026-12-05-desktop-sync-client-v1/).
 
 ## Invariants
 
-- The app talks only to the Paperless-AI `/api/*`. Paperless-ngx is reached only through the Instance (ADR-0001).
+- For one Account the app talks to exactly one API: a Paperless-AI Instance's `/api/*` (ADR-0001) or a Paperless-ngx Instance's `/api/*` with an API Token (ADR-0004). Paperless-AI in Companion Mode is not supported; its users connect to the Paperless-ngx behind it.
+- The app never deletes a Document, including a Duplicate Copy.
 - Synchronization is read-only on disk: Local Files and folders stay byte-for-byte untouched, and a local deletion changes nothing on the Instance.
-- The sync engine depends on the `InstanceClient` trait and is tested against `FakeInstance`, never against HTTP.
+- The sync engine depends on the `InstanceClient` trait and is tested against `FakeInstance` for both kinds of Instance, never against HTTP.
 - The frontend reaches the backend only through the desktop adapter (`src/lib/tauri/desktop-adapter.ts`). The fake adapter makes every screen runnable in a plain browser via `npm run dev`.
 - Every visible string lives in `src/lib/i18n/en.json` and `de.json`.
 - Colours come from the tokens ported from the Paperless-AI web UI (`src/app.css`).
 
 ## Instance facts that are easy to get wrong
 
-- Minimum Paperless-AI version: 4.9.0. There are two archive modes, from `GET /api/session` → `archive.mode`: `builtin` (Built-in Archive) and `paperless` (Companion Mode).
-- The checksum fields `sha256` / `original_sha256` are `null` in Companion Mode (clusterzx/paperless-ai#1080).
-- An upload in Companion Mode answers `forwarded` with no document id. `/api/intake` refuses in that mode (#1081).
-- Document Versions exist only in the Built-in Archive (#1082).
-- `Idempotency-Key` protects only the Built-in Archive.
-- Paperless-ngx ≥ 3.0 keeps duplicates by default unless `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`.
+**Paperless-AI Instance**
+- Minimum version: 4.9.0. `GET /api/session` → `archive.mode` is `builtin` (Built-in Archive, supported) or `paperless` (Companion Mode, refused).
+- `Idempotency-Key` protects uploads to the Built-in Archive.
+
+**Paperless-ngx Instance** (details and what still needs verifying against a real server: §3 of the Paperless-ngx PRD)
+- Minimum version: 2.16 (API 9). Document Versions (`update_version/`) only from 3.0 (API 10). Request the API version in the `Accept` header (`version=9` or `10`); `X-Api-Version` / `X-Version` name the server's.
+- Uploads (`post_document/`) answer only a task id; the outcome comes from `GET /api/tasks/?task_id=`. The task format differs between API 9 (`SUCCESS`, `related_document`) and API 10 (lowercase, `result_data`). This difference broke upstream PR #1087. Test against recorded fixtures.
+- Checksums are MD5 on 2.x and SHA-256 on 3.x. The `checksum__iexact` filter matches only a Document's first upload.
+- Paperless-ngx ≥ 3.0 keeps duplicates by default (a Duplicate Copy, flagged in `duplicate_documents`) unless `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`.
+- There is no `Idempotency-Key` and no API to revoke a token. Since 3.5, a host outside `PAPERLESS_ALLOWED_HOSTS` answers 400.
+
+Until the stories of the Paperless-ngx PRD are done, the code still contains the v1 Companion Mode handling (`ArchiveMode::Paperless`, `forwarded`, the warning). US-016 removes it.
 
 ## Reference code
 

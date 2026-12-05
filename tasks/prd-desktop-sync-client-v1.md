@@ -1,5 +1,7 @@
 # PRD: Paperless-AI Desktop — Sync Client v1
 
+> **Done and partly superseded.** All stories shipped (0.2.0). Companion Mode is replaced by direct Paperless-ngx Instances: see [ADR-0004](../docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) and [prd-paperless-ngx-instance.md](prd-paperless-ngx-instance.md). Everything else here still applies.
+
 ## 1. Introduction
 
 Paperless-AI Desktop is a cross-platform desktop app (Windows, macOS, Linux) that brings local documents into a user's Paperless-AI archive. The user picks one or more **Watched Folders**. The app finds every supported **Local File** in them, keeps watching for new and changed files, and uploads each one to the **Instance** (the user's Paperless-AI server) as a **Document**. A file the Instance already holds is a **Duplicate** and is not uploaded again.

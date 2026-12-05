@@ -1,28 +1,40 @@
 # Paperless-AI Desktop
 
-A desktop client (Windows, macOS, Linux) for Paperless-AI that brings local documents into a user's Paperless-AI archive through one-way Synchronization from Watched Folders.
+A desktop client (Windows, macOS, Linux) that brings local documents into a user's Paperless-AI or Paperless-ngx archive through one-way Synchronization from Watched Folders.
 
 ## Instance and access
 
 **Instance**:
-One self-hosted Paperless-AI server that the client connects to, identified by its URL.
-_Avoid_: Server, backend, host, Paperless-ngx
+One self-hosted archive server that the client connects to, identified by its URL: either a Paperless-AI Instance or a Paperless-ngx Instance.
+_Avoid_: Server, backend, host
+
+**Paperless-AI Instance**:
+An Instance running Paperless-AI in the Built-in Archive.
+_Avoid_: AI server
+
+**Paperless-ngx Instance**:
+An Instance running Paperless-ngx, which the client talks to directly, whether or not Paperless-AI works on top of it.
+_Avoid_: ngx server, Companion Mode
 
 **Built-in Archive**:
-The Paperless-AI operating mode in which the Instance stores the Documents itself.
+The Paperless-AI operating mode in which Paperless-AI stores the Documents itself. It is the only mode in which the client connects to Paperless-AI.
 _Avoid_: Native mode, standalone mode
 
 **Companion Mode**:
-The Paperless-AI operating mode in which the Documents live in a separate Paperless-ngx system and the Instance acts on top of it. The client still talks only to the Instance.
+The Paperless-AI operating mode in which the Documents live in a separate Paperless-ngx system and Paperless-AI acts on top of it. The client does not connect to Paperless-AI in this mode; the user connects to the Paperless-ngx Instance behind it instead.
 _Avoid_: ngx mode, sidecar mode
 
 **Account**:
-The one sign-in of the client: an Instance together with the API Key of one user there. The client holds exactly one Account at a time.
+The one sign-in of the client: an Instance together with the API Key or API Token of one user there. The client holds exactly one Account at a time.
 _Avoid_: Profile, login, connection
 
 **API Key**:
-A personal, revocable credential issued by an Instance that authorises the client to act with a limited set of permissions.
+A personal, revocable credential issued by a Paperless-AI Instance that authorises the client to act with a limited set of permissions.
 _Avoid_: Token, password
+
+**API Token**:
+The credential of a Paperless-ngx Instance that authorises the client to act with all permissions of the user it belongs to.
+_Avoid_: API Key, auth token, password
 
 ## Documents
 
@@ -31,7 +43,7 @@ A single archived file together with its extracted text and metadata, held by th
 _Avoid_: File, scan, item, asset
 
 **Library**:
-A named collection of Documents inside the Built-in Archive; every user has a default Library, which receives the Documents Synchronization brings in. Companion Mode has no Libraries.
+A named collection of Documents on a Paperless-AI Instance; every user has a default Library, which receives the Documents Synchronization brings in. A Paperless-ngx Instance has no Libraries.
 _Avoid_: Folder, collection, workspace
 
 **Local File**:
@@ -39,19 +51,23 @@ A supported file in a Watched Folder, eligible to become a Document.
 _Avoid_: Document (before it is archived), scan, upload file
 
 **Linked Document**:
-The Document a Local File was brought into by Synchronization. The client remembers this link for every synchronized Local File.
+The Document a Local File was brought into by Synchronization; for a Duplicate, the Document that already held its content. The client remembers this link for every synchronized Local File.
 _Avoid_: Remote file, uploaded document, server copy
 
 **Document Version**:
-One of the successive files of a single Document in the Built-in Archive. A Local File that changes after Synchronization becomes a new Document Version of its Linked Document; Companion Mode has no Document Versions, so there it becomes a new Document.
+One of the successive files of a single Document. A Local File that changes after Synchronization becomes a new Document Version of its Linked Document. A Paperless-ngx Instance before 3.0 has no Document Versions, so there it becomes a new Document.
 _Avoid_: Revision, update, replacement
 
 **Duplicate**:
-A Local File whose content the Instance already holds as a Document. A Duplicate the client recognises is not uploaded again and counts as synchronized; in Companion Mode the client cannot always recognise one.
+A Local File whose content the Instance already holds as a Document. A Duplicate the client recognises is not uploaded again and counts as synchronized.
 _Avoid_: already-uploaded file, double
 
+**Duplicate Copy**:
+The additional Document a Paperless-ngx Instance keeps when an upload turns out to be a Duplicate. The client points it out to the user and never deletes it.
+_Avoid_: Second document, duplicate document
+
 **Processing Status**:
-Whether an uploaded Document is still pending, processed, failed or skipped by the Instance's AI processing.
+Whether an uploaded Document is still pending, processed, failed or skipped by the AI processing of a Paperless-AI Instance. A Paperless-ngx Instance reports none.
 _Avoid_: Upload state, OCR state, sync state
 
 ## Synchronization

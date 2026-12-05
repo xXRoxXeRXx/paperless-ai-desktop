@@ -1,3 +1,7 @@
+---
+status: partially superseded by ADR-0004
+---
+
 # Duplicate detection, changed Local Files and Companion Mode outcomes
 
 **Built-in Archive.** Before uploading, the client compares the local SHA-256 of each Local File against the `sha256` values of the Documents in the target Library. It loads them once by paging `GET /api/documents` and keeps them current with `modifiedFrom` (from #1047, "Sync clients" in the Paperless-AI API guide). Local Files the Instance already holds are recorded as Duplicates without an upload, as Lymic does with Immich's bulk check. There is no direct lookup endpoint, so the client keeps its own copy of the checksums.
@@ -11,3 +15,5 @@
 ## Consequences
 
 Companion Mode gets the same checking before upload and correct outcomes, and loses the warning, once the Instance provides the checksums and reports the outcome of forwarded uploads. This is filed upstream as clusterzx/paperless-ai#1080 (checksums in companion mode) and #1081 (outcome of forwarded uploads). Changed Local Files can become Document Versions in Companion Mode too once #1082 (file versions in companion mode) lands.
+
+**Since ADR-0004** the Built-in Archive and "Both modes" parts still hold. The Companion Mode parts and the Consequences are replaced: upstream merged #1080 as #1086 and declined #1081 and #1082 (clusterzx/paperless-ai#1087), and the client now talks to Paperless-ngx directly.
