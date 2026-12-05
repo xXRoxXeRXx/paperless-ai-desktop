@@ -38,8 +38,18 @@ pub struct LocalFile {
     pub linked_document_id: Option<i64>,
     /// The content this client last uploaded; the same content is never uploaded again.
     pub last_uploaded_sha256: Option<String>,
-    /// Companion Mode: the Paperless-ngx task id of a forwarded upload.
+    /// The Paperless-ngx task id of an upload: one whose outcome is awaited (with `task_sha256`),
+    /// or a Companion Mode `forwarded` upload.
     pub task_id: Option<String>,
+    /// Set while the outcome of the upload `task_id` is awaited: the uploaded content. The row stays
+    /// `pending` but is left to the poller ([`list_due_outcomes`]) instead of the queue.
+    pub task_sha256: Option<String>,
+    /// When the awaited upload was sent, Unix milliseconds.
+    pub task_started_at: Option<i64>,
+    /// The Linked Document the awaited upload adds a Document Version to; `None` for a new Document.
+    pub task_version_of: Option<i64>,
+    /// The Duplicate Copy Paperless-ngx kept when the content was a Duplicate.
+    pub duplicate_copy_document_id: Option<i64>,
     pub failure_reason: Option<String>,
     pub attempts: i64,
     /// When a scheduled retry is due, Unix milliseconds.
@@ -60,7 +70,11 @@ pub struct StateCounts {
 
 const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, md5, state, \
      linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
-     next_attempt_at, updated_at";
+     next_attempt_at, updated_at, task_sha256, task_started_at, task_version_of, \
+     duplicate_copy_document_id";
+
+/// A pending row that the queue takes: not waiting for the outcome of an upload.
+const IN_QUEUE: &str = "state = 'pending' AND task_sha256 IS NULL";
 
 /// Records a discovered Local File and returns its row.
 ///
@@ -180,7 +194,8 @@ pub async fn set_hashes_if_unchanged(
     Ok(result.rows_affected() == 1)
 }
 
-/// Pending Local Files whose retry is due at `now` (or that never failed), oldest first.
+/// Pending Local Files whose retry is due at `now` (or that never failed), oldest first. Files
+/// waiting for the outcome of an upload are not among them.
 pub async fn list_due_pending(
     pool: &SqlitePool,
     now: i64,
@@ -188,7 +203,7 @@ pub async fn list_due_pending(
 ) -> Result<Vec<LocalFile>, sqlx::Error> {
     sqlx::query_as::<_, LocalFile>(&format!(
         "SELECT {COLUMNS} FROM local_files \
-         WHERE state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) \
+         WHERE {IN_QUEUE} AND (next_attempt_at IS NULL OR next_attempt_at <= ?) \
          ORDER BY id LIMIT ?"
     ))
     .bind(now)
@@ -199,9 +214,10 @@ pub async fn list_due_pending(
 
 /// How many pending Local Files are due at `now`.
 pub async fn count_due_pending(pool: &SqlitePool, now: i64) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM local_files          WHERE state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
-    )
+    sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM local_files \
+         WHERE {IN_QUEUE} AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+    ))
     .bind(now)
     .fetch_one(pool)
     .await
@@ -211,7 +227,8 @@ pub async fn count_due_pending(pool: &SqlitePool, now: i64) -> Result<i64, sqlx:
 /// (the file is still being written, or its Watched Folder is not available).
 pub async fn defer(pool: &SqlitePool, id: i64, until: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE local_files SET next_attempt_at = ?, updated_at = ? WHERE id = ? AND state = 'pending'",
+        "UPDATE local_files SET next_attempt_at = ?, updated_at = ? \
+         WHERE id = ? AND state = 'pending' AND task_sha256 IS NULL",
     )
     .bind(until)
     .bind(now_ms())
@@ -223,9 +240,9 @@ pub async fn defer(pool: &SqlitePool, id: i64, until: i64) -> Result<(), sqlx::E
 
 /// The earliest scheduled retry among pending Local Files, if any.
 pub async fn next_retry_at(pool: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT MIN(next_attempt_at) FROM local_files WHERE state = 'pending' AND next_attempt_at IS NOT NULL",
-    )
+    sqlx::query_scalar(&format!(
+        "SELECT MIN(next_attempt_at) FROM local_files WHERE {IN_QUEUE} AND next_attempt_at IS NOT NULL"
+    ))
     .fetch_one(pool)
     .await
 }
@@ -242,7 +259,8 @@ pub async fn mark_synchronized(
     sqlx::query(
         "UPDATE local_files SET state = 'synchronized', linked_document_id = ?, \
          last_uploaded_sha256 = ?, task_id = ?, failure_reason = NULL, attempts = 0, \
-         next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+         next_attempt_at = NULL, task_sha256 = NULL, task_started_at = NULL, \
+         task_version_of = NULL, duplicate_copy_document_id = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(linked_document_id)
     .bind(uploaded_sha256)
@@ -270,19 +288,23 @@ pub async fn settle_unchanged(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Er
 
 /// The Instance already holds the content as `document_id`. `uploaded_sha256` is set when the
 /// Instance answered `duplicate` to an upload, and `None` when the remote checksum index found it.
+/// `duplicate_copy` is the Duplicate Copy Paperless-ngx kept, if any.
 pub async fn mark_duplicate(
     pool: &SqlitePool,
     id: i64,
     document_id: i64,
     uploaded_sha256: Option<&str>,
+    duplicate_copy: Option<i64>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'duplicate', linked_document_id = ?, \
          last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), failure_reason = NULL, \
-         attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+         attempts = 0, next_attempt_at = NULL, task_sha256 = NULL, task_started_at = NULL, \
+         task_version_of = NULL, duplicate_copy_document_id = ?, updated_at = ? WHERE id = ?",
     )
     .bind(document_id)
     .bind(uploaded_sha256)
+    .bind(duplicate_copy)
     .bind(now_ms())
     .bind(id)
     .execute(pool)
@@ -294,9 +316,128 @@ pub async fn mark_duplicate(
 pub async fn mark_failed(pool: &SqlitePool, id: i64, reason: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'failed', failure_reason = ?, attempts = attempts + 1, \
-         next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+         next_attempt_at = NULL, task_id = NULL, task_sha256 = NULL, task_started_at = NULL, \
+         task_version_of = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(reason)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// An upload of `uploaded_sha256` was accepted as the task `task_id` (Paperless-ngx): the file stays
+/// `pending` (Queued Synchronization) and leaves the queue until the poller learns the outcome; the
+/// first poll is due at `next_poll_at`. `version_of` is the Linked Document a Document Version was
+/// uploaded to.
+pub async fn await_outcome(
+    pool: &SqlitePool,
+    id: i64,
+    task_id: &str,
+    uploaded_sha256: &str,
+    version_of: Option<i64>,
+    started_at: i64,
+    next_poll_at: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'pending', task_id = ?, task_sha256 = ?, \
+         task_version_of = ?, task_started_at = ?, next_attempt_at = ?, failure_reason = NULL, \
+         updated_at = ? WHERE id = ?",
+    )
+    .bind(task_id)
+    .bind(uploaded_sha256)
+    .bind(version_of)
+    .bind(started_at)
+    .bind(next_poll_at)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A Local File waiting for the outcome of an upload, with the path of its Watched Folder.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct AwaitedUpload {
+    pub id: i64,
+    pub folder_path: String,
+    pub relative_path: String,
+    pub task_id: String,
+    pub task_sha256: String,
+    /// The current content's hash; differs from `task_sha256` (or is `None`) once the file changed.
+    pub sha256: Option<String>,
+    pub task_started_at: i64,
+    pub task_version_of: Option<i64>,
+    pub linked_document_id: Option<i64>,
+}
+
+/// Awaited uploads whose next poll is due at `now`, oldest first.
+pub async fn list_due_outcomes(
+    pool: &SqlitePool,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<AwaitedUpload>, sqlx::Error> {
+    sqlx::query_as::<_, AwaitedUpload>(
+        "SELECT f.id, w.path AS folder_path, f.relative_path, f.task_id, f.task_sha256, \
+         f.sha256, COALESCE(f.task_started_at, f.updated_at) AS task_started_at, f.task_version_of, \
+         f.linked_document_id \
+         FROM local_files f JOIN watched_folders w ON w.id = f.watched_folder_id \
+         WHERE f.state = 'pending' AND f.task_sha256 IS NOT NULL AND f.task_id IS NOT NULL \
+         AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?) \
+         ORDER BY f.next_attempt_at, f.id LIMIT ?",
+    )
+    .bind(now)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// How many Local Files wait for the outcome of an upload.
+pub async fn count_awaiting_outcome(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM local_files WHERE state = 'pending' AND task_sha256 IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// The next poll of an awaited upload is due at `next_poll_at`.
+pub async fn schedule_poll(
+    pool: &SqlitePool,
+    id: i64,
+    next_poll_at: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET next_attempt_at = ? WHERE id = ? AND task_sha256 IS NOT NULL",
+    )
+    .bind(next_poll_at)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The outcome of an awaited upload arrived but the Local File changed since it was uploaded: the
+/// Linked Document and the uploaded content (both `None` when the upload failed) are recorded, and
+/// the file goes back into the queue (`pending`) for its new content.
+pub async fn settle_outcome_of_changed(
+    pool: &SqlitePool,
+    id: i64,
+    linked_document_id: Option<i64>,
+    uploaded_sha256: Option<&str>,
+    duplicate_copy: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'pending', \
+         linked_document_id = COALESCE(?, linked_document_id), \
+         last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), \
+         duplicate_copy_document_id = ?, task_sha256 = NULL, task_started_at = NULL, \
+         task_version_of = NULL, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(linked_document_id)
+    .bind(uploaded_sha256)
+    .bind(duplicate_copy)
     .bind(now_ms())
     .bind(id)
     .execute(pool)
@@ -511,8 +652,10 @@ mod tests {
         mark_synchronized(&pool, forwarded.id, None, "s2", Some("task-9"))
             .await
             .unwrap();
-        mark_duplicate(&pool, indexed.id, 3, None).await.unwrap();
-        mark_duplicate(&pool, answered.id, 4, Some("s4"))
+        mark_duplicate(&pool, indexed.id, 3, None, None)
+            .await
+            .unwrap();
+        mark_duplicate(&pool, answered.id, 4, Some("s4"), None)
             .await
             .unwrap();
 
@@ -617,7 +760,7 @@ mod tests {
         mark_synchronized(&pool, a.id, Some(1), "x", None)
             .await
             .unwrap();
-        mark_duplicate(&pool, b.id, 2, None).await.unwrap();
+        mark_duplicate(&pool, b.id, 2, None, None).await.unwrap();
         mark_failed(&pool, d.id, "nope").await.unwrap();
 
         let counts = counts_by_folder(&pool).await.unwrap();

@@ -2,6 +2,7 @@
 
 pub mod control;
 pub mod decide;
+pub mod outcomes;
 pub mod process;
 pub mod progress;
 pub mod queue_runner;

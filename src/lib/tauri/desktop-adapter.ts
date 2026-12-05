@@ -232,6 +232,8 @@ export interface ActivityEntry {
   relativePath: string;
   /** The Document on the Instance; `null` for failures and Companion Mode `forwarded` uploads. */
   documentId: number | null;
+  /** The Duplicate Copy Paperless-ngx kept of a Duplicate (absent in the fake's older entries). */
+  duplicateCopyDocumentId?: number | null;
   /** Why it failed. */
   reason: string | null;
 }

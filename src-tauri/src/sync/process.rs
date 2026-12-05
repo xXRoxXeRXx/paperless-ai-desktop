@@ -12,10 +12,13 @@
 //!   Archive). When the Linked Document is gone (404), or the Instance offers no versions (409),
 //!   it is uploaded as a new Document and linked to that one (ADR-0003).
 //! - Uploads, Duplicates, Document Versions and Failed Synchronizations go into the Activity log.
+//! - Paperless-ngx answers an upload with a task id only (`Pending`): the Local File stays pending
+//!   with the task and the uploaded content stored, and [`super::outcomes`] records the outcome
+//!   once Paperless-ngx reports it ([`record_outcome`]).
 
 use super::Action;
 use crate::db::activity::{self, ActivityKind, NewActivity};
-use crate::db::{local_files, local_files::LocalFile, to_ms};
+use crate::db::{local_files, local_files::LocalFile, now_ms, to_ms};
 use crate::hashing::{absolute_path, FileHash};
 use crate::instance::{InstanceClient, InstanceError, UploadResult, UploadStatus};
 use crate::watched_folders::cancel::CancelToken;
@@ -28,11 +31,19 @@ pub enum Processed {
     /// The Instance already had this content from this Local File; nothing was sent.
     Skipped,
     /// Recorded as a Duplicate of `document_id`; `uploaded` when the Instance said so after an
-    /// upload, rather than the remote checksum index before one.
-    Duplicate { document_id: i64, uploaded: bool },
+    /// upload, rather than the remote checksum index before one. `duplicate_copy` is the Duplicate
+    /// Copy Paperless-ngx kept.
+    Duplicate {
+        document_id: i64,
+        uploaded: bool,
+        duplicate_copy: Option<i64>,
+    },
     /// Uploaded. `document_id` is `None` when the Instance did not name a Document (Companion Mode
     /// `forwarded`, or `queued` without an id).
     Synchronized { document_id: Option<i64> },
+    /// Uploaded; Paperless-ngx works on it as the task `task_id`. The Local File stays pending until
+    /// the poller learns the outcome.
+    AwaitingOutcome { task_id: String },
     /// A Failed Synchronization with the Instance's reason.
     Failed { reason: String },
     /// The call did not get through (offline, 5xx, 429, 401). The row is unchanged.
@@ -47,6 +58,9 @@ pub enum Processed {
 /// The comment every Document Version uploaded by this client carries.
 pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
 
+/// The first poll for the outcome of an upload is due this long after it was sent.
+pub const FIRST_POLL_AFTER_MS: i64 = 5_000;
+
 /// Carries out `action` for `file` (inside the Watched Folder at `folder_path`) whose content
 /// hashed to `hash`.
 pub async fn process(
@@ -59,44 +73,74 @@ pub async fn process(
     cancel: &CancelToken,
 ) -> Result<Processed, sqlx::Error> {
     let processed = carry_out(pool, client, folder_path, file, hash, action, cancel).await?;
-    if let Some((kind, document_id, reason)) = activity_of(&processed, action) {
-        activity::record(
-            pool,
-            NewActivity {
-                kind,
-                folder_path,
-                relative_path: &file.relative_path,
-                document_id,
-                reason,
-            },
-        )
-        .await?;
-    }
+    let version_of = match action {
+        Action::UploadVersion(linked) => Some(linked),
+        _ => None,
+    };
+    record_activity(
+        pool,
+        folder_path,
+        &file.relative_path,
+        &processed,
+        version_of,
+    )
+    .await?;
     Ok(processed)
 }
 
-/// The Activity log entry for an outcome: kind, Document and reason; `None` when nothing happened.
-fn activity_of(
+/// Writes the Activity log entry for an outcome, if anything happened. `version_of` is the Linked
+/// Document a Document Version was uploaded to.
+pub(crate) async fn record_activity(
+    pool: &SqlitePool,
+    folder_path: &str,
+    relative_path: &str,
     processed: &Processed,
-    action: Action,
-) -> Option<(ActivityKind, Option<i64>, Option<&str>)> {
+    version_of: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    match activity_of(processed, version_of, folder_path, relative_path) {
+        Some(entry) => activity::record(pool, entry).await,
+        None => Ok(()),
+    }
+}
+
+/// The Activity log entry for an outcome; `None` when nothing happened (yet).
+fn activity_of<'a>(
+    processed: &'a Processed,
+    version_of: Option<i64>,
+    folder_path: &'a str,
+    relative_path: &'a str,
+) -> Option<NewActivity<'a>> {
+    let entry = |kind, document_id, duplicate_copy_document_id, reason| NewActivity {
+        kind,
+        folder_path,
+        relative_path,
+        document_id,
+        duplicate_copy_document_id,
+        reason,
+    };
     match processed {
-        Processed::Duplicate { document_id, .. } => {
-            Some((ActivityKind::Duplicate, Some(*document_id), None))
-        }
+        Processed::Duplicate {
+            document_id,
+            duplicate_copy,
+            ..
+        } => Some(entry(
+            ActivityKind::Duplicate,
+            Some(*document_id),
+            *duplicate_copy,
+            None,
+        )),
         Processed::Synchronized { document_id } => {
             // A version upload names its Linked Document; a fallback to a new Document names a
             // different one.
-            let kind = match action {
-                Action::UploadVersion(linked) if *document_id == Some(linked) => {
-                    ActivityKind::VersionUploaded
-                }
+            let kind = match version_of {
+                Some(linked) if *document_id == Some(linked) => ActivityKind::VersionUploaded,
                 _ => ActivityKind::Uploaded,
             };
-            Some((kind, *document_id, None))
+            Some(entry(kind, *document_id, None, None))
         }
-        Processed::Failed { reason } => Some((ActivityKind::Failed, None, Some(reason))),
+        Processed::Failed { reason } => Some(entry(ActivityKind::Failed, None, None, Some(reason))),
         Processed::Skipped
+        | Processed::AwaitingOutcome { .. }
         | Processed::Interrupted(_)
         | Processed::FileChanged
         | Processed::Cancelled => None,
@@ -118,10 +162,11 @@ async fn carry_out(
             Ok(Processed::Skipped)
         }
         Action::MarkDuplicate(document_id) => {
-            local_files::mark_duplicate(pool, file.id, document_id, None).await?;
+            local_files::mark_duplicate(pool, file.id, document_id, None, None).await?;
             Ok(Processed::Duplicate {
                 document_id,
                 uploaded: false,
+                duplicate_copy: None,
             })
         }
         Action::UploadNew | Action::UploadVersion(_) => {
@@ -180,20 +225,55 @@ async fn upload_version(
     }
 }
 
-/// Records the Instance's answer to an upload of `sha256`. `linked` is the Document a Document
-/// Version was added to, used when the answer names none.
+/// Records the Instance's answer to an upload of `sha256`. `version_of` is the Linked Document a
+/// Document Version was added to.
 async fn record_upload(
     pool: &SqlitePool,
     id: i64,
     sha256: &str,
     result: UploadResult,
-    linked: Option<i64>,
+    version_of: Option<i64>,
 ) -> Result<Processed, sqlx::Error> {
-    // A file split at separator pages becomes several Documents: the first one is linked.
-    let document_id = result
-        .document_id
+    if let UploadStatus::Pending { task_id } = &result.status {
+        // Paperless-ngx took the file; the outcome comes later. Until then the file stays in
+        // Queued Synchronization and is not uploaded again.
+        let now = now_ms();
+        local_files::await_outcome(
+            pool,
+            id,
+            task_id,
+            sha256,
+            version_of,
+            now,
+            now + FIRST_POLL_AFTER_MS,
+        )
+        .await?;
+        return Ok(Processed::AwaitingOutcome {
+            task_id: task_id.clone(),
+        });
+    }
+    record_outcome(pool, id, sha256, result, version_of).await
+}
+
+/// The Document an answer links the Local File to: for a Document Version the Document it was
+/// added to (Paperless-ngx names the new version row instead), else the one the answer names. A
+/// file split at separator pages becomes several Documents: the first one is linked.
+fn linked_document(result: &UploadResult, version_of: Option<i64>) -> Option<i64> {
+    version_of
+        .or(result.document_id)
         .or_else(|| result.document_ids.first().copied())
-        .or(linked);
+}
+
+/// Records the final answer `result` (not `Pending`) to an upload of `sha256` on the Local File
+/// `id`. Used for answers given at once and for outcomes learnt by the poller.
+pub(crate) async fn record_outcome(
+    pool: &SqlitePool,
+    id: i64,
+    sha256: &str,
+    result: UploadResult,
+    version_of: Option<i64>,
+) -> Result<Processed, sqlx::Error> {
+    let document_id = linked_document(&result, version_of);
     match result.status {
         UploadStatus::Stored | UploadStatus::Queued | UploadStatus::Forwarded => {
             local_files::mark_synchronized(
@@ -208,10 +288,18 @@ async fn record_upload(
         }
         UploadStatus::Duplicate => match document_id {
             Some(document_id) => {
-                local_files::mark_duplicate(pool, id, document_id, Some(sha256)).await?;
+                local_files::mark_duplicate(
+                    pool,
+                    id,
+                    document_id,
+                    Some(sha256),
+                    result.duplicate_copy,
+                )
+                .await?;
                 Ok(Processed::Duplicate {
                     document_id,
                     uploaded: true,
+                    duplicate_copy: result.duplicate_copy,
                 })
             }
             // A Duplicate without a Document to link: the content is on the Instance all the same.
@@ -231,13 +319,8 @@ async fn record_upload(
             local_files::mark_failed(pool, id, &reason).await?;
             Ok(Processed::Failed { reason })
         }
-        // Only Paperless-ngx answers `Pending`. Waiting for the outcome comes with US-011; until
-        // then the file must not count as synchronized.
-        UploadStatus::Pending { .. } => {
-            let reason = "Waiting for the outcome of an upload is not supported yet.".to_owned();
-            local_files::mark_failed(pool, id, &reason).await?;
-            Ok(Processed::Failed { reason })
-        }
+        // Handled by `record_upload`; the poller passes only final outcomes.
+        UploadStatus::Pending { task_id } => Ok(Processed::AwaitingOutcome { task_id }),
     }
 }
 
@@ -445,7 +528,8 @@ mod tests {
             outcome,
             Processed::Duplicate {
                 document_id: existing,
-                uploaded: true
+                uploaded: true,
+                duplicate_copy: None,
             }
         );
         let row = fixture.row(file.id).await;
@@ -480,7 +564,8 @@ mod tests {
             outcome,
             Processed::Duplicate {
                 document_id: existing,
-                uploaded: false
+                uploaded: false,
+                duplicate_copy: None,
             }
         );
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);

@@ -567,23 +567,68 @@ async fn scan_all(app: &AppHandle) {
     });
 }
 
-/// A client for the stored Account, when the local state is bound to it; `None` when signed out
-/// or while the user has not decided about a different Account. Its checksum lookup reads the
-/// remote checksum index. The sync engine takes it as `Arc<dyn InstanceClient>` (an upcast).
-///
-/// `None` for a Paperless-ngx Account for now: the sync engine learns to work with it in the
-/// stories that follow (checksum lookup, waiting for the outcome); until then nothing may send
-/// Paperless-AI requests with its token.
-pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::PaperlessAiClient>> {
+/// The stored Account, when the local state is bound to it; `None` when signed out or while the
+/// user has not decided about a different Account.
+async fn bound_account(app: &AppHandle) -> Option<StoredAccount> {
     let stored = app.state::<SharedCredentialStore>().load().ok()??;
+    let pool = app.state::<SqlitePool>();
+    match binding::status_for(&pool, AccountSummary::from(&stored)).await {
+        Ok(AccountStatus::SignedIn { .. }) => Some(stored),
+        _ => None,
+    }
+}
+
+/// The client the sync engine uses for the bound Account, of either kind of Instance.
+pub async fn sync_client(app: &AppHandle) -> Option<Arc<dyn instance::InstanceClient>> {
+    let stored = bound_account(app).await?;
+    match stored.kind {
+        InstanceKind::PaperlessAi => bound_client(app)
+            .await
+            .map(|client| client as Arc<dyn instance::InstanceClient>),
+        InstanceKind::PaperlessNgx => {
+            let pool = app.state::<SqlitePool>();
+            let api_version = instance_settings::api_version(&pool).await;
+            ngx_client(&stored, api_version)
+                .map(|client| client as Arc<dyn instance::InstanceClient>)
+        }
+    }
+}
+
+/// One Paperless-ngx client per Account, kept between runs so the version is negotiated once.
+fn ngx_client(stored: &StoredAccount, api_version: Option<u32>) -> Option<Arc<NgxInstanceClient>> {
+    type Cached = Option<(String, String, Arc<NgxInstanceClient>)>;
+    static CLIENT: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
+    let mut cached = CLIENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((url, token, client)) = cached.as_ref() {
+        if *url == stored.instance_url && *token == stored.api_key {
+            return Some(client.clone());
+        }
+    }
+    let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.api_key).ok()?;
+    if let Some(api_version) = api_version {
+        client = client.with_api_version(api_version);
+    }
+    let client = Arc::new(client);
+    *cached = Some((
+        stored.instance_url.clone(),
+        stored.api_key.clone(),
+        client.clone(),
+    ));
+    Some(client)
+}
+
+/// A Paperless-AI client for the bound Account (see [`bound_account`]). Its checksum lookup reads
+/// the remote checksum index. The sync engine takes it as `Arc<dyn InstanceClient>` (an upcast,
+/// [`sync_client`]). `None` for a Paperless-ngx Account: nothing may send Paperless-AI requests
+/// with its token.
+pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::PaperlessAiClient>> {
+    let stored = bound_account(app).await?;
     if stored.kind != InstanceKind::PaperlessAi {
         return None;
     }
     let pool = app.state::<SqlitePool>();
-    match binding::status_for(&pool, AccountSummary::from(&stored)).await {
-        Ok(AccountStatus::SignedIn { .. }) => {}
-        _ => return None,
-    }
     let client = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key))
         .ok()?
         .with_checksum_index(pool.inner().clone());

@@ -36,6 +36,8 @@ pub struct ActivityEntry {
     pub relative_path: String,
     /// The Document on the Instance; `None` for failures and Companion Mode `forwarded` uploads.
     pub document_id: Option<i64>,
+    /// The Duplicate Copy Paperless-ngx kept of a Duplicate.
+    pub duplicate_copy_document_id: Option<i64>,
     /// Why it failed.
     pub reason: Option<String>,
 }
@@ -47,6 +49,7 @@ pub struct NewActivity<'a> {
     pub folder_path: &'a str,
     pub relative_path: &'a str,
     pub document_id: Option<i64>,
+    pub duplicate_copy_document_id: Option<i64>,
     pub reason: Option<&'a str>,
 }
 
@@ -54,14 +57,15 @@ pub struct NewActivity<'a> {
 pub async fn record(pool: &SqlitePool, entry: NewActivity<'_>) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO activity (occurred_at, kind, folder_path, relative_path, document_id, reason) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO activity (occurred_at, kind, folder_path, relative_path, document_id, \
+         duplicate_copy_document_id, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(now_ms())
     .bind(entry.kind)
     .bind(entry.folder_path)
     .bind(entry.relative_path)
     .bind(entry.document_id)
+    .bind(entry.duplicate_copy_document_id)
     .bind(entry.reason)
     .execute(&mut *tx)
     .await?;
@@ -78,8 +82,8 @@ pub async fn record(pool: &SqlitePool, entry: NewActivity<'_>) -> Result<(), sql
 /// Every kept entry, newest first.
 pub async fn list(pool: &SqlitePool) -> Result<Vec<ActivityEntry>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, occurred_at, kind, folder_path, relative_path, document_id, reason \
-         FROM activity ORDER BY id DESC LIMIT ?",
+        "SELECT id, occurred_at, kind, folder_path, relative_path, document_id, \
+         duplicate_copy_document_id, reason FROM activity ORDER BY id DESC LIMIT ?",
     )
     .bind(KEEP)
     .fetch_all(pool)
@@ -109,6 +113,7 @@ mod tests {
             folder_path: "/home/anna/Scans",
             relative_path,
             document_id,
+            duplicate_copy_document_id: None,
             reason: None,
         }
     }
@@ -124,6 +129,7 @@ mod tests {
                 folder_path: "C:\\Scans",
                 relative_path: "2026/b.pdf",
                 document_id: None,
+                duplicate_copy_document_id: Some(9),
                 reason: Some("too large"),
             },
         )
@@ -137,6 +143,7 @@ mod tests {
         assert_eq!(entries[0].relative_path, "2026/b.pdf");
         assert_eq!(entries[0].reason.as_deref(), Some("too large"));
         assert_eq!(entries[0].document_id, None);
+        assert_eq!(entries[0].duplicate_copy_document_id, Some(9));
         assert_eq!(entries[1].relative_path, "a.pdf");
         assert_eq!(entries[1].document_id, Some(1));
         assert!(entries[1].occurred_at > 0);

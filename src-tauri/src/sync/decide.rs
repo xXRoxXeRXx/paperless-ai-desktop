@@ -143,6 +143,10 @@ mod tests {
             attempts: 0,
             next_attempt_at: None,
             updated_at: 1,
+            task_sha256: None,
+            task_started_at: None,
+            task_version_of: None,
+            duplicate_copy_document_id: None,
         }
     }
 

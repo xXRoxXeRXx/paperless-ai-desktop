@@ -145,11 +145,7 @@ pub fn run() {
             };
             tauri::async_runtime::spawn(sync::queue_runner::run_service(service, move || {
                 let app = queue_app.clone();
-                async move {
-                    commands::bound_client(&app)
-                        .await
-                        .map(|client| client as std::sync::Arc<dyn instance::InstanceClient>)
-                }
+                async move { commands::sync_client(&app).await }
             }));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             // The tray reads the status board, the control and the locale managed above.

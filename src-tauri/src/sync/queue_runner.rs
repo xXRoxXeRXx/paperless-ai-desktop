@@ -7,6 +7,8 @@
 //!
 //! - Rows are taken in blocks of [`BLOCK_SIZE`], oldest first.
 //! - Per Local File: hash (reused while unchanged) -> [`decide`] -> [`process`].
+//! - Before each block, the outcomes of uploads Paperless-ngx is still working on are asked for
+//!   when due ([`outcomes::poll_due`]); a paused run asks for none.
 //! - Up to `upload_parallelism` files (app setting, 1-8, default 3) are worked on at once; the
 //!   setting is read again for each block. Hashing has its own limit (4, [`Hasher`]).
 //! - The runner talks to the Instance only through [`InstanceClient`] (FR-30).
@@ -18,7 +20,7 @@ use super::control::SyncControl;
 use super::progress::{ProgressSink, ProgressTracker};
 use super::retry::{backoff, Interruption};
 use super::status::{SyncStatus, SyncStatusBoard};
-use super::{decide, process, Checksums, Processed};
+use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
 use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
 use crate::instance::{
@@ -105,6 +107,20 @@ impl std::fmt::Display for RunSummary {
     }
 }
 
+impl RunSummary {
+    /// Counts the final outcomes the poller recorded (the upload itself was counted already).
+    fn count_outcomes(&mut self, outcomes: &[Processed]) {
+        for outcome in outcomes {
+            self.processed += 1;
+            match outcome {
+                Processed::Duplicate { .. } => self.duplicates += 1,
+                Processed::Failed { .. } => self.failed += 1,
+                _ => {}
+            }
+        }
+    }
+}
+
 fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -154,6 +170,15 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
             return Ok(RunOutcome::Paused(summary));
         }
         let now = now_ms();
+        let polled = outcomes::poll_due(pool, context.client.as_ref(), now).await?;
+        summary.count_outcomes(&polled.outcomes);
+        if let Some(error) = polled.interruption {
+            progress.idle();
+            log::warn!(
+                "Synchronization interrupted while asking for outcomes ({error}): {summary}"
+            );
+            return Ok(RunOutcome::Interrupted(error, summary));
+        }
         let block = local_files::list_due_pending(pool, now, BLOCK_SIZE).await?;
         if block.is_empty() {
             progress.idle();
@@ -242,7 +267,10 @@ async fn run_block(
                 let outcome = process_file(&context, capabilities, &folder_path, &file).await;
                 log_outcome(&folder_path, &file, &outcome);
                 let uploaded = match &outcome {
-                    Ok(FileOutcome::Processed(Processed::Synchronized { .. }, bytes)) => *bytes,
+                    Ok(FileOutcome::Processed(
+                        Processed::Synchronized { .. } | Processed::AwaitingOutcome { .. },
+                        bytes,
+                    )) => *bytes,
                     _ => 0,
                 };
                 progress.finished(&file.relative_path, uploaded);
@@ -258,6 +286,11 @@ async fn run_block(
                 summary.processed += 1;
                 match processed {
                     Processed::Synchronized { .. } => summary.uploaded += 1,
+                    // Counted once now; the outcome is counted when the poller learns it.
+                    Processed::AwaitingOutcome { .. } => {
+                        summary.uploaded += 1;
+                        summary.processed -= 1;
+                    }
                     Processed::Duplicate { .. } => summary.duplicates += 1,
                     Processed::Skipped => summary.skipped += 1,
                     Processed::Failed { .. } => summary.failed += 1,
@@ -433,6 +466,7 @@ fn log_outcome(folder_path: &str, file: &LocalFile, outcome: &Result<FileOutcome
             Processed::Duplicate {
                 document_id,
                 uploaded,
+                ..
             } => {
                 let source = if *uploaded {
                     "the Instance"
@@ -440,6 +474,9 @@ fn log_outcome(folder_path: &str, file: &LocalFile, outcome: &Result<FileOutcome
                     "the remote checksum index"
                 };
                 log::info!("{path}: Duplicate of Document {document_id} (by {source})");
+            }
+            Processed::AwaitingOutcome { task_id } => {
+                log::info!("{path}: uploaded, waiting for the outcome of task {task_id}")
             }
             Processed::Skipped => log::debug!("{path}: unchanged since its last upload"),
             Processed::Failed { reason } => log::warn!("{path}: failed: {reason}"),
@@ -557,7 +594,16 @@ where
     }
     match run_until_idle(&service.with_client(client)).await {
         Ok(outcome) => {
-            let (next, wait) = after_run(&outcome, offline_runs);
+            let (mut next, wait) = after_run(&outcome, offline_runs);
+            // A file counts as synchronized only once Paperless-ngx has stored it.
+            if next == SyncStatus::Synchronized
+                && local_files::count_awaiting_outcome(&service.pool)
+                    .await
+                    .unwrap_or_default()
+                    > 0
+            {
+                next = SyncStatus::Synchronizing;
+            }
             if matches!(outcome, RunOutcome::Interrupted(..)) {
                 log::info!("next attempt in {} s", wait.as_secs());
             }
@@ -946,6 +992,135 @@ mod tests {
         assert_eq!(row.state, LocalFileState::Pending);
         assert!(row.next_attempt_at.is_some_and(|due| due > now_ms()));
         assert!(row.failure_reason.is_some());
+    }
+
+    /// Makes every awaited outcome due now instead of after the poll interval.
+    async fn make_polls_due(pool: &SqlitePool) {
+        sqlx::query("UPDATE local_files SET next_attempt_at = 0 WHERE task_sha256 IS NOT NULL")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_uploads_count_only_once_the_outcome_is_known() {
+        for api in [9, 10] {
+            let fixture = Fixture::new(FakeInstance::ngx(api).with_pending_polls(1)).await;
+            let id = fixture.add("scan.pdf", b"new scan").await;
+
+            // The upload answers a task: the file waits in the queue.
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+            assert_eq!(
+                outcome,
+                RunOutcome::Idle(RunSummary {
+                    uploaded: 1,
+                    ..RunSummary::default()
+                }),
+                "API {api}"
+            );
+            let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+            assert_eq!(row.state, LocalFileState::Pending);
+            assert!(row.task_id.is_some());
+
+            // Not due yet: nothing is asked, nothing uploaded again.
+            run_until_idle(&fixture.context()).await.unwrap();
+            assert_eq!(fixture.fake.call_count(CallKind::UploadOutcome), 0);
+
+            // Still pending at the first poll, stored at the second.
+            make_polls_due(&fixture.pool).await;
+            run_until_idle(&fixture.context()).await.unwrap();
+            assert_eq!(
+                local_files::get(&fixture.pool, id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                LocalFileState::Pending
+            );
+            make_polls_due(&fixture.pool).await;
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+            assert_eq!(
+                outcome,
+                RunOutcome::Idle(RunSummary {
+                    processed: 1,
+                    ..RunSummary::default()
+                })
+            );
+            let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+            assert_eq!(row.state, LocalFileState::Synchronized, "API {api}");
+            assert_eq!(row.linked_document_id, Some(fixture.fake.documents()[0].id));
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+            assert_eq!(fixture.fake.call_count(CallKind::UploadOutcome), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn pausing_stops_the_poller() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("scan.pdf", b"new scan").await;
+        run_until_idle(&fixture.context()).await.unwrap();
+        make_polls_due(&fixture.pool).await;
+
+        fixture.control.pause(&fixture.pool).await.unwrap();
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+        assert!(matches!(outcome, RunOutcome::Paused(_)), "{outcome:?}");
+        assert_eq!(fixture.fake.call_count(CallKind::UploadOutcome), 0);
+
+        fixture.control.resume(&fixture.pool).await.unwrap();
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(fixture.fake.call_count(CallKind::UploadOutcome), 1);
+        assert_eq!(
+            local_files::get(&fixture.pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            LocalFileState::Synchronized
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_stays_synchronizing_while_an_outcome_is_awaited() {
+        let fixture = Fixture::new(FakeInstance::ngx(10).with_pending_polls(u32::MAX)).await;
+        fixture.add("scan.pdf", b"new scan").await;
+        let status = SyncStatusBoard::default();
+        let service = fixture.service(status.clone());
+        let client: Arc<dyn InstanceClient> = fixture.fake.clone();
+        let client_for = move || {
+            let client = client.clone();
+            async move { Some(client) }
+        };
+
+        run_once(&service, &client_for, &mut 0).await;
+
+        assert_eq!(status.get(), SyncStatus::Synchronizing);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_instance_while_polling_interrupts_the_run() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("scan.pdf", b"new scan").await;
+        run_until_idle(&fixture.context()).await.unwrap();
+        make_polls_due(&fixture.pool).await;
+        fixture.fake.fail_next(
+            CallKind::UploadOutcome,
+            InstanceError::Network("offline".into()),
+        );
+
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+        assert!(
+            matches!(
+                outcome,
+                RunOutcome::Interrupted(InstanceError::Network(_), _)
+            ),
+            "{outcome:?}"
+        );
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Pending);
+        assert!(row.task_sha256.is_some());
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
     }
 
     #[tokio::test]

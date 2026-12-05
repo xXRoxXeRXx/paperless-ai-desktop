@@ -237,6 +237,7 @@ mod tests {
                 folder_path: "/scans",
                 relative_path: "a.pdf",
                 document_id: Some(1),
+                duplicate_copy_document_id: None,
                 reason: None,
             },
         )

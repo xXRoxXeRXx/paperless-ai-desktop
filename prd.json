@@ -187,8 +187,8 @@
         "Tests pass"
       ],
       "priority": 11,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Poller in src-tauri/src/sync/outcomes.rs, called by the queue runner before each block (paused runs poll nothing). Migration 0007 adds task_sha256/task_started_at/task_version_of and duplicate_copy_document_id (local_files + activity). The sync service now runs for Paperless-ngx Accounts (commands::sync_client)."
     },
     {
       "id": "US-012",
