@@ -1,14 +1,13 @@
 //! Queued Synchronization: works through the pending Local Files.
 //!
-//! Ported from Lymic's `sync/queue_runner.rs` and the parallel upload loop of its
-//! `sync/processor.rs`, on a simpler queue: `local_files` itself is the durable queue. A row is
+//! Ported from Lymic's `sync/queue_runner.rs` and the upload loop of its `sync/processor.rs`,
+//! uploading one file at a time, on a simpler queue: `local_files` itself is the durable queue. A row is
 //! due while it is `pending` and its `next_attempt_at` is unset or past; it leaves the queue when
 //! its outcome is written. Nothing is lost when the app stops in between: the row is still pending.
 //!
 //! - Rows are taken in blocks of [`BLOCK_SIZE`], oldest first.
 //! - Per Local File: hash (reused while unchanged) -> [`decide`] -> [`process`].
-//! - Up to `upload_parallelism` files (app setting, 1-8, default 3) are worked on at once; the
-//!   setting is read again for each block. Hashing has its own limit (4, [`Hasher`]).
+//! - One Local File is worked on at a time.
 //! - The runner talks to the Instance only through [`InstanceClient`] (FR-30).
 //! - A call that does not get through stops the run (see [`super::retry`]): network errors and
 //!   5xx back the file off and make the state Offline, 429 waits `Retry-After`, 401 waits for a
@@ -20,7 +19,7 @@ use super::retry::{backoff, Interruption};
 use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, process, Processed};
 use crate::db::{
-    folders, local_files, local_files::LocalFile, now_ms, remote_checksums, settings, sync_state,
+    folders, local_files, local_files::LocalFile, now_ms, remote_checksums, sync_state,
 };
 use crate::hashing::{absolute_path, HashError, Hasher};
 use crate::instance::{ArchiveMode, InstanceClient, InstanceError};
@@ -35,12 +34,6 @@ use std::time::Duration;
 /// Rows taken from the queue at a time (Lymic: `SYNC_QUEUE_BLOCK_SIZE`).
 pub const BLOCK_SIZE: i64 = 50;
 
-/// The app setting with the number of parallel uploads.
-pub const UPLOAD_PARALLELISM_SETTING: &str = "upload_parallelism";
-pub const DEFAULT_UPLOAD_PARALLELISM: usize = 3;
-const MIN_UPLOAD_PARALLELISM: usize = 1;
-const MAX_UPLOAD_PARALLELISM: usize = 8;
-
 /// A file that is still being written is looked at again after this.
 const STILL_CHANGING_DELAY: Duration = Duration::from_secs(2);
 /// A file that could not be read (locked by another program) is looked at again after this.
@@ -50,24 +43,6 @@ const UNAVAILABLE_DELAY: Duration = Duration::from_secs(60);
 
 /// How often an idle runner looks for due work (new files, scheduled retries).
 const IDLE_POLL: Duration = Duration::from_secs(5);
-
-/// The configured number of parallel uploads; out-of-range or missing values give the default
-/// (Lymic: `get_upload_parallelism` / `validate_upload_parallelism`).
-pub async fn upload_parallelism(pool: &SqlitePool) -> usize {
-    settings::get::<i64>(pool, UPLOAD_PARALLELISM_SETTING)
-        .await
-        .ok()
-        .flatten()
-        .and_then(validate_upload_parallelism)
-        .unwrap_or(DEFAULT_UPLOAD_PARALLELISM)
-}
-
-pub fn validate_upload_parallelism(value: i64) -> Option<usize> {
-    let value = usize::try_from(value).ok()?;
-    (MIN_UPLOAD_PARALLELISM..=MAX_UPLOAD_PARALLELISM)
-        .contains(&value)
-        .then_some(value)
-}
 
 /// Everything a run needs. Cheap to clone; each worker holds a clone.
 #[derive(Clone)]
@@ -181,9 +156,9 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
     }
 }
 
-/// Runs one block with up to `upload_parallelism` files at once (Lymic's `upload_missing_units`:
-/// start until the limit, then start the next whenever one finishes). After an interruption no
-/// further file starts; the ones running finish.
+/// Runs one block, one Local File after the other. After an interruption, or once
+/// Synchronization is paused, no further file starts. Each file runs in its own task, so a file
+/// that has started finishes even when the run itself is dropped.
 async fn run_block(
     context: &QueueContext,
     progress: &ProgressTracker,
@@ -191,72 +166,61 @@ async fn run_block(
     block: Vec<LocalFile>,
     summary: &mut RunSummary,
 ) -> Result<Option<InstanceError>, sqlx::Error> {
-    let parallelism = upload_parallelism(&context.pool).await;
     let folders: HashMap<i64, String> = folders::get_folders(&context.pool)
         .await?
         .into_iter()
         .map(|folder| (folder.id, folder.path))
         .collect();
-    let mut pending = block.into_iter();
-    let mut running = tokio::task::JoinSet::new();
-    let mut interruption = None;
-    let mut database_error = None;
-    loop {
-        while interruption.is_none()
-            && database_error.is_none()
-            && !context.control.is_paused()
-            && running.len() < parallelism
-        {
-            let Some(file) = pending.next() else { break };
-            let Some(folder_path) = folders.get(&file.watched_folder_id).cloned() else {
-                // The folder was removed after the block was read; its rows are gone.
-                continue;
-            };
-            let context = context.clone();
-            let progress = progress.clone();
-            let tracked = context.control.track_file();
-            running.spawn(async move {
-                let _tracked = tracked;
-                progress.started(&file.relative_path);
-                let outcome = process_file(&context, mode, &folder_path, &file).await;
-                log_outcome(&folder_path, &file, &outcome);
-                let uploaded = match &outcome {
-                    Ok(FileOutcome::Processed(Processed::Synchronized { .. }, bytes)) => *bytes,
-                    _ => 0,
-                };
-                progress.finished(&file.relative_path, uploaded);
-                outcome
-            });
-        }
-        let Some(joined) = running.join_next().await else {
+    for file in block {
+        if context.control.is_paused() {
             break;
+        }
+        let Some(folder_path) = folders.get(&file.watched_folder_id).cloned() else {
+            // The folder was removed after the block was read; its rows are gone.
+            continue;
         };
-        let outcome = joined.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
-        match outcome {
-            Ok(FileOutcome::Processed(processed, _)) => {
-                summary.processed += 1;
-                match processed {
-                    Processed::Synchronized { .. } => summary.uploaded += 1,
-                    Processed::Duplicate { .. } => summary.duplicates += 1,
-                    Processed::Skipped => summary.skipped += 1,
-                    Processed::Failed { .. } => summary.failed += 1,
-                    Processed::Interrupted(error) => {
-                        summary.processed -= 1;
-                        interruption.get_or_insert(error);
-                    }
-                    Processed::FileChanged | Processed::Cancelled => summary.processed -= 1,
+        let task_context = context.clone();
+        let task_progress = progress.clone();
+        let tracked = context.control.track_file();
+        let outcome = tokio::spawn(async move {
+            let _tracked = tracked;
+            task_progress.started(&file.relative_path);
+            let outcome = process_file(&task_context, mode, &folder_path, &file).await;
+            log_outcome(&folder_path, &file, &outcome);
+            let uploaded = match &outcome {
+                Ok(FileOutcome::Processed(Processed::Synchronized { .. }, bytes)) => *bytes,
+                _ => 0,
+            };
+            task_progress.finished(&file.relative_path, uploaded);
+            outcome
+        })
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+        match outcome? {
+            FileOutcome::Processed(processed, _) => match processed {
+                Processed::Synchronized { .. } => {
+                    summary.processed += 1;
+                    summary.uploaded += 1;
                 }
-            }
-            Ok(FileOutcome::Deferred | FileOutcome::Forgotten | FileOutcome::Cancelled) => {}
-            Err(error) => {
-                database_error.get_or_insert(error);
-            }
+                Processed::Duplicate { .. } => {
+                    summary.processed += 1;
+                    summary.duplicates += 1;
+                }
+                Processed::Skipped => {
+                    summary.processed += 1;
+                    summary.skipped += 1;
+                }
+                Processed::Failed { .. } => {
+                    summary.processed += 1;
+                    summary.failed += 1;
+                }
+                Processed::Interrupted(error) => return Ok(Some(error)),
+                Processed::FileChanged | Processed::Cancelled => {}
+            },
+            FileOutcome::Deferred | FileOutcome::Forgotten | FileOutcome::Cancelled => {}
         }
     }
-    match database_error {
-        Some(error) => Err(error),
-        None => Ok(interruption),
-    }
+    Ok(None)
 }
 
 /// Hash -> decide -> process for one Local File.
@@ -505,7 +469,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{local_files::LocalFileState, test_pool, to_ms};
+    use crate::db::{local_files::LocalFileState, settings, test_pool, to_ms};
     use crate::instance::fake::{CallKind, FakeInstance};
     use crate::sync::progress::SyncProgress;
     use std::fs;
@@ -644,12 +608,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn two_hundred_files_become_two_hundred_documents_with_three_uploads_at_once() {
+    async fn two_hundred_files_become_two_hundred_documents_one_upload_at_a_time() {
         let fixture =
-            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(15)))
-                .await;
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(5))).await;
         fixture.add_many(200).await;
-        assert_eq!(upload_parallelism(&fixture.pool).await, 3);
 
         let outcome = run_until_idle(&fixture.context()).await.unwrap();
 
@@ -663,7 +625,7 @@ mod tests {
         );
         assert_eq!(fixture.fake.documents().len(), 200);
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 200);
-        assert_eq!(fixture.fake.most_uploads_in_flight(), 3);
+        assert_eq!(fixture.fake.most_uploads_in_flight(), 1);
         let rows = fixture.rows().await;
         assert!(rows
             .iter()
@@ -687,39 +649,6 @@ mod tests {
             RunOutcome::Idle(RunSummary::default())
         );
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 200);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn the_parallelism_setting_limits_concurrent_uploads() {
-        for (setting, expected) in [(1, 1), (8, 8)] {
-            let fixture =
-                Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(20)))
-                    .await;
-            settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &setting)
-                .await
-                .unwrap();
-            fixture.add_many(24).await;
-
-            run_until_idle(&fixture.context()).await.unwrap();
-
-            assert_eq!(fixture.fake.most_uploads_in_flight(), expected);
-            assert_eq!(fixture.fake.documents().len(), 24);
-        }
-    }
-
-    #[tokio::test]
-    async fn the_setting_falls_back_to_three_outside_one_to_eight() {
-        let pool = test_pool().await;
-        for (stored, expected) in [(0_i64, 3), (9, 3), (-1, 3), (1, 1), (8, 8), (5, 5)] {
-            settings::set(&pool, UPLOAD_PARALLELISM_SETTING, &stored)
-                .await
-                .unwrap();
-            assert_eq!(upload_parallelism(&pool).await, expected, "{stored}");
-        }
-        settings::set(&pool, UPLOAD_PARALLELISM_SETTING, "many")
-            .await
-            .unwrap();
-        assert_eq!(upload_parallelism(&pool).await, 3);
     }
 
     #[tokio::test]
@@ -780,9 +709,6 @@ mod tests {
     async fn an_interruption_stops_the_run_and_leaves_the_rest_pending() {
         let fixture = Fixture::new(FakeInstance::builtin()).await;
         fixture.add_many(10).await;
-        settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
-            .await
-            .unwrap();
         fixture
             .fake
             .fail_next(CallKind::Upload, InstanceError::Network("offline".into()));
@@ -882,9 +808,6 @@ mod tests {
         ] {
             let fixture = Fixture::new(FakeInstance::builtin()).await;
             fixture.add_many(5).await;
-            settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
-                .await
-                .unwrap();
             let before = fixture.outcomes().await;
             fixture.fake.fail_next(CallKind::Upload, error.clone());
 
@@ -1373,9 +1296,6 @@ mod tests {
                 message: None,
             },
         );
-        settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
-            .await
-            .unwrap();
         let service = fixture.spawn_service(status.clone());
 
         wait_for("sign-in required", Duration::from_secs(3), || {
@@ -1412,9 +1332,6 @@ mod tests {
                 retry_after_secs: Some(1),
             },
         );
-        settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
-            .await
-            .unwrap();
         let started = std::time::Instant::now();
         let service = fixture.spawn_service(status.clone());
 

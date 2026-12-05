@@ -1,6 +1,5 @@
 <script lang="ts">
   import ArrowLeft from "lucide-svelte/icons/arrow-left";
-  import Check from "lucide-svelte/icons/check";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import CircleX from "lucide-svelte/icons/circle-x";
   import ExternalLink from "lucide-svelte/icons/external-link";
@@ -12,12 +11,12 @@
   import Sun from "lucide-svelte/icons/sun";
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
-  import type { Account, AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
+  import type { Account, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
   import { type AboutController, displayUrl, REPOSITORY_URL } from "./about-controller.svelte";
   import type { UpdateController } from "../update/update-controller.svelte";
   import LicenseList from "./LicenseList.svelte";
   import SwitchRow from "./SwitchRow.svelte";
-  import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, MAX_PARALLELISM, MIN_PARALLELISM, THEME_OPTIONS } from "./preferences";
+  import { LANGUAGE_OPTIONS, THEME_OPTIONS } from "./preferences";
   import type { SettingsController } from "./settings-controller.svelte";
 
   let {
@@ -44,10 +43,6 @@
   const archiveMode = $derived(about.instance?.archiveMode ?? null);
 
   const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
-  const parallelismOptions = Array.from(
-    { length: MAX_PARALLELISM - MIN_PARALLELISM + 1 },
-    (_, index) => MIN_PARALLELISM + index,
-  );
 
   const segment =
     "relative flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-[0.83rem] font-medium text-muted transition-colors hover:text-fg has-[:checked]:bg-surface has-[:checked]:text-fg has-[:checked]:shadow-xs dark:has-[:checked]:bg-surface-3 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent";
@@ -175,59 +170,13 @@
           </div>
         </fieldset>
 
-        <fieldset class="p-4">
-          <legend class="label float-left mb-2 w-full">{$_("settings_accent")}</legend>
-          <div class="clear-both flex flex-wrap gap-2" data-testid="settings-accent">
-            {#each ACCENT_OPTIONS as value (value)}
-              <label
-                class="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface py-1.5 pr-3 pl-1.5 text-[0.83rem] font-medium text-muted transition-colors hover:text-fg has-[:checked]:border-accent has-[:checked]:text-fg has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent"
-                data-accent={value}
-              >
-                <input
-                  class="sr-only"
-                  type="radio"
-                  name="accent"
-                  {value}
-                  checked={controller.preferences.accent === value}
-                  onchange={() => controller.update({ accent: value as AccentSetting })}
-                />
-                <span class="grid size-6 place-items-center rounded-md bg-accent text-on-accent" aria-hidden="true">
-                  {#if controller.preferences.accent === value}
-                    <Check class="size-3.5" />
-                  {/if}
-                </span>
-                {$_(`settings_accent_${value}`)}
-              </label>
-            {/each}
-          </div>
-        </fieldset>
       </div>
     </section>
 
     <section class="mt-8" aria-labelledby="settings-sync">
       <h2 id="settings-sync" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_sync")}</h2>
       <div class="mt-3 rounded-xl border border-border bg-sheet shadow-card">
-        <fieldset class="p-4">
-          <legend class="label float-left mb-2 w-full">{$_("settings_parallelism")}</legend>
-          <div class="{group} clear-both grid-cols-8" data-testid="settings-parallelism">
-            {#each parallelismOptions as value (value)}
-              <label class="{segment} px-0 tabular-nums">
-                <input
-                  class="sr-only"
-                  type="radio"
-                  name="parallelism"
-                  {value}
-                  checked={controller.preferences.uploadParallelism === value}
-                  onchange={() => controller.update({ uploadParallelism: value })}
-                />
-                {value}
-              </label>
-            {/each}
-          </div>
-          <p class="hint mt-2">{$_("settings_parallelism_hint")}</p>
-        </fieldset>
         <SwitchRow
-          class="border-t border-border"
           id="settings-start-with-system"
           title={$_("settings_start_with_system")}
           hint={$_("settings_start_with_system_hint")}
