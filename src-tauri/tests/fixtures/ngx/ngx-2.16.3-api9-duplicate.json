@@ -1,0 +1,80 @@
+{
+  "server": "ngx-2.16.3-api9",
+  "paperless_ngx_version": "2.16.3",
+  "x_api_version": "9",
+  "requested_api_version": 9,
+  "recorded": "2026-12-05",
+  "scenario": "duplicate",
+  "note": "The same PDF uploaded again under another name.",
+  "exchanges": [
+    {
+      "request": "POST /api/documents/post_document/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": "4cc6af87-57b9-40eb-907c-4ea6ff7c6527",
+      "request_note": "multipart field 'document' only, no metadata"
+    },
+    {
+      "request": "GET /api/tasks/?task_id=4cc6af87-57b9-40eb-907c-4ea6ff7c6527",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": [
+        {
+          "id": 5,
+          "task_id": "4cc6af87-57b9-40eb-907c-4ea6ff7c6527",
+          "task_name": "consume_file",
+          "task_file_name": "invoice-again.pdf",
+          "date_created": "2026-12-05T19:42:55.072207Z",
+          "date_done": "2026-12-05T19:42:55.540087Z",
+          "type": "auto_task",
+          "status": "FAILURE",
+          "result": "invoice-again.pdf: Not consuming invoice-again.pdf: It is a duplicate of invoice-original (#2).",
+          "acknowledged": false,
+          "related_document": "2",
+          "owner": 3
+        }
+      ]
+    },
+    {
+      "request": "GET /api/documents/2/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": {
+        "id": 2,
+        "correspondent": null,
+        "document_type": null,
+        "storage_path": null,
+        "title": "invoice-original",
+        "content": "Fixture original ngx-2.16.3-api9 5f590f61",
+        "tags": [],
+        "created": "2026-12-05",
+        "created_date": "2026-12-05",
+        "modified": "2026-12-05T19:42:54.944837Z",
+        "added": "2026-12-05T19:42:54.868083Z",
+        "deleted_at": null,
+        "archive_serial_number": null,
+        "original_file_name": "invoice-original.pdf",
+        "archived_file_name": "2026-12-05 invoice-original.pdf",
+        "owner": 3,
+        "user_can_change": true,
+        "is_shared_by_requester": false,
+        "notes": [],
+        "custom_fields": [],
+        "page_count": 1,
+        "mime_type": "application/pdf"
+      }
+    }
+  ]
+}

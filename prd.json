@@ -68,8 +68,8 @@
         "Tests pass"
       ],
       "priority": 4,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Fixtures recorded from throwaway Docker servers: Paperless-ngx 2.16.3 (API 9), 3.5.1 (API 10), 3.5.1 with PAPERLESS_CONSUMER_DELETE_DUPLICATES. 3.x flags a kept Duplicate only on the new Document (duplicate_documents), not in the task, so upload_outcome fetches the Document on API 10. Client also verified end-to-end against all three servers (ignored test real_server_upload_and_duplicate)."
     },
     {
       "id": "US-005",

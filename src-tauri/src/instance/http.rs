@@ -311,7 +311,7 @@ fn first_result(answer: UploadAnswer) -> Result<UploadResult, InstanceError> {
 /// The file at `path` as a multipart part named `filename`, streamed from disk with its length.
 /// A non-ASCII name is sent as raw UTF-8 in `filename="…"`, which @fastify/busboy (the Instance's
 /// multipart parser) decodes as UTF-8.
-async fn file_part(path: &Path, filename: &str) -> Result<Part, InstanceError> {
+pub(super) async fn file_part(path: &Path, filename: &str) -> Result<Part, InstanceError> {
     let part = Part::file(path).await.map_err(|error| {
         InstanceError::Other(format!("cannot read {}: {error}", path.display()))
     })?;

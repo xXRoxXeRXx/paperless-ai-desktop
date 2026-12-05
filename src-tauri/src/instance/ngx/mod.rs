@@ -9,8 +9,11 @@
 //!   its own version (`X-Version`). Paperless-ngx sends both only to an authenticated request.
 //!   Every later request asks for `Accept: application/json; version=<min(server, 10)>`. Below
 //!   API 9 (Paperless-ngx 2.16) the client refuses with [`InstanceError::NgxVersionTooOld`].
+//! - Uploads and their outcome: [`tasks`].
 //! - The signed-in user comes from `GET /api/ui_settings/` → `user` (id, username, first and last
 //!   name): `/api/profile/` names no user id.
+
+mod tasks;
 
 use super::http::{build_http_client, network_error};
 use super::InstanceError;
@@ -250,6 +253,16 @@ fn map_status(
             message: detail,
         },
         StatusCode::NOT_FOUND => InstanceError::NotFound,
+        // `post_document/` refuses a file it will never consume: `{"document": ["File type … not
+        // supported"]}`. Too large for the server is just as final.
+        StatusCode::BAD_REQUEST if document_errors(body).is_some() => {
+            InstanceError::UnsupportedFile {
+                reason: document_errors(body).unwrap_or_default(),
+            }
+        }
+        StatusCode::PAYLOAD_TOO_LARGE => InstanceError::UnsupportedFile {
+            reason: status.to_string(),
+        },
         StatusCode::TOO_MANY_REQUESTS => InstanceError::RateLimited { retry_after_secs },
         StatusCode::NOT_ACCEPTABLE => InstanceError::Other(format!(
             "Paperless-ngx does not offer the requested API version{}",
@@ -265,6 +278,18 @@ fn map_status(
         }
         status => InstanceError::Other(detail.unwrap_or_else(|| status.to_string())),
     }
+}
+
+/// The field errors of `document` in a Django REST framework 400, joined.
+fn document_errors(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let messages: Vec<&str> = value
+        .get("document")?
+        .as_array()?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    (!messages.is_empty()).then(|| messages.join(" "))
 }
 
 /// Whether a 400 comes from Django's host check rather than from the API. With `DEBUG` on, Django

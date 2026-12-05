@@ -1,0 +1,116 @@
+{
+  "server": "ngx-3.5.1-api10-delete-duplicates",
+  "paperless_ngx_version": "3.5.1",
+  "x_api_version": "10",
+  "requested_api_version": 10,
+  "recorded": "2026-12-05",
+  "scenario": "stored",
+  "note": "A new PDF: upload, a pending/started poll if one was seen, the final task.",
+  "exchanges": [
+    {
+      "request": "POST /api/documents/post_document/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": "c17ccf98-bcc5-44ef-bfd3-0a9dbf34f925",
+      "request_note": "multipart field 'document' only, no metadata"
+    },
+    {
+      "request": "GET /api/tasks/?task_id=c17ccf98-bcc5-44ef-bfd3-0a9dbf34f925",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 2,
+            "task_id": "c17ccf98-bcc5-44ef-bfd3-0a9dbf34f925",
+            "task_type": "consume_file",
+            "task_type_display": "Consume File",
+            "trigger_source": "api_upload",
+            "trigger_source_display": "API Upload",
+            "status": "pending",
+            "status_display": "Pending",
+            "date_created": "2026-12-05T19:43:12.494336Z",
+            "date_started": null,
+            "date_done": null,
+            "duration_seconds": null,
+            "wait_time_seconds": null,
+            "input_data": {
+              "filename": "invoice-original.pdf",
+              "mime_type": "application/pdf",
+              "overrides": {
+                "filename": "invoice-original.pdf",
+                "owner_id": 2,
+                "skip_asn_if_exists": false,
+                "remote_ocr": false
+              }
+            },
+            "result_data": null,
+            "related_document_ids": [],
+            "acknowledged": false,
+            "owner": 2
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/tasks/?task_id=c17ccf98-bcc5-44ef-bfd3-0a9dbf34f925",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 2,
+            "task_id": "c17ccf98-bcc5-44ef-bfd3-0a9dbf34f925",
+            "task_type": "consume_file",
+            "task_type_display": "Consume File",
+            "trigger_source": "api_upload",
+            "trigger_source_display": "API Upload",
+            "status": "success",
+            "status_display": "Success",
+            "date_created": "2026-12-05T19:43:12.494336Z",
+            "date_started": "2026-12-05T19:43:12.508825Z",
+            "date_done": "2026-12-05T19:43:14.921768Z",
+            "duration_seconds": 2.412943,
+            "wait_time_seconds": 0.014489,
+            "input_data": {
+              "filename": "invoice-original.pdf",
+              "mime_type": "application/pdf",
+              "overrides": {
+                "filename": "invoice-original.pdf",
+                "owner_id": 2,
+                "skip_asn_if_exists": false,
+                "remote_ocr": false
+              }
+            },
+            "result_data": {
+              "document_id": 2
+            },
+            "related_document_ids": [
+              2
+            ],
+            "acknowledged": false,
+            "owner": 2
+          }
+        ]
+      }
+    }
+  ]
+}

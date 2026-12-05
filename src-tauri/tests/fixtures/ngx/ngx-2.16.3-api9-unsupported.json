@@ -1,0 +1,26 @@
+{
+  "server": "ngx-2.16.3-api9",
+  "paperless_ngx_version": "2.16.3",
+  "x_api_version": "9",
+  "requested_api_version": 9,
+  "recorded": "2026-12-05",
+  "scenario": "unsupported",
+  "note": "A file type Paperless-ngx does not consume, refused at upload.",
+  "exchanges": [
+    {
+      "request": "POST /api/documents/post_document/",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": {
+        "document": [
+          "File type application/octet-stream not supported"
+        ]
+      },
+      "request_note": "multipart field 'document' only, no metadata"
+    }
+  ]
+}

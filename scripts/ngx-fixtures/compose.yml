@@ -1,0 +1,31 @@
+# Throwaway Paperless-ngx servers for recording API fixtures (US-004). Bound to 127.0.0.1 only.
+name: pad-ngx-fixtures
+services:
+  redis:
+    image: docker.io/library/redis:7
+  ngx2:
+    image: ghcr.io/paperless-ngx/paperless-ngx:2.16.3
+    depends_on: [redis]
+    ports: ["127.0.0.1:18216:8000"]
+    environment: &env
+      PAPERLESS_REDIS: redis://redis:6379/0
+      PAPERLESS_ADMIN_USER: admin
+      PAPERLESS_ADMIN_PASSWORD: fixture-only-password
+      PAPERLESS_SECRET_KEY: fixture-only-secret
+      PAPERLESS_OCR_LANGUAGE: eng
+      PAPERLESS_TIME_ZONE: UTC
+  ngx3:
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1
+    depends_on: [redis]
+    ports: ["127.0.0.1:18351:8000"]
+    environment:
+      <<: *env
+      PAPERLESS_REDIS: redis://redis:6379/1
+  ngx3del:
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1
+    depends_on: [redis]
+    ports: ["127.0.0.1:18352:8000"]
+    environment:
+      <<: *env
+      PAPERLESS_REDIS: redis://redis:6379/2
+      PAPERLESS_CONSUMER_DELETE_DUPLICATES: "true"

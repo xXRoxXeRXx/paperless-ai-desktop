@@ -1,0 +1,72 @@
+{
+  "server": "ngx-2.16.3-api9",
+  "paperless_ngx_version": "2.16.3",
+  "x_api_version": "9",
+  "requested_api_version": 9,
+  "recorded": "2026-12-05",
+  "scenario": "stored",
+  "note": "A new PDF: upload, a pending/started poll if one was seen, the final task.",
+  "exchanges": [
+    {
+      "request": "POST /api/documents/post_document/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": "453c37f5-e78d-413a-95a4-808841d6627d",
+      "request_note": "multipart field 'document' only, no metadata"
+    },
+    {
+      "request": "GET /api/tasks/?task_id=453c37f5-e78d-413a-95a4-808841d6627d",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": [
+        {
+          "id": 4,
+          "task_id": "453c37f5-e78d-413a-95a4-808841d6627d",
+          "task_name": "consume_file",
+          "task_file_name": "invoice-original.pdf",
+          "date_created": "2026-12-05T19:42:52.949271Z",
+          "date_done": null,
+          "type": "auto_task",
+          "status": "PENDING",
+          "result": null,
+          "acknowledged": false,
+          "related_document": null,
+          "owner": 3
+        }
+      ]
+    },
+    {
+      "request": "GET /api/tasks/?task_id=453c37f5-e78d-413a-95a4-808841d6627d",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "9",
+        "x-version": "2.16.3"
+      },
+      "body": [
+        {
+          "id": 4,
+          "task_id": "453c37f5-e78d-413a-95a4-808841d6627d",
+          "task_name": "consume_file",
+          "task_file_name": "invoice-original.pdf",
+          "date_created": "2026-12-05T19:42:52.949271Z",
+          "date_done": "2026-12-05T19:42:54.964226Z",
+          "type": "auto_task",
+          "status": "SUCCESS",
+          "result": "Success. New document id 2 created",
+          "acknowledged": false,
+          "related_document": "2",
+          "owner": 3
+        }
+      ]
+    }
+  ]
+}

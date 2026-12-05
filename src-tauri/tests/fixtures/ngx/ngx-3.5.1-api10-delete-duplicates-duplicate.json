@@ -1,0 +1,116 @@
+{
+  "server": "ngx-3.5.1-api10-delete-duplicates",
+  "paperless_ngx_version": "3.5.1",
+  "x_api_version": "10",
+  "requested_api_version": 10,
+  "recorded": "2026-12-05",
+  "scenario": "duplicate",
+  "note": "The same PDF uploaded again under another name.",
+  "exchanges": [
+    {
+      "request": "POST /api/documents/post_document/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": "b25aa208-fae4-4c9c-9e1c-9212a3fea0b8",
+      "request_note": "multipart field 'document' only, no metadata"
+    },
+    {
+      "request": "GET /api/tasks/?task_id=b25aa208-fae4-4c9c-9e1c-9212a3fea0b8",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 3,
+            "task_id": "b25aa208-fae4-4c9c-9e1c-9212a3fea0b8",
+            "task_type": "consume_file",
+            "task_type_display": "Consume File",
+            "trigger_source": "api_upload",
+            "trigger_source_display": "API Upload",
+            "status": "failure",
+            "status_display": "Failure",
+            "date_created": "2026-12-05T19:43:15.214614Z",
+            "date_started": "2026-12-05T19:43:15.527943Z",
+            "date_done": "2026-12-05T19:43:15.630481Z",
+            "duration_seconds": 0.102538,
+            "wait_time_seconds": 0.313329,
+            "input_data": {
+              "filename": "invoice-again.pdf",
+              "mime_type": "application/pdf",
+              "overrides": {
+                "filename": "invoice-again.pdf",
+                "owner_id": 2,
+                "skip_asn_if_exists": false,
+                "remote_ocr": false
+              }
+            },
+            "result_data": {
+              "duplicate_of": 2,
+              "duplicate_in_trash": false
+            },
+            "related_document_ids": [
+              2
+            ],
+            "acknowledged": false,
+            "owner": 2
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/documents/2/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "id": 2,
+        "correspondent": null,
+        "document_type": null,
+        "storage_path": null,
+        "title": "invoice-original",
+        "content": "Fixture original ngx-3.5.1-api10-delete-duplicates c9",
+        "tags": [],
+        "created": "2026-12-05",
+        "created_date": "2026-12-05",
+        "modified": "2026-12-05T19:43:14.882929Z",
+        "added": "2026-12-05T19:43:14.754686Z",
+        "deleted_at": null,
+        "archive_serial_number": null,
+        "original_file_name": "invoice-original.pdf",
+        "archived_file_name": null,
+        "duplicate_documents": [],
+        "owner": 2,
+        "user_can_change": true,
+        "is_shared_by_requester": false,
+        "notes": [],
+        "custom_fields": [],
+        "page_count": 1,
+        "mime_type": "application/pdf",
+        "root_document": null,
+        "versions": [
+          {
+            "id": 2,
+            "added": "2026-12-05T19:43:14.754686Z",
+            "version_label": null,
+            "checksum": "48d2def6c9b5c2618273f2e48d8bf742f1f7137c6242d758f6bfa500ce4bfb6f",
+            "is_root": true
+          }
+        ]
+      }
+    }
+  ]
+}
