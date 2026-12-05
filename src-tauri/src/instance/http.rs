@@ -54,13 +54,7 @@ impl HttpInstanceClient {
     /// A client for the Instance at `base_url` (e.g. `https://paperless.example`), using `api_key`
     /// when one is given.
     pub fn new(base_url: &str, api_key: Option<String>) -> Result<Self, InstanceError> {
-        let http = reqwest::Client::builder()
-            .user_agent(user_agent())
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|error| InstanceError::Other(format!("HTTP client: {error}")))?;
+        let http = build_http_client()?;
         Ok(HttpInstanceClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: RwLock::new(api_key),
@@ -135,6 +129,18 @@ fn user_agent() -> String {
     format!("Paperless-AI-Desktop/{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The reqwest client both kinds of Instance use: rustls with the platform verifier, no
+/// redirects (a credential must not follow them elsewhere), the app's User-Agent.
+pub(super) fn build_http_client() -> Result<reqwest::Client, InstanceError> {
+    reqwest::Client::builder()
+        .user_agent(user_agent())
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| InstanceError::Other(format!("HTTP client: {error}")))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TokenRequest<'a> {
@@ -206,7 +212,7 @@ async fn send(request: RequestBuilder) -> Result<Response, InstanceError> {
     }
 }
 
-fn network_error(error: reqwest::Error) -> InstanceError {
+pub(super) fn network_error(error: reqwest::Error) -> InstanceError {
     // reqwest errors name the URL but never headers, so the API Key cannot leak through them.
     InstanceError::Network(error.without_url().to_string())
 }

@@ -52,8 +52,8 @@
         "Tests pass"
       ],
       "priority": 3,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Verified against paperless-ngx main (2026-12-03): X-Api-Version/X-Version only on authenticated answers; user id from GET /api/ui_settings/ (profile has no id). Django host check answers a plain HTML Bad Request (400) in production; the host error is detected from that page or from the DEBUG text."
     },
     {
       "id": "US-004",

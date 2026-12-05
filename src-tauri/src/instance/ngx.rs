@@ -1,0 +1,595 @@
+//! The reqwest client for a Paperless-ngx Instance's own REST API (ADR-0004).
+//!
+//! - The API Token goes in `Authorization: Token <token>`, marked sensitive so it never shows in
+//!   `Debug` output. The log gets the method, path and status of each request (debug), never
+//!   headers, query strings or bodies.
+//! - Same reqwest setup as the Paperless-AI client: rustls with the platform verifier, no
+//!   redirects, `User-Agent: Paperless-AI-Desktop/<version>`.
+//! - API version: the first request reads the server's highest API version (`X-Api-Version`) and
+//!   its own version (`X-Version`). Paperless-ngx sends both only to an authenticated request.
+//!   Every later request asks for `Accept: application/json; version=<min(server, 10)>`. Below
+//!   API 9 (Paperless-ngx 2.16) the client refuses with [`InstanceError::NgxVersionTooOld`].
+//! - The signed-in user comes from `GET /api/ui_settings/` → `user` (id, username, first and last
+//!   name): `/api/profile/` names no user id.
+
+use super::http::{build_http_client, network_error};
+use super::InstanceError;
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, RETRY_AFTER};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use tokio::sync::OnceCell;
+
+/// The oldest API version the client works with: Paperless-ngx 2.16.
+pub const MIN_API_VERSION: u32 = 9;
+
+/// The newest API version the client knows: Paperless-ngx 3.0. A newer server is asked for this.
+pub const MAX_API_VERSION: u32 = 10;
+
+/// The server's highest API version, as Paperless-ngx names it in every authenticated answer.
+const API_VERSION_HEADER: &str = "x-api-version";
+
+/// The Paperless-ngx version, e.g. `2.16.3`.
+const SERVER_VERSION_HEADER: &str = "x-version";
+
+/// The path of the first request, which also reads the API version.
+const UI_SETTINGS_PATH: &str = "/api/ui_settings/";
+
+/// What the client agreed on with the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NgxServer {
+    /// The API version every request asks for: the server's highest, at most [`MAX_API_VERSION`].
+    pub api_version: u32,
+    /// The server's highest API version (`X-Api-Version`).
+    pub server_api_version: u32,
+    /// The Paperless-ngx version (`X-Version`), when the server sent it.
+    pub version: Option<String>,
+}
+
+/// The user the API Token belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NgxUser {
+    pub id: i64,
+    pub username: String,
+    /// First and last name, when the user has either; otherwise `None`.
+    pub display_name: Option<String>,
+}
+
+pub struct NgxInstanceClient {
+    base_url: String,
+    /// The host name of `base_url`, for the `PAPERLESS_ALLOWED_HOSTS` hint.
+    host: String,
+    authorization: HeaderValue,
+    http: reqwest::Client,
+    server: OnceCell<NgxServer>,
+}
+
+impl std::fmt::Debug for NgxInstanceClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NgxInstanceClient")
+            .field("base_url", &self.base_url)
+            .field("api_token", &"<redacted>")
+            .field("server", &self.server.get())
+            .finish()
+    }
+}
+
+impl NgxInstanceClient {
+    /// A client for the Paperless-ngx server at `base_url` (e.g. `https://paperless.example`),
+    /// authenticated with `api_token`. Makes no request yet.
+    pub fn new(base_url: &str, api_token: &str) -> Result<Self, InstanceError> {
+        let base_url = base_url.trim_end_matches('/').to_owned();
+        let host = url::Url::parse(&base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .ok_or_else(|| InstanceError::Other(format!("not an address: {base_url}")))?;
+        let mut authorization = HeaderValue::from_str(&format!("Token {}", api_token.trim()))
+            .map_err(|_| {
+                InstanceError::Other("the API Token contains invalid characters".to_owned())
+            })?;
+        authorization.set_sensitive(true);
+        Ok(NgxInstanceClient {
+            base_url,
+            host,
+            authorization,
+            http: build_http_client()?,
+            server: OnceCell::new(),
+        })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// The API version agreed on, once a request has been made.
+    pub fn api_version(&self) -> Option<u32> {
+        self.server.get().map(|server| server.api_version)
+    }
+
+    /// Asks the server for its API version (once; later calls answer from memory) and checks it.
+    pub async fn connect(&self) -> Result<NgxServer, InstanceError> {
+        self.server
+            .get_or_try_init(|| self.negotiate())
+            .await
+            .cloned()
+    }
+
+    /// The user the API Token belongs to.
+    pub async fn current_user(&self) -> Result<NgxUser, InstanceError> {
+        let answer: UiSettingsAnswer = self
+            .send_json(self.request(Method::GET, UI_SETTINGS_PATH).await?)
+            .await?;
+        Ok(answer.user.into())
+    }
+
+    /// A request to `path` with the API Token and the agreed API version.
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<RequestBuilder, InstanceError> {
+        let server = self.connect().await?;
+        let accept =
+            HeaderValue::from_str(&format!("application/json; version={}", server.api_version))
+                .expect("an API version is a number");
+        Ok(self.unversioned(method, path).header(ACCEPT, accept))
+    }
+
+    fn unversioned(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.base_url))
+            .header(AUTHORIZATION, self.authorization.clone())
+    }
+
+    async fn negotiate(&self) -> Result<NgxServer, InstanceError> {
+        // Without a version the server answers in its default one; only the headers matter here.
+        let request = self
+            .unversioned(Method::GET, UI_SETTINGS_PATH)
+            .header(ACCEPT, "application/json");
+        let response = self.send(request).await?;
+        server_from_headers(response.headers())
+    }
+
+    /// Sends `request` and decodes a JSON answer, or maps the failure.
+    pub(crate) async fn send_json<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, InstanceError> {
+        self.send(request).await?.json::<T>().await.map_err(|_| {
+            InstanceError::Other("Paperless-ngx sent an answer the app cannot read".into())
+        })
+    }
+
+    /// Sends `request` and returns the response if its status is 2xx.
+    pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response, InstanceError> {
+        let (http, request) = request.build_split();
+        let request = request.map_err(network_error)?;
+        let method = request.method().clone();
+        let path = request.url().path().to_owned();
+        let response = match http.execute(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                let error = network_error(error);
+                log::debug!("{method} {path} -> {error}");
+                return Err(error);
+            }
+        };
+        log::debug!("{method} {path} -> {}", response.status().as_u16());
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(self.status_error(response).await)
+        }
+    }
+
+    async fn status_error(&self, response: Response) -> InstanceError {
+        let status = response.status();
+        let retry_after_secs = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let body = response.text().await.unwrap_or_default();
+        map_status(status, &body, retry_after_secs, &self.host)
+    }
+}
+
+/// The agreed version from the headers of an authenticated answer.
+fn server_from_headers(headers: &HeaderMap) -> Result<NgxServer, InstanceError> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let version = header(SERVER_VERSION_HEADER);
+    let server_api_version = header(API_VERSION_HEADER)
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| {
+            InstanceError::Other("the server did not report a Paperless-ngx API version".to_owned())
+        })?;
+    if server_api_version < MIN_API_VERSION {
+        return Err(InstanceError::NgxVersionTooOld {
+            api_version: server_api_version,
+            version,
+        });
+    }
+    Ok(NgxServer {
+        api_version: server_api_version.min(MAX_API_VERSION),
+        server_api_version,
+        version,
+    })
+}
+
+/// Django REST framework's error body: `{"detail": "..."}`.
+#[derive(Deserialize)]
+struct DetailBody {
+    detail: Option<String>,
+}
+
+fn map_status(
+    status: StatusCode,
+    body: &str,
+    retry_after_secs: Option<u64>,
+    host: &str,
+) -> InstanceError {
+    let detail = serde_json::from_str::<DetailBody>(body)
+        .ok()
+        .and_then(|body| body.detail);
+    match status {
+        StatusCode::BAD_REQUEST if is_host_refusal(body) => InstanceError::HostNotAllowed {
+            host: host.to_owned(),
+        },
+        StatusCode::UNAUTHORIZED => InstanceError::Unauthorized {
+            code: None,
+            message: detail,
+        },
+        StatusCode::FORBIDDEN => InstanceError::Forbidden {
+            code: None,
+            message: detail,
+        },
+        StatusCode::NOT_FOUND => InstanceError::NotFound,
+        StatusCode::TOO_MANY_REQUESTS => InstanceError::RateLimited { retry_after_secs },
+        StatusCode::NOT_ACCEPTABLE => InstanceError::Other(format!(
+            "Paperless-ngx does not offer the requested API version{}",
+            detail
+                .map(|detail| format!(": {detail}"))
+                .unwrap_or_default()
+        )),
+        status if status.is_server_error() => InstanceError::Server {
+            status: status.as_u16(),
+        },
+        status if status.is_redirection() => {
+            InstanceError::Other(format!("Paperless-ngx redirected the request ({status})"))
+        }
+        status => InstanceError::Other(detail.unwrap_or_else(|| status.to_string())),
+    }
+}
+
+/// Whether a 400 comes from Django's host check rather than from the API. With `DEBUG` on, Django
+/// names `HTTP_HOST` and `ALLOWED_HOSTS`; in production it answers only its plain "Bad Request
+/// (400)" page, while the API's own 400s are JSON.
+fn is_host_refusal(body: &str) -> bool {
+    if body.contains("HTTP_HOST") || body.contains("ALLOWED_HOSTS") {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(body).is_err() && body.contains("Bad Request (400)")
+}
+
+/// `GET /api/ui_settings/`, only the part the client reads.
+#[derive(Deserialize)]
+struct UiSettingsAnswer {
+    user: UiSettingsUser,
+}
+
+#[derive(Deserialize)]
+struct UiSettingsUser {
+    id: i64,
+    username: String,
+    #[serde(default)]
+    first_name: Option<String>,
+    #[serde(default)]
+    last_name: Option<String>,
+}
+
+impl From<UiSettingsUser> for NgxUser {
+    fn from(user: UiSettingsUser) -> Self {
+        let name = [user.first_name, user.last_name]
+            .into_iter()
+            .flatten()
+            .map(|part| part.trim().to_owned())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        NgxUser {
+            id: user.id,
+            username: user.username,
+            display_name: (!name.is_empty()).then_some(name),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A Paperless-ngx server reporting API `api` and version `version` on every authenticated
+    /// answer, with `user` as the `ui_settings` user.
+    async fn server(api: &str, version: &str, user: serde_json::Value) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(UI_SETTINGS_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("X-Api-Version", api)
+                    .insert_header("X-Version", version)
+                    .set_body_json(json!({
+                        "user": user,
+                        "settings": {"version": version, "app_title": null},
+                        "permissions": ["view_document", "add_document"]
+                    })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn anna() -> serde_json::Value {
+        json!({"id": 3, "username": "anna", "is_staff": false, "is_superuser": false,
+               "groups": [1], "first_name": "Anna", "last_name": "Schmidt"})
+    }
+
+    fn client(server: &MockServer) -> NgxInstanceClient {
+        NgxInstanceClient::new(&format!("{}/", server.uri()), TOKEN).unwrap()
+    }
+
+    fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+        request
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    async fn requests(server: &MockServer) -> Vec<Request> {
+        server.received_requests().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn api_9_server_is_asked_for_version_9() {
+        let server = server("9", "2.16.3", anna()).await;
+        let client = client(&server);
+        assert_eq!(client.api_version(), None);
+
+        let user = client.current_user().await.unwrap();
+
+        assert_eq!(
+            user,
+            NgxUser {
+                id: 3,
+                username: "anna".into(),
+                display_name: Some("Anna Schmidt".into())
+            }
+        );
+        assert_eq!(
+            client.connect().await.unwrap(),
+            NgxServer {
+                api_version: 9,
+                server_api_version: 9,
+                version: Some("2.16.3".into())
+            }
+        );
+        assert_eq!(client.api_version(), Some(9));
+        let requests = requests(&server).await;
+        assert_eq!(requests.len(), 2, "one probe, then the versioned request");
+        assert_eq!(header(&requests[0], "accept"), Some("application/json"));
+        assert_eq!(
+            header(&requests[1], "accept"),
+            Some("application/json; version=9")
+        );
+    }
+
+    #[tokio::test]
+    async fn api_10_server_is_asked_for_version_10() {
+        let server = server("10", "3.0.1", anna()).await;
+        let client = client(&server);
+        client.current_user().await.unwrap();
+        client.current_user().await.unwrap();
+        assert_eq!(client.api_version(), Some(10));
+        let requests = requests(&server).await;
+        assert_eq!(requests.len(), 3, "the version is read only once");
+        assert!(requests[1..]
+            .iter()
+            .all(|request| header(request, "accept") == Some("application/json; version=10")));
+    }
+
+    #[tokio::test]
+    async fn a_newer_server_is_asked_for_the_newest_known_version() {
+        let server = server("12", "3.9.0", anna()).await;
+        let client = client(&server);
+        let agreed = client.connect().await.unwrap();
+        assert_eq!(agreed.api_version, MAX_API_VERSION);
+        assert_eq!(agreed.server_api_version, 12);
+    }
+
+    #[tokio::test]
+    async fn every_request_sends_the_token_and_the_user_agent() {
+        let server = server("10", "3.0.1", anna()).await;
+        client(&server).current_user().await.unwrap();
+        for request in requests(&server).await {
+            assert_eq!(
+                header(&request, "authorization"),
+                Some(format!("Token {TOKEN}").as_str())
+            );
+            assert_eq!(
+                header(&request, "user-agent"),
+                Some(format!("Paperless-AI-Desktop/{}", env!("CARGO_PKG_VERSION")).as_str())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn below_api_9_is_too_old() {
+        let server = server("8", "2.15.3", anna()).await;
+        let client = client(&server);
+        let error = client.current_user().await.unwrap_err();
+        assert_eq!(
+            error,
+            InstanceError::NgxVersionTooOld {
+                api_version: 8,
+                version: Some("2.15.3".into())
+            }
+        );
+        assert!(error.to_string().contains("2.16 or newer"), "{error}");
+        assert_eq!(requests(&server).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_api_version_is_not_paperless_ngx() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user": {}})))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client(&server).connect().await,
+            Err(InstanceError::Other(message)) if message.contains("API version")
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_without_a_name_has_no_display_name() {
+        let server = server(
+            "9",
+            "2.16.0",
+            json!({"id": 7, "username": "scanner", "is_staff": false, "is_superuser": false,
+                   "groups": []}),
+        )
+        .await;
+        let user = client(&server).current_user().await.unwrap();
+        assert_eq!(user.id, 7);
+        assert_eq!(user.display_name, None);
+    }
+
+    /// A server answering every request with `response`.
+    async fn answering(response: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn statuses_map_to_errors() {
+        let cases = [
+            (
+                ResponseTemplate::new(401).set_body_json(json!({"detail": "Invalid token."})),
+                InstanceError::Unauthorized {
+                    code: None,
+                    message: Some("Invalid token.".into()),
+                },
+            ),
+            (
+                ResponseTemplate::new(403).set_body_json(
+                    json!({"detail": "You do not have permission to perform this action."}),
+                ),
+                InstanceError::Forbidden {
+                    code: None,
+                    message: Some("You do not have permission to perform this action.".into()),
+                },
+            ),
+            (ResponseTemplate::new(404), InstanceError::NotFound),
+            (
+                ResponseTemplate::new(502),
+                InstanceError::Server { status: 502 },
+            ),
+            (
+                ResponseTemplate::new(429).insert_header("Retry-After", "30"),
+                InstanceError::RateLimited {
+                    retry_after_secs: Some(30),
+                },
+            ),
+        ];
+        for (response, expected) in cases {
+            let server = answering(response).await;
+            assert_eq!(client(&server).current_user().await, Err(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn django_host_check_gives_the_allowed_hosts_hint() {
+        let production = ResponseTemplate::new(400)
+            .insert_header("Content-Type", "text/html")
+            .set_body_string("<!doctype html>\n<html lang=\"en\">\n<head>\n  <title>Bad Request (400)</title>\n</head>\n<body>\n  <h1>Bad Request (400)</h1><p></p>\n</body>\n</html>\n");
+        let debug = ResponseTemplate::new(400).set_body_string(
+            "Invalid HTTP_HOST header: 'paperless.home'. You may need to add 'paperless.home' to ALLOWED_HOSTS.",
+        );
+        for response in [production, debug] {
+            let server = answering(response).await;
+            let error = client(&server).connect().await.unwrap_err();
+            assert_eq!(
+                error,
+                InstanceError::HostNotAllowed {
+                    host: "127.0.0.1".into()
+                }
+            );
+            assert!(error.to_string().contains("PAPERLESS_ALLOWED_HOSTS"));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_api_400_is_not_a_host_refusal() {
+        let server =
+            answering(ResponseTemplate::new(400).set_body_json(json!({"detail": "Invalid page."})))
+                .await;
+        assert_eq!(
+            client(&server).connect().await,
+            Err(InstanceError::Other("Invalid page.".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_is_a_network_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let client = NgxInstanceClient::new(&format!("http://127.0.0.1:{port}"), TOKEN).unwrap();
+        let error = client.connect().await.unwrap_err();
+        assert!(matches!(error, InstanceError::Network(_)), "{error:?}");
+        assert!(error.is_transient());
+        // A failed probe is tried again with the next request.
+        assert_eq!(client.api_version(), None);
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let server = answering(
+            ResponseTemplate::new(302).insert_header("Location", "https://elsewhere.example/"),
+        )
+        .await;
+        assert!(matches!(
+            client(&server).connect().await,
+            Err(InstanceError::Other(message)) if message.contains("redirected")
+        ));
+    }
+
+    #[test]
+    fn debug_output_hides_the_token() {
+        let client = NgxInstanceClient::new("https://paperless.example", TOKEN).unwrap();
+        let debug = format!("{client:?}");
+        assert!(!debug.contains(TOKEN), "{debug}");
+        assert!(client.authorization.is_sensitive());
+    }
+
+    #[test]
+    fn an_address_without_a_host_is_refused() {
+        assert!(NgxInstanceClient::new("not a url", TOKEN).is_err());
+    }
+}

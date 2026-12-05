@@ -36,6 +36,18 @@ pub enum InstanceError {
     /// The Instance runs a Paperless-AI version older than the minimum.
     #[error("Paperless-AI {found} is too old")]
     VersionTooOld { found: String },
+    /// The Paperless-ngx server speaks an API older than 9 (Paperless-ngx 2.16).
+    #[error("Paperless-ngx {} (API {api_version}) is too old: 2.16 or newer is required", .version.as_deref().unwrap_or("?"))]
+    NgxVersionTooOld {
+        api_version: u32,
+        version: Option<String>,
+    },
+    /// Paperless-ngx refused the host name of the address (HTTP 400, Django's host check): it is
+    /// missing from `PAPERLESS_ALLOWED_HOSTS` (enforced since Paperless-ngx 3.5).
+    #[error(
+        "Paperless-ngx does not accept the host name {host}: add it to PAPERLESS_ALLOWED_HOSTS"
+    )]
+    HostNotAllowed { host: String },
     /// Any other answer the client cannot use.
     #[error("{0}")]
     Other(String),

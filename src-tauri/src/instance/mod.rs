@@ -12,12 +12,14 @@ mod error;
 pub mod fake;
 pub mod http;
 mod kind;
+pub mod ngx;
 mod types;
 
 pub use error::InstanceError;
 pub use fake::FakeInstance;
 pub use http::HttpInstanceClient;
 pub use kind::InstanceKind;
+pub use ngx::NgxInstanceClient;
 pub use types::{
     ArchiveInfo, ArchiveMode, Capabilities, ChecksumKind, DocumentPage, DocumentRow, SessionInfo,
     SessionUser, SignInResult, UploadResult, UploadStatus,
