@@ -78,7 +78,7 @@ mod tests {
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Appearance {
         theme: String,
-        accent: Option<String>,
+        language: Option<String>,
     }
 
     #[tokio::test]
@@ -90,16 +90,16 @@ mod tests {
     #[tokio::test]
     async fn set_then_get_round_trips_typed_values() {
         let pool = test_pool().await;
-        set(&pool, "parallelism", &3u8).await.unwrap();
+        set(&pool, "count", &3u8).await.unwrap();
         set(&pool, "autostart", &true).await.unwrap();
         set(&pool, "language", "de").await.unwrap();
         let appearance = Appearance {
             theme: "dark".into(),
-            accent: None,
+            language: None,
         };
         set(&pool, "appearance", &appearance).await.unwrap();
 
-        assert_eq!(get::<u8>(&pool, "parallelism").await.unwrap(), Some(3));
+        assert_eq!(get::<u8>(&pool, "count").await.unwrap(), Some(3));
         assert_eq!(get::<bool>(&pool, "autostart").await.unwrap(), Some(true));
         assert_eq!(
             get::<String>(&pool, "language").await.unwrap().as_deref(),
@@ -114,9 +114,9 @@ mod tests {
     #[tokio::test]
     async fn set_replaces_an_earlier_value() {
         let pool = test_pool().await;
-        set(&pool, "parallelism", &3).await.unwrap();
-        set(&pool, "parallelism", &5).await.unwrap();
-        assert_eq!(get::<i64>(&pool, "parallelism").await.unwrap(), Some(5));
+        set(&pool, "count", &3).await.unwrap();
+        set(&pool, "count", &5).await.unwrap();
+        assert_eq!(get::<i64>(&pool, "count").await.unwrap(), Some(5));
     }
 
     #[tokio::test]
@@ -131,8 +131,8 @@ mod tests {
     #[tokio::test]
     async fn get_reports_a_value_of_another_type() {
         let pool = test_pool().await;
-        set(&pool, "parallelism", "three").await.unwrap();
-        let error = get::<u8>(&pool, "parallelism").await.unwrap_err();
-        assert!(matches!(error, SettingsError::Decode { ref key, .. } if key == "parallelism"));
+        set(&pool, "count", "three").await.unwrap();
+        let error = get::<u8>(&pool, "count").await.unwrap_err();
+        assert!(matches!(error, SettingsError::Decode { ref key, .. } if key == "count"));
     }
 }

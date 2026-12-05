@@ -9,8 +9,8 @@ export function uiLocaleFor(language: LanguageSetting, systemTag: string | null 
 }
 
 /**
- * The settings for language, theme, accent and upload parallelism. Every change applies at once
- * (svelte-i18n locale, `data-theme` / `data-accent` on <html>) and is then stored; when storing
+ * The settings for language, theme, start with the system and update checks. Every change applies
+ * at once (svelte-i18n locale, `data-theme` on <html>) and is then stored; when storing
  * fails, the previous value comes back. While the theme is `system`, it follows the OS.
  */
 export class SettingsController {
@@ -84,8 +84,8 @@ export class SettingsController {
   }
 
   apply(): void {
-    const { language, theme, accent } = this.preferences;
+    const { language, theme } = this.preferences;
     void locale.set(uiLocaleFor(language, getLocaleFromNavigator()));
-    if (this.#root) applyAppearance(this.#root, theme, accent, this.#media?.matches ?? false);
+    if (this.#root) applyAppearance(this.#root, theme, this.#media?.matches ?? false);
   }
 }

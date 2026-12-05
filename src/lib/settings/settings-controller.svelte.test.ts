@@ -43,14 +43,12 @@ describe("appearance helpers", () => {
     expect(effectiveTheme("dark", false)).toBe("dark");
   });
 
-  it("sets data-theme only for dark and data-accent only for non-iris", () => {
+  it("sets data-theme only for dark", () => {
     const element = root();
-    applyAppearance(element, "dark", "green", false);
+    applyAppearance(element, "dark", false);
     expect(element.dataset.theme).toBe("dark");
-    expect(element.dataset.accent).toBe("green");
-    applyAppearance(element, "light", "iris", true);
+    applyAppearance(element, "light", true);
     expect(element.hasAttribute("data-theme")).toBe(false);
-    expect(element.hasAttribute("data-accent")).toBe(false);
   });
 
   it("maps the language setting to a UI language", () => {
@@ -66,14 +64,13 @@ describe("SettingsController", () => {
     fakeDarkScheme(false);
     const element = root();
     const fake = new FakeDesktopAdapter({
-      preferences: { language: "de", theme: "dark", accent: "orange", uploadParallelism: 5, startWithSystem: true, checkForUpdates: true },
+      preferences: { language: "de", theme: "dark", startWithSystem: true, checkForUpdates: true },
     });
     const controller = new SettingsController(fake, element);
     await controller.load();
     expect(controller.loaded).toBe(true);
-    expect(controller.preferences.uploadParallelism).toBe(5);
+    expect(controller.preferences.theme).toBe("dark");
     expect(element.dataset.theme).toBe("dark");
-    expect(element.dataset.accent).toBe("orange");
     expect(get(locale)).toBe("de");
   });
 
@@ -84,12 +81,11 @@ describe("SettingsController", () => {
     const controller = new SettingsController(fake, element);
     await controller.load();
 
-    const saving = controller.update({ theme: "dark", accent: "blue" });
+    const saving = controller.update({ theme: "dark" });
     // Applied before the backend answered.
     expect(element.dataset.theme).toBe("dark");
-    expect(element.dataset.accent).toBe("blue");
     await saving;
-    expect(fake.state.preferences).toEqual({ ...DEFAULT_PREFERENCES, theme: "dark", accent: "blue" });
+    expect(fake.state.preferences).toEqual({ ...DEFAULT_PREFERENCES, theme: "dark" });
 
     await controller.update({ language: "en" });
     expect(get(locale)).toBe("en");
@@ -125,11 +121,11 @@ describe("SettingsController", () => {
     const controller = new SettingsController(fake, element);
     await controller.load();
 
-    await controller.update({ accent: "green" });
+    await controller.update({ theme: "dark" });
 
     expect(controller.saveFailed).toBe(true);
-    expect(controller.preferences.accent).toBe("iris");
-    expect(element.hasAttribute("data-accent")).toBe(false);
+    expect(controller.preferences.theme).toBe("system");
+    expect(element.hasAttribute("data-theme")).toBe(false);
     expect(controller.saving).toBe(false);
   });
 
@@ -139,11 +135,11 @@ describe("SettingsController", () => {
     const setPreferences = vi.spyOn(fake, "setPreferences");
     const controller = new SettingsController(fake, root());
     await controller.load();
-    void controller.update({ uploadParallelism: 4 });
-    void controller.update({ uploadParallelism: 6 });
-    await controller.update({ uploadParallelism: 8 });
+    void controller.update({ theme: "light" });
+    void controller.update({ theme: "system" });
+    await controller.update({ theme: "dark" });
     expect(setPreferences).toHaveBeenCalledTimes(3);
-    expect(fake.state.preferences.uploadParallelism).toBe(8);
+    expect(fake.state.preferences.theme).toBe("dark");
   });
 
   it("keeps the defaults when the preferences cannot be read", async () => {
@@ -157,12 +153,6 @@ describe("SettingsController", () => {
     expect(element.dataset.theme).toBe("dark");
   });
 
-  it("the fake refuses a parallelism outside 1..8", async () => {
-    const fake = new FakeDesktopAdapter();
-    await expect(fake.setPreferences({ ...DEFAULT_PREFERENCES, uploadParallelism: 9 })).rejects.toMatch("between 1 and 8");
-    await expect(fake.setPreferences({ ...DEFAULT_PREFERENCES, uploadParallelism: 0 })).rejects.toMatch("between 1 and 8");
-    expect(fake.state.preferences).toEqual(DEFAULT_PREFERENCES);
-  });
 });
 
 describe("SettingsScreen", () => {
@@ -195,15 +185,9 @@ describe("SettingsScreen", () => {
     expect(theme.getAllByRole("radio")).toHaveLength(3);
     expect(theme.getByRole("radio", { name: en.settings_theme_system })).toBeChecked();
 
-    const accent = within(screen.getByRole("group", { name: en.settings_accent }));
-    expect(accent.getAllByRole("radio")).toHaveLength(4);
-    expect(accent.getByRole("radio", { name: en.settings_accent_iris })).toBeChecked();
-
-    const parallelism = within(screen.getByRole("group", { name: en.settings_parallelism }));
-    expect(parallelism.getAllByRole("radio").map((radio) => (radio as HTMLInputElement).value)).toEqual(
-      ["1", "2", "3", "4", "5", "6", "7", "8"],
-    );
-    expect(parallelism.getByRole("radio", { name: "3" })).toBeChecked();
+    // No accent colour and no upload parallelism to choose.
+    expect(screen.queryByTestId("settings-accent")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-parallelism")).not.toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole("button", { name: en.settings_back }));
     expect(onBack).toHaveBeenCalledOnce();
@@ -215,14 +199,11 @@ describe("SettingsScreen", () => {
     const { element, controller } = await renderWith(fake);
 
     await fireEvent.click(screen.getByRole("radio", { name: en.settings_theme_dark }));
-    await fireEvent.click(screen.getByRole("radio", { name: en.settings_accent_green }));
-    await fireEvent.click(screen.getByRole("radio", { name: "6" }));
     await fireEvent.click(screen.getByRole("radio", { name: en.settings_language_de }));
     await controller.update({});
 
     expect(element.dataset.theme).toBe("dark");
-    expect(element.dataset.accent).toBe("green");
-    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6, startWithSystem: true, checkForUpdates: true });
+    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", startWithSystem: true, checkForUpdates: true });
     expect(await screen.findByRole("heading", { name: de.settings_title })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: de.settings_theme_dark })).toBeChecked();
   });
@@ -231,10 +212,11 @@ describe("SettingsScreen", () => {
     const fake = new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "de" } });
     fake.setPreferences = () => Promise.reject(new Error("disk full"));
     const { controller } = await renderWith(fake);
-    await fireEvent.click(screen.getByRole("radio", { name: de.settings_accent_orange }));
+    await fireEvent.click(screen.getByRole("radio", { name: de.settings_theme_dark }));
     await controller.update({});
     expect(await screen.findByTestId("settings-save-failed")).toHaveTextContent(de.settings_save_failed);
-    expect(screen.getByRole("radio", { name: de.settings_accent_iris })).toBeChecked();
+    const theme = within(screen.getByRole("group", { name: de.settings_theme }));
+    expect(theme.getByRole("radio", { name: de.settings_theme_system })).toBeChecked();
   });
 
   it("turns starting with the system off and on, on by default", async () => {
