@@ -1,0 +1,215 @@
+{
+  "server": "ngx-3.5.1-api10",
+  "paperless_ngx_version": "3.5.1",
+  "x_api_version": "10",
+  "requested_api_version": 10,
+  "recorded": "2026-12-05",
+  "scenario": "version",
+  "note": "A new PDF, then a Document Version of it: version task, the root Document with its versions, the checksum lookup of the first upload, and update_version of a missing id.",
+  "exchanges": [
+    {
+      "request": "POST /api/documents/post_document/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": "3a8269ad-cc67-47ca-a026-ee1aed69df76",
+      "request_note": "multipart field 'document' only, no metadata"
+    },
+    {
+      "request": "GET /api/tasks/?task_id=3a8269ad-cc67-47ca-a026-ee1aed69df76",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 6,
+            "task_id": "3a8269ad-cc67-47ca-a026-ee1aed69df76",
+            "task_type": "consume_file",
+            "task_type_display": "Consume File",
+            "trigger_source": "api_upload",
+            "trigger_source_display": "API Upload",
+            "status": "success",
+            "status_display": "Success",
+            "date_created": "2026-12-05T20:09:34.122574Z",
+            "date_started": "2026-12-05T20:09:34.135585Z",
+            "date_done": "2026-12-05T20:09:43.529855Z",
+            "duration_seconds": 9.39427,
+            "wait_time_seconds": 0.013011,
+            "input_data": {
+              "filename": "contract.pdf",
+              "mime_type": "application/pdf",
+              "overrides": {
+                "filename": "contract.pdf",
+                "owner_id": 2,
+                "skip_asn_if_exists": false,
+                "remote_ocr": false
+              }
+            },
+            "result_data": {
+              "document_id": 5
+            },
+            "related_document_ids": [
+              5
+            ],
+            "acknowledged": false,
+            "owner": 2
+          }
+        ]
+      }
+    },
+    {
+      "request": "POST /api/documents/5/update_version/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": "82964dfd-d3f9-48e2-8084-4420496521d0",
+      "request_note": "multipart fields 'version_label' and 'document'"
+    },
+    {
+      "request": "GET /api/tasks/?task_id=82964dfd-d3f9-48e2-8084-4420496521d0",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 7,
+            "task_id": "82964dfd-d3f9-48e2-8084-4420496521d0",
+            "task_type": "consume_file",
+            "task_type_display": "Consume File",
+            "trigger_source": "web_ui",
+            "trigger_source_display": "Web UI",
+            "status": "success",
+            "status_display": "Success",
+            "date_created": "2026-12-05T20:09:44.050813Z",
+            "date_started": "2026-12-05T20:09:45.531267Z",
+            "date_done": "2026-12-05T20:09:54.648304Z",
+            "duration_seconds": 9.117037,
+            "wait_time_seconds": 1.480454,
+            "input_data": {
+              "filename": "contract.pdf",
+              "mime_type": "application/pdf",
+              "overrides": {
+                "owner_id": 2,
+                "skip_asn_if_exists": false,
+                "version_label": "Updated by Paperless-AI Desktop",
+                "actor_id": 2,
+                "remote_ocr": false
+              }
+            },
+            "result_data": {
+              "document_id": 6
+            },
+            "related_document_ids": [
+              6
+            ],
+            "acknowledged": false,
+            "owner": 2
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/documents/5/",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "id": 5,
+        "correspondent": null,
+        "document_type": null,
+        "storage_path": null,
+        "title": "contract",
+        "content": "Fixture version two ngx-3.5.1-api10 d689d4ec",
+        "tags": [],
+        "created": "2026-12-05",
+        "created_date": "2026-12-05",
+        "modified": "2026-12-05T20:09:54.535423Z",
+        "added": "2026-12-05T20:09:43.423297Z",
+        "deleted_at": null,
+        "archive_serial_number": null,
+        "original_file_name": "contract.pdf",
+        "archived_file_name": "2026-12-05 contract.pdf",
+        "duplicate_documents": [],
+        "owner": 2,
+        "user_can_change": true,
+        "is_shared_by_requester": false,
+        "notes": [],
+        "custom_fields": [],
+        "page_count": 1,
+        "mime_type": "application/pdf",
+        "root_document": null,
+        "versions": [
+          {
+            "id": 6,
+            "added": "2026-12-05T20:09:54.523486Z",
+            "version_label": "Updated by Paperless-AI Desktop",
+            "checksum": "5763f5e8f5f5a567c6b47cbd9c943ea435e8c311d880f578f36ccd99ded277df",
+            "is_root": false
+          },
+          {
+            "id": 5,
+            "added": "2026-12-05T20:09:43.423297Z",
+            "version_label": null,
+            "checksum": "bc8cf2d9ebcf721114ef4593c6d53170502c5e7b3ce1ba1db511c11ed6c54439",
+            "is_root": true
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/documents/?checksum__iexact=bc8cf2d9ebcf721114ef4593c6d53170502c5e7b3ce1ba1db511c11ed6c54439&fields=id&ordering=id&page_size=1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 5
+          }
+        ]
+      }
+    },
+    {
+      "request": "POST /api/documents/999999/update_version/",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "detail": "Not found."
+      },
+      "request_note": "multipart fields 'version_label' and 'document'"
+    }
+  ]
+}

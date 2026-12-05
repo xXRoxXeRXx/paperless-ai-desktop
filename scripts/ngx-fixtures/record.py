@@ -1,9 +1,10 @@
 """Records post_document and tasks answers of a throwaway Paperless-ngx server as JSON fixtures.
 
 Usage: python record.py <base_url> <api_version> <label> <out_dir> [scenarios...]
-Scenarios: stored, duplicate, failed, unsupported
+Scenarios: stored, duplicate, failed, unsupported, version (API 10 only)
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -56,12 +57,12 @@ class Server:
             boundary = uuid.uuid4().hex
             parts = []
             for name, (filename, content, ctype) in form.items():
-                parts.append(
-                    f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
-                    f'filename="{filename}"\r\nContent-Type: {ctype}\r\n\r\n'.encode()
-                    + content
-                    + b"\r\n"
-                )
+                if filename is None:
+                    head = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+                else:
+                    head = (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+                            f'filename="{filename}"\r\nContent-Type: {ctype}\r\n\r\n')
+                parts.append(head.encode() + content + b"\r\n")
             data = b"".join(parts) + f"--{boundary}--\r\n".encode()
             headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
         elif body is not None:
@@ -90,6 +91,14 @@ def exchange(method, path, status, headers, body, request_note=None):
     if request_note:
         entry["request_note"] = request_note
     return entry
+
+
+def upload_version(server, document_id, filename, content, label):
+    path = f"/api/documents/{document_id}/update_version/"
+    form = {"version_label": (None, label.encode(), None), "document": (filename, content, "application/pdf")}
+    status, headers, body = server.call("POST", path, form=form)
+    return exchange("POST", path, status, headers, body,
+                    "multipart fields 'version_label' and 'document'"), status, body
 
 
 def upload(server, filename, content, ctype="application/pdf"):
@@ -160,6 +169,26 @@ def main():
         up, _, body = upload(server, "broken.pdf", b"%PDF-1.4\nthis is not really a pdf\n")
         _, done = poll(server, json.loads(body))
         save("failed", [up, done], "A file that claims to be a PDF but cannot be parsed.")
+    if "version" in scenarios:
+        root_pdf = pdf(f"Fixture versioned {label} {run}")
+        up, _, body = upload(server, "contract.pdf", root_pdf)
+        _, done = poll(server, json.loads(body))
+        tasks = done["body"] if isinstance(done["body"], list) else done["body"].get("results", [])
+        root_id = tasks[0]["result_data"]["document_id"]
+        exchanges = [up, done]
+        vup, _, body = upload_version(server, root_id, "contract.pdf", pdf(f"Fixture version two {label} {run}"),
+                                      "Updated by Paperless-AI Desktop")
+        _, vdone = poll(server, json.loads(body))
+        exchanges += [vup, vdone]
+        lookup = urllib.parse.urlencode({"checksum__iexact": hashlib.sha256(root_pdf).hexdigest(),
+                                         "fields": "id", "ordering": "id", "page_size": "1"})
+        for path in (f"/api/documents/{root_id}/", f"/api/documents/?{lookup}"):
+            status, headers, body = server.call("GET", path)
+            exchanges.append(exchange("GET", path, status, headers, body))
+        mup, _, _ = upload_version(server, 999999, "contract.pdf", b"%PDF-1.4", "x")
+        exchanges.append(mup)
+        save("version", exchanges, "A new PDF, then a Document Version of it: version task, the root Document "
+             "with its versions, the checksum lookup of the first upload, and update_version of a missing id.")
     if "unsupported" in scenarios:
         up, _, _ = upload(server, "tool.exe", b"MZ\x90\x00not a document", "application/octet-stream")
         save("unsupported", [up], "A file type Paperless-ngx does not consume, refused at upload.")

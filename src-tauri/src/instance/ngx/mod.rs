@@ -9,18 +9,24 @@
 //!   its own version (`X-Version`). Paperless-ngx sends both only to an authenticated request.
 //!   Every later request asks for `Accept: application/json; version=<min(server, 10)>`. Below
 //!   API 9 (Paperless-ngx 2.16) the client refuses with [`InstanceError::NgxVersionTooOld`].
-//! - Uploads and their outcome: [`tasks`].
+//! - Uploads and their outcome: [`tasks`]. Checksum lookup and Document Versions: [`documents`].
+//! - [`Capabilities`] follow the API version: Document Versions and SHA-256 from API 10, MD5 on
+//!   API 9; never Libraries. Before the first request they follow the version given to
+//!   [`NgxInstanceClient::with_api_version`] (the one stored at the last connect), else API 9.
 //! - The signed-in user comes from `GET /api/ui_settings/` → `user` (id, username, first and last
 //!   name): `/api/profile/` names no user id.
 
+mod documents;
 mod tasks;
 
 use super::http::{build_http_client, network_error};
-use super::InstanceError;
+use super::{Capabilities, InstanceClient, InstanceError, UploadResult};
+use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use std::path::Path;
 use tokio::sync::OnceCell;
 
 /// The oldest API version the client works with: Paperless-ngx 2.16.
@@ -65,6 +71,8 @@ pub struct NgxInstanceClient {
     authorization: HeaderValue,
     http: reqwest::Client,
     server: OnceCell<NgxServer>,
+    /// The API version agreed on at an earlier connect, used until this client has asked.
+    known_api_version: Option<u32>,
 }
 
 impl std::fmt::Debug for NgxInstanceClient {
@@ -97,7 +105,15 @@ impl NgxInstanceClient {
             authorization,
             http: build_http_client()?,
             server: OnceCell::new(),
+            known_api_version: None,
         })
+    }
+
+    /// Starts from the API version agreed on at an earlier connect, so [`InstanceClient::capabilities`]
+    /// is right before this client has made a request. The server's answer replaces it.
+    pub fn with_api_version(mut self, api_version: u32) -> Self {
+        self.known_api_version = Some(api_version);
+        self
     }
 
     pub fn base_url(&self) -> &str {
@@ -332,6 +348,50 @@ impl From<UiSettingsUser> for NgxUser {
             username: user.username,
             display_name: (!name.is_empty()).then_some(name),
         }
+    }
+}
+
+#[async_trait]
+impl InstanceClient for NgxInstanceClient {
+    fn capabilities(&self) -> Capabilities {
+        let api_version = self
+            .api_version()
+            .or(self.known_api_version)
+            .unwrap_or(MIN_API_VERSION);
+        Capabilities::paperless_ngx(api_version)
+    }
+
+    /// Paperless-ngx has no `Idempotency-Key`: `idempotency_key` is not sent.
+    async fn upload(
+        &self,
+        path: &Path,
+        filename: &str,
+        _idempotency_key: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.post_document(path, filename).await
+    }
+
+    /// `comment` becomes the `version_label`.
+    async fn upload_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.post_version(document_id, path, filename, comment)
+            .await
+    }
+
+    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
+        self.task_outcome(task_id).await
+    }
+
+    async fn find_document_by_checksum(
+        &self,
+        checksum: &str,
+    ) -> Result<Option<i64>, InstanceError> {
+        self.document_by_checksum(checksum).await
     }
 }
 

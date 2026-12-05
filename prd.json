@@ -84,8 +84,8 @@
         "Tests pass"
       ],
       "priority": 5,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Verified against real Paperless-ngx 2.16.3 and 3.5.1 (ignored test real_server_checksum_lookup_and_version) and recorded ngx-3.5.1-api10-version.json. Finding for US-012: the outcome of an update_version task names the new version row (result_data.document_id = version id), not the root Document, and the version has no detail of its own (404). Link the Local File to the Document the version was uploaded to."
     },
     {
       "id": "US-006",

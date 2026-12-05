@@ -28,7 +28,11 @@ impl NgxInstanceClient {
     /// Streams the file at `path` as the multipart field `document` named `filename`, and nothing
     /// else: no title, tags, correspondent, document type or owner (v1 FR-25). Answers
     /// [`UploadStatus::Pending`] with Paperless-ngx's task id.
-    pub async fn upload(&self, path: &Path, filename: &str) -> Result<UploadResult, InstanceError> {
+    pub(super) async fn post_document(
+        &self,
+        path: &Path,
+        filename: &str,
+    ) -> Result<UploadResult, InstanceError> {
         let form = Form::new().part("document", file_part(path, filename).await?);
         let request = self
             .request(Method::POST, "/api/documents/post_document/")
@@ -40,7 +44,7 @@ impl NgxInstanceClient {
 
     /// What became of the upload with `task_id`: still `Pending`, `Stored`, `Duplicate` (with the
     /// Duplicate Copy Paperless-ngx ≥ 3.0 kept, if any) or `Failed` with Paperless-ngx's message.
-    pub async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
+    pub(super) async fn task_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
         let request = self
             .request(Method::GET, "/api/tasks/")
             .await?
@@ -99,7 +103,7 @@ fn result(status: UploadStatus, document_id: Option<i64>) -> UploadResult {
     }
 }
 
-fn pending(task_id: &str) -> UploadResult {
+pub(super) fn pending(task_id: &str) -> UploadResult {
     result(
         UploadStatus::Pending {
             task_id: task_id.to_owned(),
@@ -412,9 +416,9 @@ mod tests {
         client: &NgxInstanceClient,
         file: &Path,
     ) -> Result<(UploadResult, usize), InstanceError> {
-        let task = task_id(&client.upload(file, "invoice.pdf").await?);
+        let task = task_id(&client.post_document(file, "invoice.pdf").await?);
         for pending_polls in 0..10 {
-            let outcome = client.upload_outcome(&task).await?;
+            let outcome = client.task_outcome(&task).await?;
             if !matches!(outcome.status, UploadStatus::Pending { .. }) {
                 return Ok((outcome, pending_polls));
             }
@@ -488,6 +492,8 @@ mod tests {
         let mut covered: Vec<String> = fixtures()
             .into_iter()
             .map(|(name, _, _)| name.to_owned())
+            // Replayed in `documents.rs`.
+            .chain(["ngx-3.5.1-api10-version.json".to_owned()])
             .collect();
         covered.sort();
         assert_eq!(on_disk, covered);
@@ -511,7 +517,10 @@ mod tests {
         std::fs::write(&file, b"%PDF-1.4 content").unwrap();
         let client = NgxInstanceClient::new(&server.uri(), "token").unwrap();
 
-        let answer = client.upload(&file, "Rechnung März.pdf").await.unwrap();
+        let answer = client
+            .post_document(&file, "Rechnung März.pdf")
+            .await
+            .unwrap();
 
         assert_eq!(answer, pending("task-1"));
         let requests = server.received_requests().await.unwrap();
@@ -580,7 +589,7 @@ mod tests {
             .mount(&server)
             .await;
         let client = NgxInstanceClient::new(&server.uri(), "token").unwrap();
-        assert_eq!(client.upload_outcome("t-9").await.unwrap(), pending("t-9"));
+        assert_eq!(client.task_outcome("t-9").await.unwrap(), pending("t-9"));
     }
 
     /// Uploads a fresh PDF to a real Paperless-ngx server and waits for the outcome, then uploads
@@ -604,7 +613,7 @@ mod tests {
             let client = &client;
             async move {
                 for _ in 0..240 {
-                    let outcome = client.upload_outcome(&task).await.unwrap();
+                    let outcome = client.task_outcome(&task).await.unwrap();
                     if !matches!(outcome.status, UploadStatus::Pending { .. }) {
                         return outcome;
                     }
@@ -613,11 +622,14 @@ mod tests {
                 panic!("no outcome after two minutes");
             }
         };
-        let first = wait(task_id(&client.upload(&file, "real.pdf").await.unwrap())).await;
+        let first = wait(task_id(
+            &client.post_document(&file, "real.pdf").await.unwrap(),
+        ))
+        .await;
         assert_eq!(first.status, UploadStatus::Stored, "{first:?}");
         let stored = first.document_id.unwrap();
         let again = wait(task_id(
-            &client.upload(&file, "real-again.pdf").await.unwrap(),
+            &client.post_document(&file, "real-again.pdf").await.unwrap(),
         ))
         .await;
         assert_eq!(again.status, UploadStatus::Duplicate, "{again:?}");
@@ -625,6 +637,112 @@ mod tests {
         eprintln!(
             "API {:?}: stored {first:?}, again {again:?}",
             client.api_version()
+        );
+    }
+
+    /// Against a real server (see `real_server_upload_and_duplicate`): the checksum lookup finds a
+    /// fresh upload by MD5 (API 9) or SHA-256 (API 10); on API 10 a Document Version is uploaded,
+    /// and the lookup still finds only the first upload.
+    #[tokio::test]
+    #[ignore = "needs a Paperless-ngx server"]
+    async fn real_server_checksum_lookup_and_version() {
+        use crate::instance::{ChecksumKind, InstanceClient};
+        use sha2::Digest;
+        let (Ok(url), Ok(token)) = (std::env::var("PAD_NGX_URL"), std::env::var("PAD_NGX_TOKEN"))
+        else {
+            panic!("set PAD_NGX_URL and PAD_NGX_TOKEN");
+        };
+        let client = NgxInstanceClient::new(&url, &token).unwrap();
+        client.connect().await.unwrap();
+        let hash = |bytes: &[u8]| -> String {
+            let digest: Vec<u8> = match client.capabilities().checksum {
+                ChecksumKind::Md5 => md5::Md5::digest(bytes).to_vec(),
+                _ => sha2::Sha256::digest(bytes).to_vec(),
+            };
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        let wait = |task: String| {
+            let client = &client;
+            async move {
+                for _ in 0..240 {
+                    let outcome = client.task_outcome(&task).await.unwrap();
+                    if !matches!(outcome.status, UploadStatus::Pending { .. }) {
+                        return outcome;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                panic!("no outcome after two minutes");
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("lookup.pdf");
+        let first_bytes = minimal_pdf(&format!("lookup {:?}", std::time::SystemTime::now()));
+        std::fs::write(&first, &first_bytes).unwrap();
+        assert_eq!(
+            client.find_document_by_checksum(&hash(&first_bytes)).await,
+            Ok(None)
+        );
+        let stored = wait(task_id(
+            &client.upload(&first, "lookup.pdf", "k").await.unwrap(),
+        ))
+        .await;
+        let id = stored.document_id.unwrap();
+        assert_eq!(
+            client.find_document_by_checksum(&hash(&first_bytes)).await,
+            Ok(Some(id))
+        );
+        assert_eq!(
+            client
+                .find_document_by_checksum(&hash(&first_bytes).to_uppercase())
+                .await,
+            Ok(Some(id))
+        );
+
+        let second = dir.path().join("lookup-v2.pdf");
+        let second_bytes = minimal_pdf(&format!("version {:?}", std::time::SystemTime::now()));
+        std::fs::write(&second, &second_bytes).unwrap();
+        let version = client
+            .upload_version(
+                id,
+                &second,
+                "lookup.pdf",
+                crate::sync::process::VERSION_COMMENT,
+            )
+            .await;
+        if !client.capabilities().document_versions {
+            assert!(
+                matches!(version, Err(InstanceError::NotSupported(_))),
+                "{version:?}"
+            );
+            eprintln!(
+                "API {:?}: lookup found {id}; no versions",
+                client.api_version()
+            );
+            return;
+        }
+        let outcome = wait(task_id(&version.unwrap())).await;
+        eprintln!(
+            "API {:?}: version outcome {outcome:?} (root {id})",
+            client.api_version()
+        );
+        assert!(
+            matches!(
+                outcome.status,
+                UploadStatus::Stored | UploadStatus::Duplicate
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            client.find_document_by_checksum(&hash(&second_bytes)).await,
+            Ok(None)
+        );
+        assert_eq!(
+            client.find_document_by_checksum(&hash(&first_bytes)).await,
+            Ok(Some(id))
+        );
+        assert_eq!(
+            client.upload_version(999_999, &second, "x.pdf", "x").await,
+            Err(InstanceError::NotFound)
         );
     }
 
