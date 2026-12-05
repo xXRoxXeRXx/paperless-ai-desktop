@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+  workflow_dispatch:
   # The release workflow runs the same checks before it builds installers.
   workflow_call:
 
