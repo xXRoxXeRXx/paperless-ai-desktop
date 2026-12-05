@@ -1,7 +1,8 @@
 /*
  * Ported 1:1 from the Paperless-AI web UI (clusterzx/paperless-ai, src/web/styles.css).
  * Changes from the original:
- * - Only the default accent (iris) is ported; the web UI's selectable accents are not offered.
+ * - Accents use the desktop names: blue = web 'ocean', green = web 'emerald', orange = web 'amber'.
+ *   The web 'rose' accent is not offered on the desktop.
  * - The chat-only rules (.prose-chat, .typing-caret, .text-shimmer) and the gradient text
  *   (.text-gradient) are left out: the desktop app uses solid text colours.
  */
@@ -12,7 +13,7 @@
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
 /*
- * Design tokens. Neutral "ink" palette with one accent colour (iris).
+ * Design tokens. Neutral "ink" palette with one accent colour (selectable, see [data-accent]).
  * Text colours keep ≥ 4.5:1 contrast on the surfaces they are used on.
  */
 :root {
@@ -40,7 +41,7 @@
   --highlight: inset 0 1px 0 rgb(255 255 255 / 0.18);
   color-scheme: light;
 
-  /* Accent: iris */
+  /* Accent: iris (default) */
   --accent: #5b3ff3;
   --accent-strong: #4a2fdb;
   --accent-soft: #efecfe;
@@ -80,6 +81,72 @@
   --accent-text: #b3a8ff;
   --accent-2: #38bdf8;
   --on-accent: #0c0824;
+}
+
+/* Iris named explicitly, so an element (e.g. a swatch in the accent setting) can show it inside
+   another accent. Same values as :root. */
+[data-accent='iris'] {
+  --accent: #5b3ff3;
+  --accent-strong: #4a2fdb;
+  --accent-soft: #efecfe;
+  --accent-text: #4a2fdb;
+  --accent-2: #0ea5e9;
+  --on-accent: #ffffff;
+}
+
+/* Web UI accent 'ocean' */
+[data-accent='blue'] {
+  --accent: #1d5fe0;
+  --accent-strong: #174dbb;
+  --accent-soft: #e8effe;
+  --accent-text: #174dbb;
+  --accent-2: #06b6d4;
+  --on-accent: #ffffff;
+}
+[data-theme='dark'][data-accent='blue'],
+[data-accent='blue'] [data-theme='dark'] {
+  --accent: #5e9bff;
+  --accent-strong: #84b3ff;
+  --accent-soft: #13254a;
+  --accent-text: #93bcff;
+  --accent-2: #22d3ee;
+  --on-accent: #06142e;
+}
+/* Web UI accent 'emerald' */
+[data-accent='green'] {
+  --accent: #04805a;
+  --accent-strong: #036a4a;
+  --accent-soft: #e2f6ee;
+  --accent-text: #036a4a;
+  --accent-2: #84cc16;
+  --on-accent: #ffffff;
+}
+[data-theme='dark'][data-accent='green'],
+[data-accent='green'] [data-theme='dark'] {
+  --accent: #34d39b;
+  --accent-strong: #5ee2b4;
+  --accent-soft: #0f3326;
+  --accent-text: #6ee7b7;
+  --accent-2: #a3e635;
+  --on-accent: #03140d;
+}
+/* Web UI accent 'amber' */
+[data-accent='orange'] {
+  --accent: #b4500a;
+  --accent-strong: #933f06;
+  --accent-soft: #fdf0e3;
+  --accent-text: #933f06;
+  --accent-2: #eab308;
+  --on-accent: #ffffff;
+}
+[data-theme='dark'][data-accent='orange'],
+[data-accent='orange'] [data-theme='dark'] {
+  --accent: #fb9f45;
+  --accent-strong: #fdb876;
+  --accent-soft: #3a240f;
+  --accent-text: #fdba74;
+  --accent-2: #facc15;
+  --on-accent: #1f1003;
 }
 
 @theme inline {

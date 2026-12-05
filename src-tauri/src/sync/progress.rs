@@ -4,8 +4,6 @@
 //! last [`RATE_WINDOW`] divided by the time since the oldest of them. The client here does not
 //! report bytes while a file is being sent, so a file's size counts when its upload finishes.
 //! Events are throttled like Lymic's current-file updates; the last event of a run always goes out.
-//! Local Files are worked on one at a time, so an event goes out when a file starts (with the
-//! counts of the ones before it), not when it finishes: the next file starts right after.
 
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -42,7 +40,7 @@ pub fn no_progress() -> ProgressSink {
 }
 
 struct State {
-    current: Option<String>,
+    current: Vec<String>,
     done: u64,
     remaining: u64,
     samples: VecDeque<(Instant, u64)>,
@@ -60,7 +58,7 @@ impl ProgressTracker {
     pub fn new(sink: ProgressSink) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
-                current: None,
+                current: Vec::new(),
                 done: 0,
                 remaining: 0,
                 samples: VecDeque::new(),
@@ -76,33 +74,35 @@ impl ProgressTracker {
         self.emit(false);
     }
 
-    /// Work started on `relative_path`.
+    /// A worker started on `relative_path`.
     pub fn started(&self, relative_path: &str) {
-        self.lock().current = Some(relative_path.to_owned());
+        self.lock().current.push(relative_path.to_owned());
         self.emit(false);
     }
 
-    /// Work on `relative_path` finished; `uploaded_bytes` is the size sent, 0 when nothing was.
-    /// Sends no event: the next [`Self::started`] or [`Self::idle`] carries the new counts.
+    /// A worker finished `relative_path`; `uploaded_bytes` is the size sent, 0 when nothing was.
     pub fn finished(&self, relative_path: &str, uploaded_bytes: u64) {
-        let mut state = self.lock();
-        if state.current.as_deref() == Some(relative_path) {
-            state.current = None;
+        {
+            let mut state = self.lock();
+            if let Some(index) = state.current.iter().position(|path| path == relative_path) {
+                state.current.remove(index);
+            }
+            state.done += 1;
+            state.remaining = state.remaining.saturating_sub(1);
+            if uploaded_bytes > 0 {
+                let now = Instant::now();
+                state.samples.push_back((now, uploaded_bytes));
+                prune(&mut state.samples, now);
+            }
         }
-        state.done += 1;
-        state.remaining = state.remaining.saturating_sub(1);
-        if uploaded_bytes > 0 {
-            let now = Instant::now();
-            state.samples.push_back((now, uploaded_bytes));
-            prune(&mut state.samples, now);
-        }
+        self.emit(false);
     }
 
     /// The run is over: always sends a last event, without a current file.
     pub fn idle(&self) {
         {
             let mut state = self.lock();
-            state.current = None;
+            state.current.clear();
             state.remaining = 0;
         }
         self.emit(true);
@@ -113,7 +113,7 @@ impl ProgressTracker {
         let now = Instant::now();
         prune(&mut state.samples, now);
         SyncProgress {
-            current_file: state.current.clone(),
+            current_file: state.current.last().cloned(),
             done: state.done,
             total: state.done + state.remaining,
             bytes_per_second: rate(&state.samples, now),

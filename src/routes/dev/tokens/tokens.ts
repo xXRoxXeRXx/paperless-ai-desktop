@@ -13,7 +13,12 @@ export const tokenGroups = {
 export const themes = ["light", "dark"] as const;
 export type Theme = (typeof themes)[number];
 
-/** Applies the theme the way the app does: as a data attribute on <html>. */
-export function applyAppearance(root: HTMLElement, theme: Theme): void {
+export const accents = ["iris", "blue", "green", "orange"] as const;
+export type Accent = (typeof accents)[number];
+
+/** Applies theme and accent the way the app does: as data attributes on <html>. */
+export function applyAppearance(root: HTMLElement, theme: Theme, accent: Accent): void {
   root.dataset.theme = theme;
+  if (accent === "iris") delete root.dataset.accent;
+  else root.dataset.accent = accent;
 }

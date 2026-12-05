@@ -165,11 +165,15 @@ export interface FailedSynchronization {
 
 export type LanguageSetting = "system" | "de" | "en";
 export type ThemeSetting = "system" | "light" | "dark";
+export type AccentSetting = "iris" | "blue" | "green" | "orange";
 
 /** How the app looks and behaves (Rust `preferences::Preferences`). */
 export interface Preferences {
   language: LanguageSetting;
   theme: ThemeSetting;
+  accent: AccentSetting;
+  /** Uploads at the same time, 1 to 8. */
+  uploadParallelism: number;
   /** Start hidden in the tray when the user signs in to the computer (on by default). */
   startWithSystem: boolean;
   /** Check for updates at start and every 24 hours (on by default). */
@@ -310,9 +314,9 @@ export interface DesktopAdapter {
   listActivity(): Promise<ActivityEntry[]>;
   /** Opens `<Instance>/documents/<id>` of the signed-in Instance in the browser. */
   openDocument(documentId: number): Promise<void>;
-  /** The stored language, theme, start with the system and update checks. */
+  /** The stored language, theme, accent and upload parallelism. */
   getPreferences(): Promise<Preferences>;
-  /** Stores them; the backend applies its part (login item, tray locale) at once. */
+  /** Stores them; the backend applies its part (tray locale, parallelism) at once. */
   setPreferences(preferences: Preferences): Promise<Preferences>;
 }
 

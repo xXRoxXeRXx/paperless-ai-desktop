@@ -31,7 +31,7 @@
   onMount(() => {
     let stopped = false;
     let stopUpdates = () => {};
-    // Language and theme apply before the first screen shows, also on the connect screen.
+    // Language, theme and accent apply before the first screen shows, also on the connect screen.
     // Updates are checked once the stored setting is known: at start, then every 24 hours.
     void settings.load().then(() => {
       if (!stopped) stopUpdates = updates.start(() => settings.preferences.checkForUpdates);

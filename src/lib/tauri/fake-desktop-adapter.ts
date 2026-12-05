@@ -577,9 +577,16 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return { ...this.state.preferences };
   }
 
-  /** Like the backend: nothing is stored when the login item cannot be changed. */
+  /**
+   * Like the backend: a parallelism outside 1..8 is refused, and nothing is stored when the login
+   * item cannot be changed.
+   */
   async setPreferences(preferences: Preferences): Promise<Preferences> {
     await this.delay();
+    const parallelism = preferences.uploadParallelism;
+    if (!Number.isInteger(parallelism) || parallelism < 1 || parallelism > 8) {
+      throw `upload parallelism must be between 1 and 8, not ${parallelism}`;
+    }
     if (this.state.loginItemRefused && preferences.startWithSystem !== this.state.preferences.startWithSystem) {
       throw "the system did not turn on starting with the system";
     }

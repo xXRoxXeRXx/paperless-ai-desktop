@@ -311,15 +311,15 @@ pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), Strin
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|error| error.to_string())
 }
 
-/// The stored settings for language, theme, start with the system and update checks.
+/// The stored settings for language, theme, accent and upload parallelism.
 #[tauri::command]
 pub async fn get_preferences(app: AppHandle) -> preferences::Preferences {
     let pool = app.state::<SqlitePool>();
     preferences::load(&pool).await
 }
 
-/// Stores the settings and applies what the backend owns at once: the login item and the
-/// Rust-side locale (tray).
+/// Stores the settings and applies what the backend owns at once: the Rust-side locale (tray) and
+/// the upload parallelism (the runner reads it at the start of each run, and is woken for it).
 #[tauri::command]
 pub async fn set_preferences(
     app: AppHandle,
@@ -336,6 +336,7 @@ pub async fn set_preferences(
         .map_err(|error| error.to_string())?;
     app.state::<CurrentLocale>()
         .set(locale::for_setting(preferences.language));
+    app.state::<SyncControl>().wake();
     Ok(preferences)
 }
 

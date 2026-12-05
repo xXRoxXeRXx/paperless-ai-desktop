@@ -27,16 +27,17 @@ describe("app shell", () => {
     expect(document.documentElement.lang).toBe("de");
   });
 
-  it("applies the stored theme at start", async () => {
-    fake.state.preferences = { language: "en", theme: "dark", startWithSystem: true, checkForUpdates: true };
+  it("applies the stored theme and accent at start", async () => {
+    fake.state.preferences = { language: "en", theme: "dark", accent: "blue", uploadParallelism: 3, startWithSystem: true, checkForUpdates: true };
     render(Page);
     await screen.findByText(en.home_tagline);
     expect(document.documentElement.dataset.theme).toBe("dark");
-    fake.state.preferences = { language: "en", theme: "light", startWithSystem: true, checkForUpdates: true };
+    expect(document.documentElement.dataset.accent).toBe("blue");
+    fake.state.preferences = { language: "en", theme: "light", accent: "iris", uploadParallelism: 3, startWithSystem: true, checkForUpdates: true };
   });
 
   it("signs out from Settings and lands on the connect screen", async () => {
-    fake.state.preferences = { language: "en", theme: "light", startWithSystem: true, checkForUpdates: true };
+    fake.state.preferences = { language: "en", theme: "light", accent: "iris", uploadParallelism: 3, startWithSystem: true, checkForUpdates: true };
     const account = { instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
     fake.state.account = account;
     fake.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId };

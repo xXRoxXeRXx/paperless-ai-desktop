@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { applyAppearance, themes, tokenGroups, type Theme } from "./tokens";
+  import { accents, applyAppearance, themes, tokenGroups, type Accent, type Theme } from "./tokens";
 
   let theme = $state<Theme>("light");
+  let accent = $state<Accent>("iris");
 
   $effect(() => {
-    applyAppearance(document.documentElement, theme);
+    applyAppearance(document.documentElement, theme, accent);
   });
 </script>
 
@@ -18,6 +19,16 @@
             ? 'border-accent bg-accent text-on-accent'
             : 'border-border bg-surface text-muted'}"
           onclick={() => (theme = value)}>{value}</button
+        >
+      {/each}
+    </div>
+    <div class="flex gap-1" role="group" aria-label="data-accent">
+      {#each accents as value (value)}
+        <button
+          class="rounded-md border px-2.5 py-1 {accent === value
+            ? 'border-accent bg-accent text-on-accent'
+            : 'border-border bg-surface text-muted'}"
+          onclick={() => (accent = value)}>{value}</button
         >
       {/each}
     </div>

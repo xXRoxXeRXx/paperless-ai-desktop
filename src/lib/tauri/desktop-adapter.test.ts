@@ -315,7 +315,7 @@ describe("TauriDesktopAdapter", () => {
 
   it("reads and stores the preferences through commands", async () => {
     const adapter = new TauriDesktopAdapter();
-    const preferences = { language: "de", theme: "dark", startWithSystem: true, checkForUpdates: true } as const;
+    const preferences = { language: "de", theme: "dark", accent: "green", uploadParallelism: 5, startWithSystem: true, checkForUpdates: true } as const;
     tauri.invoke.mockResolvedValue(preferences);
     await expect(adapter.getPreferences()).resolves.toEqual(preferences);
     expect(tauri.invoke).toHaveBeenCalledWith("get_preferences");
