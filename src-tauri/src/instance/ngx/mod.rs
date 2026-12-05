@@ -16,6 +16,7 @@
 //! - The signed-in user comes from `GET /api/ui_settings/` → `user` (id, username, first and last
 //!   name): `/api/profile/` names no user id.
 
+pub mod detect;
 mod documents;
 mod tasks;
 
@@ -311,7 +312,7 @@ fn document_errors(body: &str) -> Option<String> {
 /// Whether a 400 comes from Django's host check rather than from the API. With `DEBUG` on, Django
 /// names `HTTP_HOST` and `ALLOWED_HOSTS`; in production it answers only its plain "Bad Request
 /// (400)" page, while the API's own 400s are JSON.
-fn is_host_refusal(body: &str) -> bool {
+pub(super) fn is_host_refusal(body: &str) -> bool {
     if body.contains("HTTP_HOST") || body.contains("ALLOWED_HOSTS") {
         return true;
     }

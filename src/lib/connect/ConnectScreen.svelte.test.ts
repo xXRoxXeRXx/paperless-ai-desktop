@@ -49,26 +49,55 @@ describe("ConnectScreen", () => {
     expect(screen.queryByTestId("not-encrypted")).not.toBeInTheDocument();
   });
 
-  it("shows Companion Mode and the not-encrypted note for a local http address", async () => {
+  it("shows the version and the not-encrypted note for a local http address", async () => {
     setup({
       "http://nas.local:3000": {
         kind: "connected",
         url: "http://nas.local:3000",
-        archiveMode: "paperless",
+        instanceKind: "paperlessAi",
         encrypted: false,
         version: "4.9.1",
       },
     });
     await checkAddress("http://nas.local:3000/");
 
-    expect(screen.getByText(en.connect_connected_companion)).toBeInTheDocument();
+    expect(screen.getByText(en.connect_connected_builtin)).toBeInTheDocument();
     expect(screen.getByText("Paperless-AI 4.9.1 · http://nas.local:3000")).toBeInTheDocument();
     expect(screen.getByTestId("not-encrypted")).toHaveTextContent(en.connect_not_encrypted);
+  });
+
+  it("asks a Paperless-ngx Instance for an API token instead of a password", async () => {
+    setup();
+    await checkAddress("ngx3.example");
+
+    expect(screen.getByText(en.connect_connected_ngx)).toBeInTheDocument();
+    expect(screen.getByText(`${en.connect_ngx_version_later} · https://ngx3.example`)).toBeInTheDocument();
+    const form = screen.getByTestId("sign-in-form");
+    expect(form).toBeEnabled();
+    expect(within(form).getByText(en.signin_api_token_hint)).toBeInTheDocument();
+    expect(within(form).getByLabelText(en.signin_api_token)).toBeInTheDocument();
+    expect(within(form).queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+    expect(within(form).queryByText(en.signin_use_api_key)).not.toBeInTheDocument();
+    expect(within(form).getAllByRole("button", { name: en.signin_submit })).toHaveLength(1);
+  });
+
+  it("points Companion Mode to Paperless-ngx without offering sign-in", async () => {
+    setup();
+    await checkAddress("companion.example");
+
+    const message = screen.getByTestId("connect-message");
+    expect(message).toHaveTextContent(en.connect_companion_mode);
+    expect(message).toHaveClass("alert-warn");
+    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
   });
 
   it.each<[InstanceCheck, string]>([
     [{ kind: "versionTooOld", found: "4.8.2" }, "Paperless-AI 4.9.0 or newer is required (found 4.8.2)"],
     [{ kind: "archiveNotSetUp" }, en.connect_archive_not_set_up],
+    [
+      { kind: "hostNotAllowed", host: "nas.example" },
+      "Paperless-ngx refuses the host name nas.example. Add it to PAPERLESS_ALLOWED_HOSTS on the server.",
+    ],
     [{ kind: "httpRefused" }, en.connect_http_refused],
     [{ kind: "notFound" }, en.connect_not_found],
   ])("shows the message for %o and keeps sign-in disabled", async (answer, text) => {

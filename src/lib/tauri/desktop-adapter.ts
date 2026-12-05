@@ -8,16 +8,22 @@ import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, Fake
 /** `builtin`: Built-in Archive. `paperless`: Companion Mode (Documents live in Paperless-ngx). */
 export type ArchiveMode = "builtin" | "paperless";
 
-/** The outcome of checking an Instance address (Rust `InstanceCheck`). */
-export type InstanceCheck =
-  | { kind: "connected"; url: string; archiveMode: ArchiveMode; encrypted: boolean; version: string }
-  | { kind: "versionTooOld"; found: string }
-  | { kind: "archiveNotSetUp" }
-  | { kind: "httpRefused" }
-  | { kind: "notFound" };
-
 /** The kind of Instance an Account belongs to (Rust `InstanceKind`). */
 export type InstanceKind = "paperlessAi" | "paperlessNgx";
+
+/**
+ * The outcome of checking an Instance address (Rust `InstanceCheck`). `connected` is a
+ * Paperless-AI Instance with the Built-in Archive (with its version) or a Paperless-ngx Instance
+ * (`version: null`: Paperless-ngx names it only after sign-in).
+ */
+export type InstanceCheck =
+  | { kind: "connected"; url: string; instanceKind: InstanceKind; encrypted: boolean; version: string | null }
+  | { kind: "companionMode" }
+  | { kind: "versionTooOld"; found: string }
+  | { kind: "archiveNotSetUp" }
+  | { kind: "hostNotAllowed"; host: string }
+  | { kind: "httpRefused" }
+  | { kind: "notFound" };
 
 /** The signed-in Account (Rust `AccountSummary`). */
 export interface Account {

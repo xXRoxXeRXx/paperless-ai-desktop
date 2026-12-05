@@ -2,11 +2,14 @@ import type { DesktopAdapter, InstanceCheck } from "../tauri/desktop-adapter";
 
 export type ConnectedInstance = Extract<InstanceCheck, { kind: "connected" }>;
 
-/** What the connect screen says about the last check: an i18n key, its values and a tone. */
+/**
+ * What the connect screen says about the last check: an i18n key, its values and a tone. `info`
+ * explains the way forward (Companion Mode) and is not an error.
+ */
 export interface ConnectMessage {
   key: string;
   values?: Record<string, string>;
-  tone: "success" | "danger";
+  tone: "success" | "info" | "danger";
 }
 
 /**
@@ -73,13 +76,17 @@ export function messageFor(result: InstanceCheck): ConnectMessage {
   switch (result.kind) {
     case "connected":
       return {
-        key: result.archiveMode === "builtin" ? "connect_connected_builtin" : "connect_connected_companion",
+        key: result.instanceKind === "paperlessNgx" ? "connect_connected_ngx" : "connect_connected_builtin",
         tone: "success",
       };
+    case "companionMode":
+      return { key: "connect_companion_mode", tone: "info" };
     case "versionTooOld":
       return { key: "connect_version_too_old", values: { found: result.found }, tone: "danger" };
     case "archiveNotSetUp":
       return { key: "connect_archive_not_set_up", tone: "danger" };
+    case "hostNotAllowed":
+      return { key: "connect_host_not_allowed", values: { host: result.host }, tone: "danger" };
     case "httpRefused":
       return { key: "connect_http_refused", tone: "danger" };
     case "notFound":

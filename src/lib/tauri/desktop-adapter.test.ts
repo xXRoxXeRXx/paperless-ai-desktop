@@ -15,6 +15,7 @@ import {
   FAKE_PASSWORD,
   FakeDesktopAdapter,
   demoCheck,
+  demoNgxServer,
   normaliseUrl,
 } from "./fake-desktop-adapter";
 
@@ -67,12 +68,26 @@ describe("FakeDesktopAdapter", () => {
     await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn" });
   });
 
+  it("names the Paperless-ngx server behind each demo address", () => {
+    expect(demoNgxServer("https://ngx2.example")).toEqual({ version: "2.16.3", apiVersion: 9 });
+    expect(demoNgxServer("https://ngx3.example")).toEqual({ version: "3.5.1", apiVersion: 10 });
+    expect(demoNgxServer("https://ngxold.example")).toEqual({ version: "2.15.3", apiVersion: 8 });
+    expect(demoNgxServer("https://paperless.example")).toBeNull();
+  });
+
   it("has a demo answer for every outcome", () => {
     expect(demoCheck("https://paperless.example.com")).toEqual({
-      kind: "connected", url: "https://paperless.example.com", archiveMode: "builtin", encrypted: true, version: "4.9.0",
+      kind: "connected", url: "https://paperless.example.com", instanceKind: "paperlessAi", encrypted: true, version: "4.9.0",
     });
     expect(demoCheck("http://192.168.1.5:3000")).toMatchObject({ kind: "connected", encrypted: false });
-    expect(demoCheck("https://companion.example")).toMatchObject({ kind: "connected", archiveMode: "paperless" });
+    expect(demoCheck("https://companion.example")).toEqual({ kind: "companionMode" });
+    for (const host of ["ngx2.example", "ngx3.example", "ngxold.example"]) {
+      expect(demoCheck(`https://${host}`)).toEqual({
+        kind: "connected", url: `https://${host}`, instanceKind: "paperlessNgx", encrypted: true, version: null,
+      });
+    }
+    expect(demoCheck("http://ngx.local:8000")).toMatchObject({ instanceKind: "paperlessNgx", encrypted: false });
+    expect(demoCheck("https://badhost.example")).toEqual({ kind: "hostNotAllowed", host: "badhost.example" });
     expect(demoCheck("https://old.example")).toEqual({ kind: "versionTooOld", found: "4.8.2" });
     expect(demoCheck("https://setup.example")).toEqual({ kind: "archiveNotSetUp" });
     expect(demoCheck("http://paperless.example.com")).toEqual({ kind: "httpRefused" });
@@ -139,10 +154,8 @@ describe("FakeDesktopAdapter Watched Folders", () => {
   });
 
   it("learns the archive mode at sign-in and remembers a dismissed Companion Mode warning", async () => {
-    const fake = new FakeDesktopAdapter();
-    await expect(fake.companionWarningNeeded()).resolves.toBe(false);
-    await fake.signIn({ url: "companion.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
-    expect(fake.state.archiveMode).toBe("paperless");
+    // Companion Mode can no longer be signed in to; only an Account stored earlier has it.
+    const fake = new FakeDesktopAdapter({ archiveMode: "paperless" });
     await expect(fake.companionWarningNeeded()).resolves.toBe(true);
     await fake.dismissCompanionWarning();
     await expect(fake.companionWarningNeeded()).resolves.toBe(false);
@@ -288,8 +301,8 @@ describe("TauriDesktopAdapter", () => {
   it("fake takes archive mode and version from the Instance at sign-in", async () => {
     const fake = new FakeDesktopAdapter();
     await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: null, version: null });
-    await fake.signIn({ url: "https://companion.example", username: "anna", password: "correct horse", deviceName: "PC" });
-    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
+    await fake.signIn({ url: "https://paperless.example", username: "anna", password: "correct horse", deviceName: "PC" });
+    await expect(fake.getInstanceInfo()).resolves.toEqual({ archiveMode: "builtin", version: "4.9.0" });
   });
 
   it("lists, retries and reveals Failed Synchronizations through commands", async () => {

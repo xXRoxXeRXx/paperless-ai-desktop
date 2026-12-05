@@ -2,6 +2,7 @@
   // One module per icon: the package barrel would make Vite and Vitest load every icon.
   import CircleCheck from "lucide-svelte/icons/circle-check";
   import CircleX from "lucide-svelte/icons/circle-x";
+  import Info from "lucide-svelte/icons/info";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LockOpen from "lucide-svelte/icons/lock-open";
   import { untrack } from "svelte";
@@ -13,6 +14,10 @@
 
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
+
+  /** A Paperless-ngx Instance signs in with an API Token only. */
+  const isNgx = $derived(controller.instance?.instanceKind === "paperlessNgx");
+  const alertClass = { success: "alert-success", info: "alert-warn", danger: "alert-danger" } as const;
 
   // A code step or a request in flight belongs to the address that was checked.
   const checkedUrl = $derived(controller.instance?.url ?? null);
@@ -37,7 +42,8 @@
 
   function submitSignIn(event: SubmitEvent) {
     event.preventDefault();
-    if (signIn.step === "code") void signIn.submitCode();
+    if (isNgx) return;
+    else if (signIn.step === "code") void signIn.submitCode();
     else if (!controller.instance) return;
     else if (signIn.step === "apiKey") void signIn.submitApiKey(controller.instance.url);
     else void signIn.submitPassword(controller.instance.url);
@@ -87,17 +93,25 @@
       <div aria-live="polite">
         {#if controller.message}
           {@const message = controller.message}
-          <div class="alert {message.tone === 'success' ? 'alert-success' : 'alert-danger'}" role="status" data-testid="connect-message">
+          <div class="alert {alertClass[message.tone]}" role="status" data-testid="connect-message">
             {#if message.tone === "success"}
               <CircleCheck class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {:else if message.tone === "info"}
+              <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {:else}
               <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {/if}
             <div class="min-w-0 flex-1 text-fg/90">
               <div class="font-medium text-fg">{$_(message.key, { values: message.values })}</div>
               {#if controller.instance}
+                {@const instance = controller.instance}
                 <div class="mt-0.5 text-[0.83rem] text-muted">
-                  {$_("connect_version", { values: { version: controller.instance.version } })} · {controller.instance.url}
+                  {#if instance.version === null}
+                    {$_("connect_ngx_version_later")}
+                  {:else}
+                    {$_("connect_version", { values: { version: instance.version } })}
+                  {/if}
+                  · {instance.url}
                 </div>
               {/if}
             </div>
@@ -118,7 +132,16 @@
 
     <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn} novalidate>
       <fieldset class="space-y-4" disabled={!controller.canSignIn} data-testid="sign-in-form">
-        {#if signIn.step === "password"}
+        {#if isNgx}
+          <!-- Signing in with the token follows in US-008; until then the field only shows. -->
+          <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_token_heading")}</legend>
+          <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_token_hint")}</p>
+          <div>
+            <label class="label" for="api-token">{$_("signin_api_token")}</label>
+            <input id="api-token" class="input font-mono" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          </div>
+          <button class="btn btn-primary w-full" type="submit" disabled>{$_("signin_submit")}</button>
+        {:else if signIn.step === "password"}
           <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
           <div>
             <label class="label" for="username">{$_("signin_username")}</label>
@@ -194,7 +217,9 @@
           {/if}
         </div>
 
-        {#if signIn.step === "password"}
+        {#if isNgx}
+          <!-- The token form above has its own button. -->
+        {:else if signIn.step === "password"}
           <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitPassword}>
             {#if signIn.busy}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />

@@ -186,7 +186,7 @@ export interface FakeDesktopState {
   instances: Record<string, InstanceCheck>;
   /**
    * The archive mode of the signed-in Instance, as the Rust side stores it after sign-in. Signing
-   * in sets it from `demoCheck`, so a host containing `companion` gives Companion Mode.
+   * in to a Paperless-AI Instance sets it to `builtin`.
    */
   archiveMode: ArchiveMode | null;
   /** The Paperless-AI version of the signed-in Instance; signing in sets it from `demoCheck`. */
@@ -617,8 +617,8 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     };
     this.state.account = account;
     const check = this.state.instances[account.instanceUrl] ?? demoCheck(account.instanceUrl);
-    if (check.kind === "connected") {
-      this.state.archiveMode = check.archiveMode;
+    if (check.kind === "connected" && check.instanceKind === "paperlessAi") {
+      this.state.archiveMode = "builtin";
       this.state.instanceVersion = check.version;
     }
     return this.statusFor(account) as SignInOutcome;
@@ -651,10 +651,38 @@ export function normaliseUrl(input: string): string {
   return withScheme.replace(/\/+$/, "");
 }
 
+/** A demo Paperless-ngx server, as it reveals itself once an API Token is entered. */
+export interface DemoNgxServer {
+  /** The Paperless-ngx version (`X-Version`). */
+  version: string;
+  /** The server's highest API version (`X-Api-Version`); below 9 is too old. */
+  apiVersion: number;
+}
+
+/**
+ * The Paperless-ngx server behind a demo address: a host containing `ngx2` is 2.16.3 (API 9),
+ * `ngxold` is 2.15.3 (API 8, too old), any other host containing `ngx` is 3.5.1 (API 10).
+ * `null` for every other host.
+ */
+export function demoNgxServer(url: string): DemoNgxServer | null {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!host.includes("ngx")) return null;
+  if (host.includes("ngxold")) return { version: "2.15.3", apiVersion: 8 };
+  if (host.includes("ngx2")) return { version: "2.16.3", apiVersion: 9 };
+  return { version: "3.5.1", apiVersion: 10 };
+}
+
 /**
  * Answers for addresses without a fixed answer, so every message can be seen in a browser:
- * a host containing `companion` is in Companion Mode, `old` is too old, `setup` has no archive,
- * `missing` is not Paperless-AI, and `http://` is refused unless the host looks local.
+ * a host containing `ngx` is Paperless-ngx (see `demoNgxServer`), `badhost` is a Paperless-ngx
+ * refusing the host name, `companion` is Paperless-AI in Companion Mode, `old` is too old,
+ * `setup` has no archive, `missing` is neither, and `http://` is refused unless the host looks
+ * local. Anything else is Paperless-AI with the Built-in Archive.
  */
 export function demoCheck(url: string): InstanceCheck {
   let parsed: URL;
@@ -669,10 +697,12 @@ export function demoCheck(url: string): InstanceCheck {
   }
   const encrypted = parsed.protocol === "https:";
   if (!encrypted && !looksLocal(host)) return { kind: "httpRefused" };
+  if (demoNgxServer(url)) return { kind: "connected", url, instanceKind: "paperlessNgx", encrypted, version: null };
+  if (host.includes("badhost")) return { kind: "hostNotAllowed", host };
+  if (host.includes("companion")) return { kind: "companionMode" };
   if (host.includes("old")) return { kind: "versionTooOld", found: "4.8.2" };
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
-  const archiveMode = host.includes("companion") ? "paperless" : "builtin";
-  return { kind: "connected", url, archiveMode, encrypted, version: "4.9.0" };
+  return { kind: "connected", url, instanceKind: "paperlessAi", encrypted, version: "4.9.0" };
 }
 
 function patternRefusal(pattern: string): ExclusionRefusal | null {

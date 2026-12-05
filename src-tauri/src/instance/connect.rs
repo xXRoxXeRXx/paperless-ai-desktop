@@ -1,7 +1,15 @@
-//! Checking an Instance address before signing in: can the client work with it?
+//! Checking an Instance address before signing in: which kind of Instance answers, and can the
+//! client work with it?
+//!
+//! Paperless-AI's `GET /api/session` is asked first. When that does not answer like Paperless-AI,
+//! an unauthenticated request checks for Paperless-ngx ([`ngx::detect`]). Paperless-ngx names its
+//! version only to an authenticated request, so its version is checked at sign-in.
 
 use super::address::{check_url, normalise_url, UrlPolicy};
-use super::{ArchiveMode, HttpInstanceClient, InstanceError, PaperlessAiClient, SessionInfo};
+use super::ngx::detect::{self, NgxProbe};
+use super::{
+    ArchiveMode, HttpInstanceClient, InstanceError, InstanceKind, PaperlessAiClient, SessionInfo,
+};
 use serde::Serialize;
 
 /// The outcome of checking an address, one per message on the connect screen.
@@ -12,26 +20,32 @@ use serde::Serialize;
     rename_all_fields = "camelCase"
 )]
 pub enum InstanceCheck {
-    /// A Paperless-AI Instance the client can work with.
+    /// An Instance the client can sign in to: a Paperless-AI Instance with the Built-in Archive,
+    /// or a Paperless-ngx Instance.
     Connected {
         /// The normalised address, to sign in with.
         url: String,
-        archive_mode: ArchiveMode,
+        instance_kind: InstanceKind,
         /// False for a local `http://` address ("Not encrypted").
         encrypted: bool,
-        version: String,
+        /// The Paperless-AI version; `None` for Paperless-ngx, which names it only after sign-in.
+        version: Option<String>,
     },
+    /// Paperless-AI in Companion Mode: the user connects to its Paperless-ngx instead.
+    CompanionMode,
     /// Paperless-AI older than 4.9.0.
     VersionTooOld { found: String },
-    /// The Instance answers, but its archive is not set up yet.
+    /// The Paperless-AI Instance answers, but its archive is not set up yet.
     ArchiveNotSetUp,
+    /// Paperless-ngx refused the host name (`PAPERLESS_ALLOWED_HOSTS`).
+    HostNotAllowed { host: String },
     /// `http://` to an address outside the user's network.
     HttpRefused,
-    /// No Paperless-AI answers at this address.
+    /// Neither Paperless-AI nor Paperless-ngx answers at this address.
     NotFound,
 }
 
-/// Normalises `input`, applies the HTTP policy and asks the Instance for its session.
+/// Normalises `input`, applies the HTTP policy and finds out which kind of Instance answers.
 pub async fn check_instance(input: &str) -> InstanceCheck {
     let url = normalise_url(input);
     let encrypted = match check_url(&url).await {
@@ -43,11 +57,17 @@ pub async fn check_instance(input: &str) -> InstanceCheck {
         Ok(client) => client,
         Err(_) => return InstanceCheck::NotFound,
     };
-    let session = client.get_session().await;
-    session_outcome(url, encrypted, session)
+    match session_outcome(url.clone(), encrypted, client.get_session().await) {
+        InstanceCheck::NotFound => {
+            let probe = detect::probe(&url).await;
+            ngx_outcome(url, encrypted, probe)
+        }
+        outcome => outcome,
+    }
 }
 
-/// Maps the answer of `GET /api/session` to the outcome shown to the user.
+/// Maps the answer of `GET /api/session` to the outcome shown to the user. [`InstanceCheck::NotFound`]
+/// means "not Paperless-AI".
 pub fn session_outcome(
     url: String,
     encrypted: bool,
@@ -58,15 +78,32 @@ pub fn session_outcome(
             archive: Some(archive),
             version,
             ..
-        }) => InstanceCheck::Connected {
-            url,
-            archive_mode: archive.mode,
-            encrypted,
-            version,
+        }) => match archive.mode {
+            ArchiveMode::Builtin => InstanceCheck::Connected {
+                url,
+                instance_kind: InstanceKind::PaperlessAi,
+                encrypted,
+                version: Some(version),
+            },
+            ArchiveMode::Paperless => InstanceCheck::CompanionMode,
         },
         Ok(SessionInfo { archive: None, .. }) => InstanceCheck::ArchiveNotSetUp,
         Err(InstanceError::VersionTooOld { found }) => InstanceCheck::VersionTooOld { found },
         Err(_) => InstanceCheck::NotFound,
+    }
+}
+
+/// Maps the Paperless-ngx probe to the outcome shown to the user.
+pub fn ngx_outcome(url: String, encrypted: bool, probe: NgxProbe) -> InstanceCheck {
+    match probe {
+        NgxProbe::PaperlessNgx => InstanceCheck::Connected {
+            url,
+            instance_kind: InstanceKind::PaperlessNgx,
+            encrypted,
+            version: None,
+        },
+        NgxProbe::HostNotAllowed { host } => InstanceCheck::HostNotAllowed { host },
+        NgxProbe::NotPaperlessNgx => InstanceCheck::NotFound,
     }
 }
 
@@ -80,21 +117,52 @@ mod tests {
 
     #[tokio::test]
     async fn outcome_from_the_fake_in_both_modes() {
-        for (fake, mode) in [
-            (FakeInstance::builtin(), ArchiveMode::Builtin),
-            (FakeInstance::companion(), ArchiveMode::Paperless),
-        ] {
-            let outcome = session_outcome("https://x".into(), true, fake.get_session().await);
-            assert_eq!(
-                outcome,
-                InstanceCheck::Connected {
-                    url: "https://x".into(),
-                    archive_mode: mode,
-                    encrypted: true,
-                    version: "4.9.0".into()
-                }
-            );
-        }
+        assert_eq!(
+            session_outcome(
+                "https://x".into(),
+                true,
+                FakeInstance::builtin().get_session().await
+            ),
+            InstanceCheck::Connected {
+                url: "https://x".into(),
+                instance_kind: InstanceKind::PaperlessAi,
+                encrypted: true,
+                version: Some("4.9.0".into())
+            }
+        );
+        assert_eq!(
+            session_outcome(
+                "https://x".into(),
+                true,
+                FakeInstance::companion().get_session().await
+            ),
+            InstanceCheck::CompanionMode
+        );
+    }
+
+    #[test]
+    fn outcome_for_every_probe() {
+        assert_eq!(
+            ngx_outcome("http://nas".into(), false, NgxProbe::PaperlessNgx),
+            InstanceCheck::Connected {
+                url: "http://nas".into(),
+                instance_kind: InstanceKind::PaperlessNgx,
+                encrypted: false,
+                version: None
+            }
+        );
+        assert_eq!(
+            ngx_outcome(
+                "u".into(),
+                true,
+                NgxProbe::HostNotAllowed { host: "nas".into() }
+            ),
+            InstanceCheck::HostNotAllowed { host: "nas".into() }
+        );
+        assert_eq!(
+            ngx_outcome("u".into(), true, NgxProbe::NotPaperlessNgx),
+            InstanceCheck::NotFound
+        );
     }
 
     #[test]
@@ -137,13 +205,31 @@ mod tests {
     fn serializes_for_the_frontend() {
         let connected = InstanceCheck::Connected {
             url: "https://x".into(),
-            archive_mode: ArchiveMode::Paperless,
+            instance_kind: InstanceKind::PaperlessAi,
             encrypted: false,
-            version: "4.9.0".into(),
+            version: Some("4.9.0".into()),
         };
         assert_eq!(
             serde_json::to_value(connected).unwrap(),
-            json!({ "kind": "connected", "url": "https://x", "archiveMode": "paperless", "encrypted": false, "version": "4.9.0" })
+            json!({ "kind": "connected", "url": "https://x", "instanceKind": "paperlessAi", "encrypted": false, "version": "4.9.0" })
+        );
+        let ngx = InstanceCheck::Connected {
+            url: "https://x".into(),
+            instance_kind: InstanceKind::PaperlessNgx,
+            encrypted: true,
+            version: None,
+        };
+        assert_eq!(
+            serde_json::to_value(ngx).unwrap(),
+            json!({ "kind": "connected", "url": "https://x", "instanceKind": "paperlessNgx", "encrypted": true, "version": null })
+        );
+        assert_eq!(
+            serde_json::to_value(InstanceCheck::CompanionMode).unwrap(),
+            json!({ "kind": "companionMode" })
+        );
+        assert_eq!(
+            serde_json::to_value(InstanceCheck::HostNotAllowed { host: "nas".into() }).unwrap(),
+            json!({ "kind": "hostNotAllowed", "host": "nas" })
         );
         assert_eq!(
             serde_json::to_value(InstanceCheck::VersionTooOld {
@@ -174,9 +260,78 @@ mod tests {
             check_instance(&input).await,
             InstanceCheck::Connected {
                 url: server.uri(),
-                archive_mode: ArchiveMode::Builtin,
+                instance_kind: InstanceKind::PaperlessAi,
                 encrypted: false,
-                version: "4.9.3".into()
+                version: Some("4.9.3".into())
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn check_reports_companion_mode_without_asking_for_paperless_ngx() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "version": "4.9.0", "archive": { "mode": "paperless" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/ui_settings/"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            check_instance(&server.uri()).await,
+            InstanceCheck::CompanionMode
+        );
+    }
+
+    #[tokio::test]
+    async fn check_finds_paperless_ngx_behind_its_login_redirect() {
+        // As Paperless-ngx 2.16.3 and 3.5.1 answer without credentials.
+        let server = MockServer::start().await;
+        Mock::given(path("/api/session"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "/accounts/login/?next=/api/session"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/ui_settings/"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("www-authenticate", "Token")
+                    .set_body_json(
+                        json!({ "detail": "Authentication credentials were not provided." }),
+                    ),
+            )
+            .mount(&server)
+            .await;
+        assert_eq!(
+            check_instance(&format!("{}/", server.uri())).await,
+            InstanceCheck::Connected {
+                url: server.uri(),
+                instance_kind: InstanceKind::PaperlessNgx,
+                encrypted: false,
+                version: None
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn check_reports_a_host_paperless_ngx_refuses() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(400).set_body_string(
+                "<html><head><title>Bad Request (400)</title></head><body><h1>Bad Request (400)</h1></body></html>",
+            ))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            check_instance(&server.uri()).await,
+            InstanceCheck::HostNotAllowed {
+                host: "127.0.0.1".into()
             }
         );
     }
@@ -228,5 +383,29 @@ mod tests {
             .mount(&server)
             .await;
         assert_eq!(check_instance(&server.uri()).await, InstanceCheck::NotFound);
+    }
+
+    /// `PAD_NGX_URL=http://127.0.0.1:18351 cargo test real_server_check -- --ignored`, against the
+    /// throwaway servers of `scripts/ngx-fixtures`; `PAD_AI_URL` adds a Paperless-AI Instance.
+    #[tokio::test]
+    #[ignore = "needs a real Paperless-ngx server"]
+    async fn real_server_check() {
+        let url = std::env::var("PAD_NGX_URL").expect("PAD_NGX_URL");
+        assert!(matches!(
+            check_instance(&url).await,
+            InstanceCheck::Connected {
+                instance_kind: InstanceKind::PaperlessNgx,
+                ..
+            }
+        ));
+        if let Ok(url) = std::env::var("PAD_AI_URL") {
+            assert!(matches!(
+                check_instance(&url).await,
+                InstanceCheck::Connected {
+                    instance_kind: InstanceKind::PaperlessAi,
+                    ..
+                }
+            ));
+        }
     }
 }

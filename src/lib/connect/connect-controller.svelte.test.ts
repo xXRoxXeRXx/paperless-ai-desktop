@@ -6,7 +6,7 @@ import { ConnectController, messageFor } from "./connect-controller.svelte";
 const builtin: InstanceCheck = {
   kind: "connected",
   url: "https://paperless.example",
-  archiveMode: "builtin",
+  instanceKind: "paperlessAi",
   encrypted: true,
   version: "4.9.0",
 };
@@ -103,8 +103,33 @@ describe("ConnectController", () => {
     expect(controller.message?.key).toBe("connect_not_found");
   });
 
-  it("names Companion Mode and passes the found version", () => {
-    expect(messageFor({ ...builtin, archiveMode: "paperless" }).key).toBe("connect_connected_companion");
+  it("names the kind of Instance, Companion Mode and the refused host", () => {
+    expect(messageFor(builtin)).toEqual({ key: "connect_connected_builtin", tone: "success" });
+    expect(messageFor({ ...builtin, instanceKind: "paperlessNgx", version: null })).toEqual({
+      key: "connect_connected_ngx",
+      tone: "success",
+    });
+    expect(messageFor({ kind: "companionMode" })).toEqual({ key: "connect_companion_mode", tone: "info" });
+    expect(messageFor({ kind: "hostNotAllowed", host: "nas" })).toEqual({
+      key: "connect_host_not_allowed",
+      values: { host: "nas" },
+      tone: "danger",
+    });
+  });
+
+  it("allows sign-in for Paperless-ngx but not for Companion Mode", async () => {
+    const controller = controllerWith({});
+    controller.setUrl("ngx3.example");
+    await controller.check();
+    expect(controller.instance?.instanceKind).toBe("paperlessNgx");
+    expect(controller.canSignIn).toBe(true);
+    controller.setUrl("companion.example");
+    await controller.check();
+    expect(controller.instance).toBeNull();
+    expect(controller.canSignIn).toBe(false);
+  });
+
+  it("passes the found version", () => {
     expect(messageFor({ kind: "versionTooOld", found: "4.8.1" }).values).toEqual({ found: "4.8.1" });
   });
 });
