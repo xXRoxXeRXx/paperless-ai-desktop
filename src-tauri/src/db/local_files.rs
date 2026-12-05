@@ -50,6 +50,9 @@ pub struct LocalFile {
     pub task_version_of: Option<i64>,
     /// The Duplicate Copy Paperless-ngx kept when the content was a Duplicate.
     pub duplicate_copy_document_id: Option<i64>,
+    /// The content whose upload was started and not answered yet (crash safety without
+    /// Idempotency-Key); `None` once the Instance answered.
+    pub upload_started_sha256: Option<String>,
     pub failure_reason: Option<String>,
     pub attempts: i64,
     /// When a scheduled retry is due, Unix milliseconds.
@@ -71,7 +74,7 @@ pub struct StateCounts {
 const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, md5, state, \
      linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
      next_attempt_at, updated_at, task_sha256, task_started_at, task_version_of, \
-     duplicate_copy_document_id";
+     duplicate_copy_document_id, upload_started_sha256";
 
 /// A pending row that the queue takes: not waiting for the outcome of an upload.
 const IN_QUEUE: &str = "state = 'pending' AND task_sha256 IS NULL";
@@ -101,7 +104,7 @@ pub async fn upsert_discovered_on(
     mtime: i64,
 ) -> Result<LocalFile, sqlx::Error> {
     let changed = sqlx::query_as::<_, LocalFile>(&format!(
-        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, md5 = NULL, state = 'pending',            failure_reason = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
+        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, md5 = NULL, upload_started_sha256 = NULL, state = 'pending',            failure_reason = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
     ))
     .bind(watched_folder_id)
     .bind(relative_path)
@@ -259,7 +262,7 @@ pub async fn mark_synchronized(
     sqlx::query(
         "UPDATE local_files SET state = 'synchronized', linked_document_id = ?, \
          last_uploaded_sha256 = ?, task_id = ?, failure_reason = NULL, attempts = 0, \
-         next_attempt_at = NULL, task_sha256 = NULL, task_started_at = NULL, \
+         next_attempt_at = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, duplicate_copy_document_id = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(linked_document_id)
@@ -299,7 +302,7 @@ pub async fn mark_duplicate(
     sqlx::query(
         "UPDATE local_files SET state = 'duplicate', linked_document_id = ?, \
          last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), failure_reason = NULL, \
-         attempts = 0, next_attempt_at = NULL, task_sha256 = NULL, task_started_at = NULL, \
+         attempts = 0, next_attempt_at = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, duplicate_copy_document_id = ?, updated_at = ? WHERE id = ?",
     )
     .bind(document_id)
@@ -316,7 +319,7 @@ pub async fn mark_duplicate(
 pub async fn mark_failed(pool: &SqlitePool, id: i64, reason: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'failed', failure_reason = ?, attempts = attempts + 1, \
-         next_attempt_at = NULL, task_id = NULL, task_sha256 = NULL, task_started_at = NULL, \
+         next_attempt_at = NULL, task_id = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(reason)
@@ -324,6 +327,23 @@ pub async fn mark_failed(pool: &SqlitePool, id: i64, reason: &str) -> Result<(),
     .bind(id)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Persists that the upload of `sha256` starts now, before it is sent. Paperless-ngx has no
+/// Idempotency-Key: a row found with this set (crash, dropped connection) is looked up by checksum
+/// before it is uploaded again.
+pub async fn mark_upload_started(
+    pool: &SqlitePool,
+    id: i64,
+    sha256: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE local_files SET upload_started_sha256 = ?, updated_at = ? WHERE id = ?")
+        .bind(sha256)
+        .bind(now_ms())
+        .bind(id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -341,7 +361,7 @@ pub async fn await_outcome(
     next_poll_at: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE local_files SET state = 'pending', task_id = ?, task_sha256 = ?, \
+        "UPDATE local_files SET state = 'pending', task_id = ?, task_sha256 = ?, upload_started_sha256 = NULL, \
          task_version_of = ?, task_started_at = ?, next_attempt_at = ?, failure_reason = NULL, \
          updated_at = ? WHERE id = ?",
     )
@@ -432,7 +452,7 @@ pub async fn settle_outcome_of_changed(
         "UPDATE local_files SET state = 'pending', \
          linked_document_id = COALESCE(?, linked_document_id), \
          last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), \
-         duplicate_copy_document_id = ?, task_sha256 = NULL, task_started_at = NULL, \
+         duplicate_copy_document_id = ?, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, next_attempt_at = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(linked_document_id)

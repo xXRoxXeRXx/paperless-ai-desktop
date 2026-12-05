@@ -14,6 +14,15 @@
 //!   one; the old Linked Document stays (ADR-0003). The Local File stays linked to the Document a
 //!   version was added to, although Paperless-ngx names the new version row in its outcome.
 //! - Uploads, Duplicates, Document Versions and Failed Synchronizations go into the Activity log.
+//! - Crash safety without Idempotency-Key (Paperless-ngx): before an upload is sent, the row is
+//!   marked "upload started" with the SHA-256 (`upload_started_sha256`); any answer clears it. A
+//!   row still marked after a crash or a dropped connection has no task to wait for, so it goes
+//!   through [`super::decide`] again, which asks `find_document_by_checksum` before any upload: a
+//!   hit records a Duplicate of that Document (counted as this client's upload), no hit uploads
+//!   again. Known gap: Paperless-ngx finds a file only once its consumer has stored it, so when the
+//!   first upload is still being consumed, the lookup finds nothing and a second Document can
+//!   appear (on 3.x as a flagged Duplicate Copy). A Document Version cannot be found by checksum
+//!   at all (`checksum__iexact` matches a Document's first upload only).
 //! - Paperless-ngx answers an upload with a task id only (`Pending`): the Local File stays pending
 //!   with the task and the uploaded content stored, and [`super::outcomes`] records the outcome
 //!   once Paperless-ngx reports it ([`record_outcome`]).
@@ -164,7 +173,18 @@ async fn carry_out(
             Ok(Processed::Skipped)
         }
         Action::MarkDuplicate(document_id) => {
-            local_files::mark_duplicate(pool, file.id, document_id, None, None).await?;
+            // An upload of this content was started and never answered (crash, dropped
+            // connection), and the Instance holds it now: most likely that upload, so it counts as
+            // uploaded by this client.
+            let interrupted_upload = file.upload_started_sha256.as_deref() == Some(&hash.sha256);
+            if interrupted_upload {
+                log::info!(
+                    "{}: an unanswered upload reached the Instance as Document {document_id}",
+                    file.relative_path
+                );
+            }
+            let uploaded = interrupted_upload.then_some(hash.sha256.as_str());
+            local_files::mark_duplicate(pool, file.id, document_id, uploaded, None).await?;
             Ok(Processed::Duplicate {
                 document_id,
                 uploaded: false,
@@ -198,6 +218,7 @@ async fn upload_new(
     filename: &str,
     hash: &FileHash,
 ) -> Result<Processed, sqlx::Error> {
+    local_files::mark_upload_started(pool, id, &hash.sha256).await?;
     match client.upload(path, filename, &hash.sha256).await {
         Ok(result) => record_upload(pool, id, &hash.sha256, result, None).await,
         Err(error) => record_error(pool, id, error).await,
@@ -213,6 +234,7 @@ async fn upload_version(
     hash: &FileHash,
     document_id: i64,
 ) -> Result<Processed, sqlx::Error> {
+    local_files::mark_upload_started(pool, id, &hash.sha256).await?;
     match client
         .upload_version(document_id, path, filename, VERSION_COMMENT)
         .await
@@ -426,6 +448,14 @@ mod tests {
 
         async fn row(&self, id: i64) -> LocalFile {
             local_files::get(&self.pool, id).await.unwrap().unwrap()
+        }
+
+        /// The row with `before`'s `updated_at`, to compare everything else.
+        async fn unmarked_time(&self, id: i64, before: &LocalFile) -> LocalFile {
+            LocalFile {
+                updated_at: before.updated_at,
+                ..self.row(id).await
+            }
         }
 
         /// Decides against the stored index and processes, as the queue runner does.
@@ -775,7 +805,11 @@ mod tests {
             let outcome = fixture.sync(&file, &hash).await;
 
             assert_eq!(outcome, Processed::Interrupted(error));
-            assert_eq!(fixture.row(file.id).await, file);
+            // Unchanged but for the mark of the unanswered upload.
+            assert_eq!(
+                fixture.unmarked_time(file.id, &file).await,
+                started(&file, &hash)
+            );
             assert!(fixture.fake.documents().is_empty());
         }
     }
@@ -995,7 +1029,10 @@ mod tests {
             outcome,
             Processed::Interrupted(InstanceError::Server { status: 502 })
         );
-        assert_eq!(fixture.row(file.id).await, changed);
+        assert_eq!(
+            fixture.unmarked_time(file.id, &changed).await,
+            started(&changed, &new_hash)
+        );
 
         fixture.fake.fail_next(
             CallKind::UploadVersion,
@@ -1016,6 +1053,14 @@ mod tests {
         assert_eq!(row.state, LocalFileState::Failed);
         assert_eq!(row.linked_document_id, Some(document), "the link stays");
         assert_eq!(fixture.fake.documents()[0].versions, 1);
+    }
+
+    /// `file` as an upload of `hash` that got no answer leaves it: marked as started.
+    fn started(file: &LocalFile, hash: &FileHash) -> LocalFile {
+        LocalFile {
+            upload_started_sha256: Some(hash.sha256.clone()),
+            ..file.clone()
+        }
     }
 
     #[test]

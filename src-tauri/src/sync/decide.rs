@@ -147,6 +147,7 @@ mod tests {
             task_started_at: None,
             task_version_of: None,
             duplicate_copy_document_id: None,
+            upload_started_sha256: None,
         }
     }
 

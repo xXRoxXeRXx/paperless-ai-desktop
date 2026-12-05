@@ -170,6 +170,9 @@ struct State {
     next_task: u64,
     pending_polls: u32,
     task_failures: VecDeque<String>,
+    /// Paperless-ngx: the next uploads are taken but their answers are lost (connection dropped);
+    /// `true` when the consumer has already stored the file by the time the client asks again.
+    dropped_answers: VecDeque<bool>,
     version: String,
     office_documents: bool,
     user: SessionUser,
@@ -216,6 +219,7 @@ impl FakeInstance {
                 next_task: 1,
                 pending_polls: 0,
                 task_failures: VecDeque::new(),
+                dropped_answers: VecDeque::new(),
                 version: "4.9.0".to_owned(),
                 office_documents: false,
                 user: SessionUser {
@@ -270,6 +274,13 @@ impl FakeInstance {
     pub fn with_pending_polls(mut self, polls: u32) -> Self {
         self.state_mut().pending_polls = polls;
         self
+    }
+
+    /// Paperless-ngx: the next upload is taken, but its answer never reaches the client, which
+    /// sees a network error. With `consumed`, the consumer has stored the file before the client
+    /// asks again; without, it is still working on it. Several apply in order.
+    pub fn drop_next_upload_answer(&self, consumed: bool) {
+        self.state().dropped_answers.push_back(consumed);
     }
 
     /// Paperless-ngx: the task of the next upload fails with `reason`. Several apply in order.
@@ -911,6 +922,24 @@ impl InstanceClient for FakeInstance {
     ) -> Result<UploadResult, InstanceError> {
         self.in_flight_delay().await;
         let result = self.store_upload(path, filename, idempotency_key);
+        if let Ok(UploadResult {
+            status: UploadStatus::Pending { task_id },
+            ..
+        }) = &result
+        {
+            let mut state = self.state();
+            if let Some(consumed) = state.dropped_answers.pop_front() {
+                if consumed {
+                    if let Some(work) = state.tasks.get(task_id).map(|task| task.work.clone()) {
+                        let outcome = state.finish_task(work);
+                        if let Some(task) = state.tasks.get_mut(task_id) {
+                            task.outcome = Some(outcome);
+                        }
+                    }
+                }
+                return Err(InstanceError::Network("connection dropped".to_owned()));
+            }
+        }
         if result.is_ok() && !self.answer_delay.is_zero() {
             tokio::time::sleep(self.answer_delay).await;
         }

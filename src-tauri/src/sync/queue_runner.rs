@@ -1202,6 +1202,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paperless_ngx_a_dropped_upload_answer_ends_with_one_document_after_a_restart() {
+        for api in [9, 10] {
+            let dir = tempfile::tempdir().unwrap();
+            let files = dir.path().join("Scans");
+            fs::create_dir_all(&files).unwrap();
+            let database = crate::db::database_path(&dir.path().join("data"));
+            let fake = Arc::new(FakeInstance::ngx(api));
+            let context = |pool: &SqlitePool| QueueContext {
+                pool: pool.clone(),
+                client: fake.clone(),
+                hasher: Hasher::default(),
+                cancellations: FolderCancellations::default(),
+                availability: FolderAvailability::default(),
+                progress: Arc::new(|_| {}),
+                control: SyncControl::default(),
+            };
+            let pool = crate::db::open(&database).await.unwrap();
+            instance_settings::store_kind(&pool, InstanceKind::PaperlessNgx, Some(api)).await;
+            let folder_id = folders::add_folder(&pool, &files.display().to_string(), None)
+                .await
+                .unwrap();
+            let path = files.join("scan.pdf");
+            fs::write(&path, b"scanned letter").unwrap();
+            let metadata = fs::metadata(&path).unwrap();
+            let id = local_files::upsert_discovered(
+                &pool,
+                folder_id,
+                "scan.pdf",
+                metadata.len() as i64,
+                to_ms(metadata.modified().unwrap()),
+            )
+            .await
+            .unwrap()
+            .id;
+            // Paperless-ngx takes and stores the file, but the answer is lost.
+            fake.drop_next_upload_answer(true);
+
+            let outcome = run_until_idle(&context(&pool)).await.unwrap();
+
+            assert!(
+                matches!(
+                    outcome,
+                    RunOutcome::Interrupted(InstanceError::Network(_), _)
+                ),
+                "API {api}: {outcome:?}"
+            );
+            let row = local_files::get(&pool, id).await.unwrap().unwrap();
+            assert_eq!(row.state, LocalFileState::Pending);
+            assert_eq!(
+                row.upload_started_sha256,
+                Some(sha256_hex(b"scanned letter"))
+            );
+            assert_eq!(row.task_id, None);
+            assert_eq!(fake.documents().len(), 1, "stored on the Instance");
+            pool.close().await;
+
+            // Restart; the back-off is over.
+            let pool = crate::db::open(&database).await.unwrap();
+            sqlx::query("UPDATE local_files SET next_attempt_at = 0")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let outcome = run_until_idle(&context(&pool)).await.unwrap();
+
+            assert!(
+                matches!(outcome, RunOutcome::Idle(_)),
+                "API {api}: {outcome:?}"
+            );
+            let documents = fake.documents();
+            assert_eq!(documents.len(), 1, "API {api}: no second Document");
+            assert_eq!(fake.call_count(CallKind::Upload), 1, "API {api}");
+            assert_eq!(fake.call_count(CallKind::FindDocumentByChecksum), 2);
+            let row = local_files::get(&pool, id).await.unwrap().unwrap();
+            assert_eq!(row.state, LocalFileState::Duplicate);
+            assert_eq!(row.linked_document_id, Some(documents[0].id));
+            // Counted as this client's upload, so it is never sent again.
+            assert_eq!(
+                row.last_uploaded_sha256,
+                Some(sha256_hex(b"scanned letter"))
+            );
+            assert_eq!(row.upload_started_sha256, None);
+            pool.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn paperless_ngx_an_upload_never_taken_is_sent_again_after_a_restart() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("scan.pdf", b"scanned letter").await;
+        // The upload was marked as started, then the app died before sending it.
+        local_files::mark_upload_started(&fixture.pool, id, &sha256_hex(b"scanned letter"))
+            .await
+            .unwrap();
+
+        run_through_outcomes(&fixture).await;
+
+        assert_eq!(fixture.fake.call_count(CallKind::FindDocumentByChecksum), 1);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+        assert_eq!(fixture.fake.documents().len(), 1);
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Synchronized);
+        assert_eq!(row.upload_started_sha256, None);
+    }
+
+    #[tokio::test]
+    async fn every_answer_clears_the_upload_started_mark() {
+        for fake in [FakeInstance::ngx(10), FakeInstance::builtin()] {
+            let fixture = Fixture::new(fake).await;
+            let stored = fixture.add("stored.pdf", b"stored").await;
+            run_through_outcomes(&fixture).await;
+            fixture.fake.fail_next(
+                CallKind::Upload,
+                InstanceError::UnsupportedFile {
+                    reason: "not supported".into(),
+                },
+            );
+            let refused = fixture.add("refused.pdf", b"refused").await;
+            run_through_outcomes(&fixture).await;
+            for id in [stored, refused] {
+                let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+                assert_eq!(row.upload_started_sha256, None, "{}", row.relative_path);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn pausing_stops_the_poller() {
         let fixture = Fixture::new(FakeInstance::ngx(10)).await;
         let id = fixture.add("scan.pdf", b"new scan").await;

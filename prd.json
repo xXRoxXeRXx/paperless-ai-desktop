@@ -218,8 +218,8 @@
         "Tests pass"
       ],
       "priority": 13,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Migration 0008 local_files.upload_started_sha256, set by process.rs before every upload and cleared by every answer. The lookup before an upload already existed (US-010 decide); a hit for a marked row records a Duplicate counted as this client's upload. Known gap in the process.rs module comment; the README part of the PRD belongs to US-017."
     },
     {
       "id": "US-014",
