@@ -15,7 +15,7 @@ use crate::watched_folders::cancel::FolderCancellations;
 use sqlx::SqlitePool;
 use std::time::Duration;
 
-/// Facade over [`SyncControl`], [`SyncStatusBoard`] and the database pool. Cheap to clone.
+/// Facade over `SyncControl`, `SyncStatusBoard` and the database pool. Cheap to clone.
 #[derive(Clone)]
 pub struct SyncEngine {
     pool: SqlitePool,

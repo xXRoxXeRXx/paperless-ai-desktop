@@ -31,7 +31,7 @@ use super::Action;
 use crate::db::activity::{self, ActivityKind, NewActivity};
 use crate::db::{local_files, local_files::LocalFile, now_ms, to_ms};
 use crate::hashing::{absolute_path, FileHash};
-use crate::instance::{InstanceClient, InstanceError, UploadResult, UploadStatus};
+use crate::instance::{InstanceClient, InstanceError, UploadResult, UploadStatus, VERSION_COMMENT};
 use crate::watched_folders::cancel::CancelToken;
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -65,9 +65,6 @@ pub enum Processed {
     /// The Watched Folder was removed; nothing was sent.
     Cancelled,
 }
-
-/// The comment every Document Version uploaded by this client carries.
-pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
 
 /// The first poll for the outcome of an upload is due this long after it was sent.
 pub const FIRST_POLL_AFTER_MS: i64 = 5_000;

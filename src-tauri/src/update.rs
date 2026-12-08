@@ -28,7 +28,7 @@ pub enum UpdateError {
 
 /// Pauses Synchronization for the update and waits for the running Local Files. Remembers whether
 /// it was running. On a timeout the pause stays: call [`abandon`] to undo it.
-pub async fn prepare(
+pub(crate) async fn prepare(
     pool: &SqlitePool,
     control: &SyncControl,
     wait: Duration,
@@ -49,7 +49,7 @@ pub async fn prepare(
 
 /// The update did not install: resumes Synchronization if [`prepare`] paused it. Returns whether
 /// it resumed.
-pub async fn abandon(pool: &SqlitePool, control: &SyncControl) -> Result<bool, UpdateError> {
+pub(crate) async fn abandon(pool: &SqlitePool, control: &SyncControl) -> Result<bool, UpdateError> {
     if !take_resume_flag(pool).await? {
         return Ok(false);
     }
@@ -58,7 +58,7 @@ pub async fn abandon(pool: &SqlitePool, control: &SyncControl) -> Result<bool, U
     Ok(true)
 }
 
-/// At start, before the [`SyncControl`] is loaded: un-pauses a sync that was paused only for the
+/// At start, before the `SyncControl` is loaded: un-pauses a sync that was paused only for the
 /// update. Returns whether it did.
 pub async fn resume_after_restart(pool: &SqlitePool) -> Result<bool, UpdateError> {
     if !take_resume_flag(pool).await? {

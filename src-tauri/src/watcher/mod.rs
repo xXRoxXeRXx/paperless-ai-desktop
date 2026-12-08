@@ -2,20 +2,20 @@
 //! `src-tauri/src/watcher`, with document types instead of media filters).
 //!
 //! The pipeline has three stages:
-//! 1. [`callback`]: one native `notify` watcher for all Watched Folders (recursive). Create and
+//! 1. `callback`: one native `notify` watcher for all Watched Folders (recursive). Create and
 //!    modify events go on; delete and rename-away events are ignored (FR-12).
-//! 2. [`batch`]: events are collected until 2 seconds pass without a new one.
-//! 3. [`stability`]: each admitted file waits until its size and mtime stayed the same for
+//! 2. `batch`: events are collected until 2 seconds pass without a new one.
+//! 3. `stability`: each admitted file waits until its size and mtime stayed the same for
 //!    2 seconds (FR-13), then it is queued: its `local_files` row is recorded as `pending`.
 //!
 //! Ambiguous events ask the scanner to rescan the Watched Folder they name; an overflow (lost
 //! events) rescans every Watched Folder. A folder that appears (created, moved in) is walked and
 //! its files go through the stability check like any other.
 
-pub mod batch;
-pub mod callback;
-pub mod stability;
-pub mod state;
+mod batch;
+mod callback;
+mod stability;
+mod state;
 
 use crate::db::{self, folders, local_files};
 use crate::file_types;

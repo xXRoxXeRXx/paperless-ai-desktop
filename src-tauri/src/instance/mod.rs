@@ -28,6 +28,9 @@ pub use types::{
 use async_trait::async_trait;
 use std::path::Path;
 
+/// The comment every Document Version uploaded by this client carries.
+pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
+
 /// The calls the sync engine makes, for both kinds of Instance.
 #[async_trait]
 pub trait InstanceClient: Send + Sync {

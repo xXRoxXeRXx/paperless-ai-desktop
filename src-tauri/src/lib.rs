@@ -127,7 +127,7 @@ pub fn run() {
                 scan_pool.clone(),
                 std::sync::Arc::new(move |status| {
                     tray::on_status(&status_app, status);
-                    let _ = status_app.emit(sync::status::SYNC_STATUS_EVENT, status);
+                    let _ = status_app.emit(sync::SYNC_STATUS_EVENT, status);
                 }),
             ))?;
             app.manage(sync_engine.clone());

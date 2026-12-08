@@ -701,12 +701,7 @@ mod tests {
         let second_bytes = minimal_pdf(&format!("version {:?}", std::time::SystemTime::now()));
         std::fs::write(&second, &second_bytes).unwrap();
         let version = client
-            .upload_version(
-                id,
-                &second,
-                "lookup.pdf",
-                crate::sync::process::VERSION_COMMENT,
-            )
+            .upload_version(id, &second, "lookup.pdf", crate::instance::VERSION_COMMENT)
             .await;
         if !client.capabilities().document_versions {
             assert!(

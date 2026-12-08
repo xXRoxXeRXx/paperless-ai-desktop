@@ -6,13 +6,13 @@
 //! its outcome is written. Nothing is lost when the app stops in between: the row is still pending.
 //!
 //! - Rows are taken in blocks of [`BLOCK_SIZE`], oldest first.
-//! - Per Local File: hash (reused while unchanged) -> [`decide`] -> [`process`].
+//! - Per Local File: hash (reused while unchanged) -> `decide` -> `process`.
 //! - Before each block, the outcomes of uploads Paperless-ngx is still working on are asked for
-//!   when due ([`outcomes::poll_due`]); a paused run asks for none.
+//!   when due (`outcomes::poll_due`); a paused run asks for none.
 //! - Up to `upload_parallelism` files (app setting, 1-8, default 3) are worked on at once; the
 //!   setting is read again for each block. Hashing has its own limit (4, [`Hasher`]).
 //! - The runner talks to the Instance only through [`InstanceClient`] (FR-30).
-//! - A call that does not get through stops the run (see [`super::retry`]): network errors and
+//! - A call that does not get through stops the run (see `super::retry`): network errors and
 //!   5xx back the file off and make the state Offline, 429 waits `Retry-After`, 401 waits for a
 //!   new sign-in. None of them is a Failed Synchronization.
 
@@ -551,9 +551,9 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
 }
 
 /// Runs for the life of the app: whenever `client_for` gives a client (signed in with the bound
-/// Account), works through the queue; then waits ([`after_run`]) or until
-/// [`SyncControl::wake`] is called (resume, sign-in). After a 401 nothing runs until
-/// [`SyncStatusBoard::clear_after_sign_in`].
+/// Account), works through the queue; then waits (`after_run`) or until
+/// `SyncControl::wake` is called (resume, sign-in). After a 401 nothing runs until
+/// `SyncStatusBoard::clear_after_sign_in`.
 pub async fn run_service<F, Fut>(service: ServiceContext, client_for: F)
 where
     F: Fn() -> Fut,
@@ -1180,7 +1180,7 @@ mod tests {
         assert!(fixture.fake.calls().contains(&Call::UploadVersion {
             document_id: document,
             filename: "contract.pdf".into(),
-            comment: crate::sync::process::VERSION_COMMENT.into(),
+            comment: crate::instance::VERSION_COMMENT.into(),
         }));
         let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
         assert_eq!(row.state, LocalFileState::Pending);

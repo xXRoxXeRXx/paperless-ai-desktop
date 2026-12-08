@@ -10,8 +10,7 @@
 
 use crate::locale::{CurrentLocale, Locale};
 use crate::sync::progress::SyncProgress;
-use crate::sync::status::SyncStatus;
-use crate::sync::SyncEngine;
+use crate::sync::{SyncEngine, SyncStatus};
 use sqlx::SqlitePool;
 use std::sync::Mutex;
 use tauri::image::Image;

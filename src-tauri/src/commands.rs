@@ -14,8 +14,7 @@ use crate::problems;
 use crate::remote_index::RemoteIndex;
 use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
-use crate::sync::status::SyncStatus;
-use crate::sync::SyncEngine;
+use crate::sync::{SyncEngine, SyncStatus};
 use crate::watched_folders::availability::FolderAvailability;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,

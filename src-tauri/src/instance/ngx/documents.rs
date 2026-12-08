@@ -81,8 +81,8 @@ struct DocumentId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instance::VERSION_COMMENT;
     use crate::instance::{Capabilities, ChecksumKind, InstanceClient, UploadStatus};
-    use crate::sync::process::VERSION_COMMENT;
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
