@@ -2,13 +2,11 @@
 
 use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
 use crate::binding::{self, AccountStatus};
-use crate::credentials::{CredentialStore, StoredAccount};
 use crate::db;
 use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
-use crate::instance::{
-    self, connect::InstanceCheck, HttpInstanceClient, InstanceKind, NgxInstanceClient,
-};
+use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient, NgxInstanceClient};
+use crate::instance_session::{InstanceSession, SignInRefresh};
 use crate::instance_settings;
 use crate::locale::{self, CurrentLocale};
 use crate::preferences;
@@ -26,15 +24,11 @@ use crate::watched_folders::{
 use crate::watcher::FolderWatcher;
 use serde::Serialize;
 use sqlx::SqlitePool;
-use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
 /// The frontend event that tells the main window to reload the Watched Folders (a folder became
 /// available or unavailable, or moved to another drive letter).
 pub const WATCHED_FOLDERS_CHANGED: &str = "watched-folders-changed";
-
-/// The credential store the app uses, managed as Tauri state.
-pub type SharedCredentialStore = Arc<dyn CredentialStore>;
 
 /// The version of the running app, taken from the Rust package.
 #[tauri::command]
@@ -58,12 +52,9 @@ pub fn default_device_name() -> String {
 /// keyring counts as signed out.
 #[tauri::command]
 pub async fn get_account(app: AppHandle) -> Result<AccountStatus, String> {
-    let store = app.state::<SharedCredentialStore>().inner().clone();
-    let Some(stored) = store.load().ok().flatten() else {
-        return Ok(AccountStatus::SignedOut);
-    };
-    let pool = app.state::<SqlitePool>();
-    binding::status_for(&pool, AccountSummary::from(&stored))
+    let session = app.state::<InstanceSession>().inner().clone();
+    session
+        .account_status()
         .await
         .map_err(|error| error.to_string())
 }
@@ -72,8 +63,9 @@ pub async fn get_account(app: AppHandle) -> Result<AccountStatus, String> {
 /// every Watched Folder and bind the state to the signed-in Account.
 #[tauri::command]
 pub async fn reset_sync_history(app: AppHandle) -> Result<AccountSummary, String> {
-    let store = app.state::<SharedCredentialStore>().inner().clone();
-    let stored = store
+    let session = app.state::<InstanceSession>().inner().clone();
+    let stored = session
+        .credentials()
         .load()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "nobody is signed in".to_owned())?;
@@ -255,7 +247,8 @@ pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityE
 #[tauri::command]
 pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), String> {
     let stored = app
-        .state::<SharedCredentialStore>()
+        .state::<InstanceSession>()
+        .credentials()
         .load()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "not signed in".to_owned())?;
@@ -361,29 +354,8 @@ pub fn get_sync_status(app: AppHandle) -> SyncStatus {
 /// and the binding stay.
 #[tauri::command]
 pub async fn sign_out(app: AppHandle) -> Result<(), String> {
-    let store = app.state::<SharedCredentialStore>().inner().clone();
-    let client = store
-        .load()
-        .ok()
-        .flatten()
-        .and_then(|stored| revoking_client(&stored));
-    let client = client
-        .as_ref()
-        .map(|client| client as &dyn instance::PaperlessAiClient);
-    account::sign_out(client, store.as_ref())
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// The client that revokes the stored credentials at sign-out: only a Paperless-AI Instance can
-/// revoke its API Key. Paperless-ngx has no API to revoke a token, so it is not asked at all.
-fn revoking_client(stored: &StoredAccount) -> Option<HttpInstanceClient> {
-    match stored.kind {
-        InstanceKind::PaperlessAi => {
-            HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone())).ok()
-        }
-        InstanceKind::PaperlessNgx => None,
-    }
+    let session = app.state::<InstanceSession>().inner().clone();
+    session.sign_out().await.map_err(|error| error.to_string())
 }
 
 /// Signs in with username and password. Answers `twoFactor` when a code is needed.
@@ -428,10 +400,15 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
     let Ok(client) = HttpInstanceClient::new(&url, Some(api_key.trim().to_owned())) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let store = app.state::<SharedCredentialStore>().inner().clone();
-    let outcome = account::sign_in_with_api_key(&client, store.as_ref(), &url, &api_key).await;
-    refresh_after_sign_in(&app, &client, &outcome).await;
-    check_binding(&app, outcome).await
+    let session = app.state::<InstanceSession>().inner().clone();
+    let outcome =
+        account::sign_in_with_api_key(&client, session.credentials().as_ref(), &url, &api_key)
+            .await;
+    session
+        .complete_sign_in(outcome, SignInRefresh::PaperlessAi(&client), || {
+            scan_all(&app)
+        })
+        .await
 }
 
 /// Signs in to a Paperless-ngx Instance with an API Token the user pasted, after checking it with
@@ -449,26 +426,17 @@ pub async fn sign_in_with_api_token(
     let Ok(client) = NgxInstanceClient::new(&url, &api_token) else {
         return SignInOutcome::failed(SignInFailure::InvalidToken);
     };
-    let store = app.state::<SharedCredentialStore>().inner().clone();
+    let session = app.state::<InstanceSession>().inner().clone();
     let (outcome, server) =
-        account::sign_in_with_api_token(&client, store.as_ref(), &url, &api_token).await;
-    if let (SignInOutcome::SignedIn { .. }, Some(server)) = (&outcome, server) {
-        instance_settings::store_ngx(&app.state::<SqlitePool>(), &server).await;
-    }
-    check_binding(&app, outcome).await
-}
-
-/// After a successful sign-in, re-reads what the Instance allows (FR-11: Office files), with the
-/// client that now holds the new API Key.
-async fn refresh_after_sign_in(
-    app: &AppHandle,
-    client: &HttpInstanceClient,
-    outcome: &SignInOutcome,
-) {
-    if matches!(outcome, SignInOutcome::SignedIn { .. }) {
-        let pool = app.state::<SqlitePool>();
-        instance_settings::refresh(&pool, client).await;
-    }
+        account::sign_in_with_api_token(&client, session.credentials().as_ref(), &url, &api_token)
+            .await;
+    session
+        .complete_sign_in(
+            outcome,
+            SignInRefresh::PaperlessNgx(server.as_ref()),
+            || scan_all(&app),
+        )
+        .await
 }
 
 /// At start: re-reads what the Instance allows for the stored Account, in the background.
@@ -476,36 +444,8 @@ async fn refresh_after_sign_in(
 pub fn refresh_at_start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let store = app.state::<SharedCredentialStore>().inner().clone();
-        let Ok(Some(stored)) = store.load() else {
-            return;
-        };
-        let pool = app.state::<SqlitePool>();
-        match stored.kind {
-            InstanceKind::PaperlessAi => {
-                let Ok(client) =
-                    HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone()))
-                else {
-                    return;
-                };
-                instance_settings::refresh(&pool, &client).await;
-            }
-            InstanceKind::PaperlessNgx => {
-                let Ok(client) = NgxInstanceClient::new(&stored.instance_url, &stored.api_key)
-                else {
-                    return;
-                };
-                match client.connect().await {
-                    Ok(server) => instance_settings::store_ngx(&pool, &server).await,
-                    Err(error) => log::warn!("cannot read the Paperless-ngx version: {error}"),
-                }
-            }
-        }
-        // The initial scan, with the Office setting just read. Not while the local state belongs
-        // to another Account and the user has not decided yet.
-        if let Ok(AccountStatus::SignedIn { .. }) =
-            binding::status_for(&pool, AccountSummary::from(&stored)).await
-        {
+        let session = app.state::<InstanceSession>().inner().clone();
+        if session.refresh_at_start().await {
             scan_all(&app).await;
         }
     });
@@ -523,7 +463,8 @@ async fn scan_all(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Some(client) = bound_client(&app).await {
+        let session = app.state::<InstanceSession>().inner().clone();
+        if let Some(client) = session.paperless_ai_client().await {
             let index = app.state::<RemoteIndex>().inner().clone();
             if let Err(error) = index.refresh(&pool, client.as_ref()).await {
                 log::warn!("cannot refresh the remote checksum index: {error}");
@@ -533,95 +474,6 @@ async fn scan_all(app: &AppHandle) {
             log::warn!("cannot request a scan of the watched folders: {error}");
         }
     });
-}
-
-/// The stored Account, when the local state is bound to it; `None` when signed out or while the
-/// user has not decided about a different Account.
-async fn bound_account(app: &AppHandle) -> Option<StoredAccount> {
-    let stored = app.state::<SharedCredentialStore>().load().ok()??;
-    let pool = app.state::<SqlitePool>();
-    match binding::status_for(&pool, AccountSummary::from(&stored)).await {
-        Ok(AccountStatus::SignedIn { .. }) => Some(stored),
-        _ => None,
-    }
-}
-
-/// The client the sync engine uses for the bound Account, of either kind of Instance.
-pub async fn sync_client(app: &AppHandle) -> Option<Arc<dyn instance::InstanceClient>> {
-    let stored = bound_account(app).await?;
-    match stored.kind {
-        InstanceKind::PaperlessAi => bound_client(app)
-            .await
-            .map(|client| client as Arc<dyn instance::InstanceClient>),
-        InstanceKind::PaperlessNgx => {
-            let pool = app.state::<SqlitePool>();
-            let api_version = instance_settings::api_version(&pool).await;
-            ngx_client(&stored, api_version)
-                .map(|client| client as Arc<dyn instance::InstanceClient>)
-        }
-    }
-}
-
-/// One Paperless-ngx client per Account, kept between runs so the version is negotiated once.
-fn ngx_client(stored: &StoredAccount, api_version: Option<u32>) -> Option<Arc<NgxInstanceClient>> {
-    type Cached = Option<(String, String, Arc<NgxInstanceClient>)>;
-    static CLIENT: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
-    let mut cached = CLIENT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((url, token, client)) = cached.as_ref() {
-        if *url == stored.instance_url && *token == stored.api_key {
-            return Some(client.clone());
-        }
-    }
-    let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.api_key).ok()?;
-    if let Some(api_version) = api_version {
-        client = client.with_api_version(api_version);
-    }
-    let client = Arc::new(client);
-    *cached = Some((
-        stored.instance_url.clone(),
-        stored.api_key.clone(),
-        client.clone(),
-    ));
-    Some(client)
-}
-
-/// A Paperless-AI client for the bound Account (see [`bound_account`]). Its checksum lookup reads
-/// the remote checksum index. The sync engine takes it as `Arc<dyn InstanceClient>` (an upcast,
-/// [`sync_client`]). `None` for a Paperless-ngx Account: nothing may send Paperless-AI requests
-/// with its token.
-pub async fn bound_client(app: &AppHandle) -> Option<Arc<dyn instance::PaperlessAiClient>> {
-    let stored = bound_account(app).await?;
-    if stored.kind != InstanceKind::PaperlessAi {
-        return None;
-    }
-    let pool = app.state::<SqlitePool>();
-    let client = HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key))
-        .ok()?
-        .with_checksum_index(pool.inner().clone());
-    Some(Arc::new(client))
-}
-
-/// After a successful sign-in: is the local state the signed-in Account's? Binds it when nothing
-/// was bound; answers `accountChanged` when it belongs to another Account.
-async fn check_binding(app: &AppHandle, outcome: SignInOutcome) -> SignInOutcome {
-    let SignInOutcome::SignedIn { account } = outcome else {
-        return outcome;
-    };
-    let pool = app.state::<SqlitePool>();
-    match binding::status_for(&pool, account).await {
-        Ok(AccountStatus::AccountChanged { account }) => SignInOutcome::AccountChanged { account },
-        Ok(AccountStatus::SignedIn { account }) => {
-            scan_all(app).await;
-            SignInOutcome::SignedIn { account }
-        }
-        Ok(AccountStatus::SignedOut) | Err(_) => {
-            // The state cannot be checked: do not stay signed in with an unknown binding.
-            let _ = app.state::<SharedCredentialStore>().delete();
-            SignInOutcome::failed(SignInFailure::Other)
-        }
-    }
 }
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
@@ -647,10 +499,20 @@ async fn run_sign_in(
     let Ok(client) = HttpInstanceClient::new(&url, None) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let store = app.state::<SharedCredentialStore>().inner().clone();
-    let outcome = account::sign_in(&client, store.as_ref(), &url, device_name, credentials).await;
-    refresh_after_sign_in(app, &client, &outcome).await;
-    check_binding(app, outcome).await
+    let session = app.state::<InstanceSession>().inner().clone();
+    let outcome = account::sign_in(
+        &client,
+        session.credentials().as_ref(),
+        &url,
+        device_name,
+        credentials,
+    )
+    .await;
+    session
+        .complete_sign_in(outcome, SignInRefresh::PaperlessAi(&client), || {
+            scan_all(app)
+        })
+        .await
 }
 
 #[cfg(test)]
@@ -663,58 +525,6 @@ mod tests {
             .expect("valid tauri.conf.json");
         assert_eq!(get_app_version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(config["version"], get_app_version());
-    }
-
-    fn stored(kind: InstanceKind) -> StoredAccount {
-        StoredAccount {
-            kind,
-            instance_url: "https://paperless.example".into(),
-            api_key: "secret".into(),
-            user_id: "3".into(),
-            display_name: Some("Anna".into()),
-        }
-    }
-
-    #[test]
-    fn sign_out_revokes_only_a_paperless_ai_key() {
-        let client = revoking_client(&stored(InstanceKind::PaperlessAi)).expect("a client");
-        assert_eq!(client.base_url(), "https://paperless.example");
-        assert!(
-            revoking_client(&stored(InstanceKind::PaperlessNgx)).is_none(),
-            "no request may go to Paperless-ngx at sign-out"
-        );
-    }
-
-    #[tokio::test]
-    async fn signing_out_of_paperless_ngx_keeps_the_local_state() {
-        use crate::db::{folders, local_files, test_pool};
-        let pool = test_pool().await;
-        let folder = folders::add_folder(&pool, "/scans", None).await.unwrap();
-        local_files::upsert_discovered(&pool, folder, "a.pdf", 1, 1)
-            .await
-            .unwrap();
-        let store = crate::credentials::MemoryStore::default();
-        store.save(&stored(InstanceKind::PaperlessNgx)).unwrap();
-
-        let client = revoking_client(&store.load().unwrap().unwrap());
-        account::sign_out(
-            client
-                .as_ref()
-                .map(|c| c as &dyn instance::PaperlessAiClient),
-            &store,
-        )
-        .await
-        .unwrap();
-
-        assert!(store.load().unwrap().is_none());
-        assert_eq!(folders::get_folders(&pool).await.unwrap().len(), 1);
-        assert_eq!(
-            local_files::list_for_folder(&pool, folder)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
     }
 
     #[test]

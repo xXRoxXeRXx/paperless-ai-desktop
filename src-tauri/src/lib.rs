@@ -7,6 +7,7 @@ pub mod db;
 pub mod file_types;
 pub mod hashing;
 pub mod instance;
+pub mod instance_session;
 pub mod instance_settings;
 pub mod locale;
 pub mod logging;
@@ -53,14 +54,15 @@ pub fn run() {
                 stored.language,
             )));
             app.manage(pool);
-            let credentials: commands::SharedCredentialStore =
+            let scan_pool = app.state::<sqlx::SqlitePool>().inner().clone();
+            let credentials: instance_session::SharedCredentialStore =
                 std::sync::Arc::new(credentials::KeyringStore::default());
-            app.manage(credentials);
+            let session = instance_session::InstanceSession::new(scan_pool.clone(), credentials);
+            app.manage(session.clone());
             let cancellations = watched_folders::cancel::FolderCancellations::default();
             let scans = watched_folders::scan_requests::ScanRequests::default();
             app.manage(cancellations.clone());
             app.manage(scans.clone());
-            let scan_pool = app.state::<sqlx::SqlitePool>().inner().clone();
             let (folder_watcher, watch_pipeline) =
                 watcher::start(scan_pool.clone(), scans.clone())?;
             app.manage(folder_watcher.clone());
@@ -77,10 +79,10 @@ pub fn run() {
             // and every 10 minutes while the app runs.
             let remote_index = remote_index::RemoteIndex::default();
             app.manage(remote_index.clone());
-            let index_app = app.handle().clone();
+            let index_session = session.clone();
             tauri::async_runtime::spawn(remote_index.run_periodic(scan_pool.clone(), move || {
-                let app = index_app.clone();
-                async move { commands::bound_client(&app).await }
+                let session = index_session.clone();
+                async move { session.paperless_ai_client().await }
             }));
             let handle = app.handle().clone();
             let on_change: watched_folders::availability::ChangeListener =
@@ -129,7 +131,7 @@ pub fn run() {
                 }),
             ))?;
             app.manage(sync_engine.clone());
-            let queue_app = app.handle().clone();
+            let queue_session = session;
             let service = sync_engine.service_context(
                 hasher,
                 cancellations.clone(),
@@ -139,8 +141,8 @@ pub fn run() {
                 progress,
             );
             tauri::async_runtime::spawn(sync::queue_runner::run_service(service, move || {
-                let app = queue_app.clone();
-                async move { commands::sync_client(&app).await }
+                let session = queue_session.clone();
+                async move { session.sync_client().await }
             }));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
             // The tray reads the sync engine and the locale managed above.
@@ -194,10 +196,9 @@ pub fn run() {
 /// the login item follow the setting (release builds only).
 fn show_window_unless_hidden(app: &tauri::AppHandle, start_with_system: bool) {
     let args = std::env::args_os().collect::<Vec<_>>();
-    let signed_in = matches!(
-        app.state::<commands::SharedCredentialStore>().load(),
-        Ok(Some(_))
-    );
+    let signed_in = app
+        .state::<instance_session::InstanceSession>()
+        .is_signed_in();
     if !autostart::should_start_hidden(&args, signed_in) {
         // Queued: `setup` runs before the event loop, and showing the window here blocks it.
         let handle = app.clone();
