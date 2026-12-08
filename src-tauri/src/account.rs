@@ -8,7 +8,7 @@
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
 use crate::instance::ngx::{NgxServer, NgxUser};
 use crate::instance::{
-    InstanceError, InstanceKind, NgxInstanceClient, PaperlessAiClient, SessionUser, SignInResult,
+    InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient, SessionUser, SignInResult,
 };
 use serde::Serialize;
 use std::time::Duration;
@@ -265,7 +265,7 @@ async fn check_api_key(
 /// it belongs to) before it is saved; nothing is ever revoked, because Paperless-ngx has no API for
 /// it. Answers the agreed server too, so the caller can store its version.
 pub async fn sign_in_with_api_token(
-    client: &NgxInstanceClient,
+    client: &dyn PaperlessNgxClient,
     store: &dyn CredentialStore,
     instance_url: &str,
     api_token: &str,
@@ -276,7 +276,7 @@ pub async fn sign_in_with_api_token(
 }
 
 async fn check_api_token(
-    client: &NgxInstanceClient,
+    client: &dyn PaperlessNgxClient,
     store: &dyn CredentialStore,
     instance_url: &str,
     api_token: &str,
@@ -435,61 +435,22 @@ mod tests {
 
     const URL: &str = "https://paperless.example.com";
 
-    /// A Paperless-ngx server for the API Token sign-in: version headers on every authenticated
-    /// answer, `ui_settings` naming the user. Only `token` is accepted.
-    async fn ngx_server(api_version: u32, version: &str, token: &str) -> wiremock::MockServer {
-        use wiremock::matchers::{header, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(path("/api/ui_settings/"))
-            .and(header("authorization", format!("Token {token}").as_str()))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("x-api-version", api_version.to_string().as_str())
-                    .insert_header("x-version", version)
-                    .set_body_json(json!({
-                        "user": { "id": 3, "username": "anna", "first_name": "Anna", "last_name": "Muster" },
-                        "settings": {}
-                    })),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(path("/api/ui_settings/"))
-            .respond_with(
-                ResponseTemplate::new(401)
-                    .insert_header("www-authenticate", "Token")
-                    .set_body_json(json!({ "detail": "Invalid token." })),
-            )
-            .mount(&server)
-            .await;
-        server
-    }
-
-    async fn token_sign_in(
-        server: &wiremock::MockServer,
-        store: &MemoryStore,
-        token: &str,
-    ) -> (SignInOutcome, Option<NgxServer>) {
-        let client = NgxInstanceClient::new(&server.uri(), token).unwrap();
-        sign_in_with_api_token(&client, store, &server.uri(), token).await
-    }
-
     #[tokio::test]
     async fn api_token_sign_in_saves_a_paperless_ngx_account() {
         for (api_version, version) in [(9, "2.16.3"), (10, "3.5.1")] {
-            let server = ngx_server(api_version, version, "tok-123").await;
+            let fake = FakeInstance::ngx(api_version).with_version(version);
             let store = MemoryStore::default();
 
-            let (outcome, agreed) = token_sign_in(&server, &store, " tok-123 ").await;
+            let (outcome, agreed) = sign_in_with_api_token(&fake, &store, URL, " tok-123 ").await;
 
             assert_eq!(
                 outcome,
                 SignInOutcome::SignedIn {
                     account: AccountSummary {
                         kind: InstanceKind::PaperlessNgx,
-                        instance_url: server.uri(),
-                        user_id: "3".into(),
-                        display_name: "Anna Muster".into()
+                        instance_url: URL.into(),
+                        user_id: "1".into(),
+                        display_name: "Anna".into()
                     }
                 }
             );
@@ -499,57 +460,63 @@ mod tests {
             let saved = store.load().unwrap().unwrap();
             assert_eq!(saved.kind, InstanceKind::PaperlessNgx);
             assert_eq!(saved.api_key, "tok-123");
+            assert_eq!(fake.call_count(CallKind::NgxConnect), 1);
+            assert_eq!(fake.call_count(CallKind::NgxCurrentUser), 1);
         }
     }
 
     #[tokio::test]
     async fn api_token_sign_in_reports_every_refusal() {
-        use wiremock::matchers::any;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = ngx_server(10, "3.5.1", "right").await;
         let store = MemoryStore::default();
+
+        // Invalid token (401) and blank token.
+        let unauthed = FakeInstance::ngx(10).signed_out();
         assert_eq!(
-            token_sign_in(&server, &store, "wrong").await.0,
+            sign_in_with_api_token(&unauthed, &store, URL, "wrong")
+                .await
+                .0,
             SignInOutcome::failed(SignInFailure::InvalidToken)
         );
         assert_eq!(
-            token_sign_in(&server, &store, "   ").await.0,
+            sign_in_with_api_token(&unauthed, &store, URL, "   ")
+                .await
+                .0,
             SignInOutcome::failed(SignInFailure::InvalidToken)
         );
 
-        let old = ngx_server(8, "2.15.3", "tok").await;
+        // Unsupported Paperless-ngx version (API < 9).
+        let old = FakeInstance::ngx(8).with_version("2.15.3");
         assert_eq!(
-            token_sign_in(&old, &store, "tok").await.0,
+            sign_in_with_api_token(&old, &store, URL, "tok").await.0,
             SignInOutcome::Failed {
                 reason: SignInFailure::NgxVersionTooOld,
                 message: Some("2.15.3".into())
             }
         );
 
-        let refusing = MockServer::start().await;
-        Mock::given(any())
-            .respond_with(ResponseTemplate::new(400).set_body_string(
-                "<html><title>Bad Request (400)</title><h1>Bad Request (400)</h1></html>",
-            ))
-            .mount(&refusing)
-            .await;
+        // Host not allowed (PAPERLESS_ALLOWED_HOSTS).
+        let fake = FakeInstance::ngx(10);
+        fake.fail_next(
+            CallKind::NgxConnect,
+            InstanceError::HostNotAllowed {
+                host: "127.0.0.1".into(),
+            },
+        );
         assert_eq!(
-            token_sign_in(&refusing, &store, "tok").await.0,
+            sign_in_with_api_token(&fake, &store, URL, "tok").await.0,
             SignInOutcome::Failed {
                 reason: SignInFailure::HostNotAllowed,
                 message: Some("127.0.0.1".into())
             }
         );
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let client = NgxInstanceClient::new(&address, "tok").unwrap();
+        // Offline / unreachable.
+        fake.fail_next(
+            CallKind::NgxConnect,
+            InstanceError::Network("offline".into()),
+        );
         assert_eq!(
-            sign_in_with_api_token(&client, &store, &address, "tok")
-                .await
-                .0,
+            sign_in_with_api_token(&fake, &store, URL, "tok").await.0,
             SignInOutcome::failed(SignInFailure::Unreachable)
         );
 
@@ -558,10 +525,8 @@ mod tests {
 
     #[tokio::test]
     async fn api_token_sign_in_without_a_keyring_keeps_the_token_valid() {
-        let server = ngx_server(10, "3.5.1", "tok").await;
-        let client = NgxInstanceClient::new(&server.uri(), "tok").unwrap();
-        let (outcome, _) =
-            sign_in_with_api_token(&client, &BrokenStore, &server.uri(), "tok").await;
+        let fake = FakeInstance::ngx(10).with_version("3.5.1");
+        let (outcome, _) = sign_in_with_api_token(&fake, &BrokenStore, URL, "tok").await;
         assert!(matches!(
             outcome,
             SignInOutcome::Failed {
@@ -569,11 +534,10 @@ mod tests {
                 ..
             }
         ));
-        // Only the version check and the user were asked: no request revokes anything.
-        let requests = server.received_requests().await.unwrap();
-        assert!(requests
-            .iter()
-            .all(|request| request.method.as_str() == "GET"));
+        // Only the version check and the user were asked: nothing is revoked.
+        assert_eq!(fake.call_count(CallKind::NgxConnect), 1);
+        assert_eq!(fake.call_count(CallKind::NgxCurrentUser), 1);
+        assert_eq!(fake.call_count(CallKind::SignOut), 0);
     }
 
     fn password<'a>(username: &'a str, password: &'a str) -> Credentials<'a> {

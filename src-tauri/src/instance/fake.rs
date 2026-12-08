@@ -18,10 +18,11 @@
 //!
 //! Each call is recorded, and an error can be injected for the next call of a kind.
 
+use super::ngx::{NgxServer, NgxUser, MAX_API_VERSION, MIN_API_VERSION};
 use super::{
     ArchiveInfo, ArchiveMode, Capabilities, DocumentPage, DocumentRow, InstanceClient,
-    InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult, UploadResult,
-    UploadStatus,
+    InstanceError, PaperlessAiClient, PaperlessNgxClient, SessionInfo, SessionUser, SignInResult,
+    UploadResult, UploadStatus,
 };
 use async_trait::async_trait;
 use md5::Md5;
@@ -57,6 +58,8 @@ pub enum CallKind {
     ListDocumentIds,
     UploadOutcome,
     FindDocumentByChecksum,
+    NgxConnect,
+    NgxCurrentUser,
 }
 
 /// A call the fake received, with its arguments.
@@ -93,6 +96,8 @@ pub enum Call {
     FindDocumentByChecksum {
         checksum: String,
     },
+    NgxConnect,
+    NgxCurrentUser,
 }
 
 impl Call {
@@ -108,6 +113,8 @@ impl Call {
             Call::ListDocumentIds => CallKind::ListDocumentIds,
             Call::UploadOutcome { .. } => CallKind::UploadOutcome,
             Call::FindDocumentByChecksum { .. } => CallKind::FindDocumentByChecksum,
+            Call::NgxConnect => CallKind::NgxConnect,
+            Call::NgxCurrentUser => CallKind::NgxCurrentUser,
         }
     }
 }
@@ -880,6 +887,41 @@ impl PaperlessAiClient for FakeInstance {
         state.require_paperless_ai()?;
         state.require_key()?;
         Ok(state.documents.keys().copied().collect())
+    }
+}
+
+#[async_trait]
+impl PaperlessNgxClient for FakeInstance {
+    async fn connect(&self) -> Result<NgxServer, InstanceError> {
+        let state = self.begin(Call::NgxConnect)?;
+        let Some(api) = state.ngx_api else {
+            return Err(InstanceError::NotFound);
+        };
+        state.require_key()?;
+        if api < MIN_API_VERSION {
+            return Err(InstanceError::NgxVersionTooOld {
+                api_version: api,
+                version: Some(state.version.clone()),
+            });
+        }
+        Ok(NgxServer {
+            api_version: api.min(MAX_API_VERSION),
+            server_api_version: api,
+            version: Some(state.version.clone()),
+        })
+    }
+
+    async fn current_user(&self) -> Result<NgxUser, InstanceError> {
+        let state = self.begin(Call::NgxCurrentUser)?;
+        if state.ngx_api.is_none() {
+            return Err(InstanceError::NotFound);
+        }
+        state.require_key()?;
+        Ok(NgxUser {
+            id: state.user.id,
+            username: state.user.username.clone(),
+            display_name: state.user.display_name.clone(),
+        })
     }
 }
 

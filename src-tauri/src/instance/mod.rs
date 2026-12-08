@@ -112,3 +112,14 @@ pub trait PaperlessAiClient: InstanceClient {
     /// `GET /api/documents/ids`: the ids of every Document the API Key can read, ascending.
     async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError>;
 }
+
+/// The calls only a Paperless-ngx Instance has: negotiating the API version and reading the user
+/// an API Token belongs to.
+#[async_trait]
+pub trait PaperlessNgxClient: InstanceClient {
+    /// Negotiates the API version and reads the Paperless-ngx version (`GET /api/ui_settings/`).
+    async fn connect(&self) -> Result<ngx::NgxServer, InstanceError>;
+
+    /// The user the configured API Token belongs to (`GET /api/ui_settings/`).
+    async fn current_user(&self) -> Result<ngx::NgxUser, InstanceError>;
+}

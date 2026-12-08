@@ -21,7 +21,7 @@ mod documents;
 mod tasks;
 
 use super::http::{build_http_client, network_error};
-use super::{Capabilities, InstanceClient, InstanceError, UploadResult};
+use super::{Capabilities, InstanceClient, InstanceError, PaperlessNgxClient, UploadResult};
 use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -349,6 +349,17 @@ impl From<UiSettingsUser> for NgxUser {
             username: user.username,
             display_name: (!name.is_empty()).then_some(name),
         }
+    }
+}
+
+#[async_trait]
+impl PaperlessNgxClient for NgxInstanceClient {
+    async fn connect(&self) -> Result<NgxServer, InstanceError> {
+        NgxInstanceClient::connect(self).await
+    }
+
+    async fn current_user(&self) -> Result<NgxUser, InstanceError> {
+        NgxInstanceClient::current_user(self).await
     }
 }
 
