@@ -43,8 +43,12 @@ impl Default for SyncStatusBoard {
 
 impl SyncStatusBoard {
     pub fn new(listener: StatusListener) -> Self {
+        Self::with_initial(SyncStatus::default(), listener)
+    }
+
+    pub fn with_initial(initial: SyncStatus, listener: StatusListener) -> Self {
         Self {
-            current: Arc::new(Mutex::new(SyncStatus::default())),
+            current: Arc::new(Mutex::new(initial)),
             listener,
         }
     }

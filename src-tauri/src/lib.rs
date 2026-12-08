@@ -119,36 +119,31 @@ pub fn run() {
             {
                 log::warn!("resume after update: {error}");
             }
-            let sync_control =
-                tauri::async_runtime::block_on(sync::control::SyncControl::load(&scan_pool))?;
-            app.manage(sync_control.clone());
-            // Overall state (Synchronized / Synchronizing / Paused / Offline / Sign-in required).
+            // Overall state and pause/resume control behind one SyncEngine facade.
             let status_app = app.handle().clone();
-            let sync_status =
-                sync::status::SyncStatusBoard::new(std::sync::Arc::new(move |status| {
+            let sync_engine = tauri::async_runtime::block_on(sync::SyncEngine::load(
+                scan_pool.clone(),
+                std::sync::Arc::new(move |status| {
                     tray::on_status(&status_app, status);
                     let _ = status_app.emit(sync::status::SYNC_STATUS_EVENT, status);
-                }));
-            app.manage(sync_status.clone());
+                }),
+            ))?;
+            app.manage(sync_engine.clone());
             let queue_app = app.handle().clone();
-            let service = sync::queue_runner::ServiceContext {
-                pool: scan_pool.clone(),
+            let service = sync_engine.service_context(
                 hasher,
-                cancellations: cancellations.clone(),
-                availability: app
-                    .state::<watched_folders::availability::FolderAvailability>()
+                cancellations.clone(),
+                app.state::<watched_folders::availability::FolderAvailability>()
                     .inner()
                     .clone(),
                 progress,
-                control: sync_control,
-                status: sync_status,
-            };
+            );
             tauri::async_runtime::spawn(sync::queue_runner::run_service(service, move || {
                 let app = queue_app.clone();
                 async move { commands::sync_client(&app).await }
             }));
             tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
-            // The tray reads the status board, the control and the locale managed above.
+            // The tray reads the sync engine and the locale managed above.
             tray::setup(app)?;
             show_window_unless_hidden(app.handle(), stored.start_with_system);
             commands::refresh_at_start(app.handle());

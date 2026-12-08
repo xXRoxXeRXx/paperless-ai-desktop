@@ -2,6 +2,7 @@
 
 pub mod control;
 pub mod decide;
+pub mod engine;
 pub mod outcomes;
 pub mod process;
 pub mod progress;
@@ -10,4 +11,5 @@ pub mod retry;
 pub mod status;
 
 pub use decide::{decide, Action, Checksums};
+pub use engine::SyncEngine;
 pub use process::{process, Processed};

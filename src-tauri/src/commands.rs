@@ -16,8 +16,8 @@ use crate::problems;
 use crate::remote_index::RemoteIndex;
 use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
-use crate::sync::control::SyncControl;
-use crate::sync::status::{SyncStatus, SyncStatusBoard};
+use crate::sync::status::SyncStatus;
+use crate::sync::SyncEngine;
 use crate::watched_folders::availability::FolderAvailability;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
@@ -143,78 +143,43 @@ pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, Stri
 /// Whether Synchronization is paused.
 #[tauri::command]
 pub fn get_sync_paused(app: AppHandle) -> bool {
-    app.state::<SyncControl>().is_paused()
+    app.state::<SyncEngine>().is_paused()
 }
 
 /// Pauses Synchronization: no new Local File starts; uploads already running finish. Stays
 /// paused across restarts.
 #[tauri::command]
 pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
-    pause(&app).await
+    let engine = app.state::<SyncEngine>().inner().clone();
+    engine.pause().await.map_err(|error| error.to_string())
 }
 
 /// Resumes Synchronization and lets the queue runner look for work at once.
 #[tauri::command]
 pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
-    resume(&app).await
-}
-
-/// Pauses Synchronization (main window and tray): stored first, then the in-memory flag; the
-/// status board says Paused.
-pub(crate) async fn pause(app: &AppHandle) -> Result<(), String> {
-    let pool = app.state::<SqlitePool>().inner().clone();
-    let control = app.state::<SyncControl>().inner().clone();
-    control
-        .pause(&pool)
-        .await
-        .map_err(|error| error.to_string())?;
-    app.state::<SyncStatusBoard>().set(SyncStatus::Paused);
-    Ok(())
-}
-
-/// Resumes Synchronization (main window and tray).
-pub(crate) async fn resume(app: &AppHandle) -> Result<(), String> {
-    let pool = app.state::<SqlitePool>().inner().clone();
-    let control = app.state::<SyncControl>().inner().clone();
-    control
-        .resume(&pool)
-        .await
-        .map_err(|error| error.to_string())?;
-    // The runner, woken now, reports Synchronizing when work is due.
-    let status = app.state::<SyncStatusBoard>();
-    if status.get() == SyncStatus::Paused {
-        status.set(SyncStatus::Synchronized);
-    }
-    Ok(())
+    let engine = app.state::<SyncEngine>().inner().clone();
+    engine.resume().await.map_err(|error| error.to_string())
 }
 
 /// Before an update installs: pauses Synchronization and waits for running uploads (at most five
 /// minutes). Remembers whether it was running, so the restarted app resumes it.
 #[tauri::command]
 pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
-    let pool = app.state::<SqlitePool>().inner().clone();
-    let control = app.state::<SyncControl>().inner().clone();
-    let result = crate::update::prepare(&pool, &control, crate::update::WAIT_FOR_UPLOADS).await;
-    if control.is_paused() {
-        app.state::<SyncStatusBoard>().set(SyncStatus::Paused);
-    }
-    result.map_err(|error| error.to_string())
+    let engine = app.state::<SyncEngine>().inner().clone();
+    engine
+        .prepare_update()
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The update did not install: resumes Synchronization if `prepare_update` paused it.
 #[tauri::command]
 pub async fn abandon_update(app: AppHandle) -> Result<(), String> {
-    let pool = app.state::<SqlitePool>().inner().clone();
-    let control = app.state::<SyncControl>().inner().clone();
-    if crate::update::abandon(&pool, &control)
+    let engine = app.state::<SyncEngine>().inner().clone();
+    engine
+        .abandon_update()
         .await
-        .map_err(|error| error.to_string())?
-    {
-        let status = app.state::<SyncStatusBoard>();
-        if status.get() == SyncStatus::Paused {
-            status.set(SyncStatus::Synchronized);
-        }
-    }
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -240,7 +205,7 @@ pub async fn retry_failed_synchronizations(
     let count = problems::retry(&pool, ids.as_deref())
         .await
         .map_err(|error| error.to_string())?;
-    app.state::<SyncControl>().wake();
+    app.state::<SyncEngine>().wake();
     crate::tray::refresh_failed(&app);
     Ok(count)
 }
@@ -324,7 +289,7 @@ pub async fn set_preferences(
         .map_err(|error| error.to_string())?;
     app.state::<CurrentLocale>()
         .set(locale::for_setting(preferences.language));
-    app.state::<SyncControl>().wake();
+    app.state::<SyncEngine>().wake();
     Ok(preferences)
 }
 
@@ -387,7 +352,7 @@ pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
 /// The overall Synchronization state; changes arrive as the `sync-status` event.
 #[tauri::command]
 pub fn get_sync_status(app: AppHandle) -> SyncStatus {
-    app.state::<SyncStatusBoard>().get()
+    app.state::<SyncEngine>().status()
 }
 
 /// Signs out (also to cancel signing in to a different Account): revokes the API Key on a
@@ -551,9 +516,7 @@ pub fn refresh_at_start(app: &AppHandle) {
 /// scan finds are compared against the current archive.
 async fn scan_all(app: &AppHandle) {
     // Signed in with the bound Account (again): a 401 that stopped the queue no longer holds.
-    if app.state::<SyncStatusBoard>().clear_after_sign_in() {
-        app.state::<SyncControl>().wake();
-    }
+    app.state::<SyncEngine>().after_sign_in();
     let pool = app.state::<SqlitePool>().inner().clone();
     if let Err(error) = app.state::<FolderWatcher>().watch_all(&pool).await {
         log::warn!("cannot watch the watched folders: {error}");

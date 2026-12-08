@@ -1,0 +1,320 @@
+//! Single facade for controlling Synchronization and observing its state.
+//!
+//! Keeps [`SyncControl`] (durable pause flag, wake-up signal, in-flight file count) and
+//! [`SyncStatusBoard`] (the state shown in the main window and tray) in step so no caller outside
+//! `sync/` has to coordinate them by hand.
+
+use super::control::SyncControl;
+use super::progress::ProgressSink;
+use super::queue_runner::ServiceContext;
+use super::status::{StatusListener, SyncStatus, SyncStatusBoard};
+use crate::hashing::Hasher;
+use crate::update::{self, UpdateError};
+use crate::watched_folders::availability::FolderAvailability;
+use crate::watched_folders::cancel::FolderCancellations;
+use sqlx::SqlitePool;
+use std::time::Duration;
+
+/// Facade over [`SyncControl`], [`SyncStatusBoard`] and the database pool. Cheap to clone.
+#[derive(Clone)]
+pub struct SyncEngine {
+    pool: SqlitePool,
+    control: SyncControl,
+    status: SyncStatusBoard,
+}
+
+impl SyncEngine {
+    /// Loads the stored pause state from the database and initializes the status board to match.
+    pub async fn load(pool: SqlitePool, listener: StatusListener) -> Result<Self, sqlx::Error> {
+        let control = SyncControl::load(&pool).await?;
+        let initial = if control.is_paused() {
+            SyncStatus::Paused
+        } else {
+            SyncStatus::Synchronized
+        };
+        let status = SyncStatusBoard::with_initial(initial, listener);
+        Ok(Self {
+            pool,
+            control,
+            status,
+        })
+    }
+
+    /// Wraps an existing control and status board (useful in tests that need direct access to
+    /// `SyncControl::track_file` or `SyncControl::wait`).
+    #[cfg(test)]
+    pub(crate) fn from_parts(
+        pool: SqlitePool,
+        control: SyncControl,
+        status: SyncStatusBoard,
+    ) -> Self {
+        Self {
+            pool,
+            control,
+            status,
+        }
+    }
+
+    /// Builds the [`ServiceContext`] for [`super::queue_runner::run_service`].
+    pub fn service_context(
+        &self,
+        hasher: Hasher,
+        cancellations: FolderCancellations,
+        availability: FolderAvailability,
+        progress: ProgressSink,
+    ) -> ServiceContext {
+        ServiceContext {
+            pool: self.pool.clone(),
+            hasher,
+            cancellations,
+            availability,
+            progress,
+            control: self.control.clone(),
+            status: self.status.clone(),
+        }
+    }
+
+    /// Whether Synchronization is paused.
+    pub fn is_paused(&self) -> bool {
+        self.control.is_paused()
+    }
+
+    /// Current overall Synchronization state.
+    pub fn status(&self) -> SyncStatus {
+        self.status.get()
+    }
+
+    /// Pauses Synchronization: stored first, then the in-memory flag; status becomes `Paused`.
+    pub async fn pause(&self) -> Result<(), sqlx::Error> {
+        self.control.pause(&self.pool).await?;
+        self.status.set(SyncStatus::Paused);
+        Ok(())
+    }
+
+    /// Resumes Synchronization, wakes the runner, and clears `Paused` status.
+    pub async fn resume(&self) -> Result<(), sqlx::Error> {
+        self.control.resume(&self.pool).await?;
+        self.clear_paused_status();
+        Ok(())
+    }
+
+    /// Before an update installs: pauses Synchronization and waits for running uploads (at most
+    /// [`update::WAIT_FOR_UPLOADS`]). Keeps the status board in step even if the wait times out.
+    pub async fn prepare_update(&self) -> Result<(), UpdateError> {
+        self.prepare_update_within(update::WAIT_FOR_UPLOADS).await
+    }
+
+    /// Like [`Self::prepare_update`], with a caller-chosen timeout.
+    pub async fn prepare_update_within(&self, wait: Duration) -> Result<(), UpdateError> {
+        let result = update::prepare(&self.pool, &self.control, wait).await;
+        if self.control.is_paused() {
+            self.status.set(SyncStatus::Paused);
+        }
+        result
+    }
+
+    /// The update did not install: resumes Synchronization if [`Self::prepare_update`] paused it
+    /// and clears `Paused` status. Returns whether it resumed.
+    pub async fn abandon_update(&self) -> Result<bool, UpdateError> {
+        let resumed = update::abandon(&self.pool, &self.control).await?;
+        if resumed {
+            self.clear_paused_status();
+        }
+        Ok(resumed)
+    }
+
+    /// After a sign-in: clears a pending `SignInRequired` or `CompanionMode` state and wakes the
+    /// runner if one was cleared. Returns whether the state was cleared.
+    pub fn after_sign_in(&self) -> bool {
+        let cleared = self.status.clear_after_sign_in();
+        if cleared {
+            self.control.wake();
+        }
+        cleared
+    }
+
+    /// Lets a waiting runner look for work now.
+    pub fn wake(&self) {
+        self.control.wake();
+    }
+
+    fn clear_paused_status(&self) {
+        // The runner, woken now, reports Synchronizing when work is due.
+        if self.status.get() == SyncStatus::Paused {
+            self.status.set(SyncStatus::Synchronized);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use std::sync::{Arc, Mutex};
+
+    const SHORT: Duration = Duration::from_millis(50);
+
+    fn recording_listener() -> (StatusListener, Arc<Mutex<Vec<SyncStatus>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        (
+            Arc::new(move |status| sink.lock().unwrap().push(status)),
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_keep_control_and_status_in_step() {
+        let pool = db::test_pool().await;
+        let (listener, seen) = recording_listener();
+        let engine = SyncEngine::load(pool, listener).await.unwrap();
+
+        assert!(!engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Synchronized);
+
+        engine.pause().await.unwrap();
+        assert!(engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+
+        engine.resume().await.unwrap();
+        assert!(!engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Synchronized);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [SyncStatus::Paused, SyncStatus::Synchronized]
+        );
+    }
+
+    #[tokio::test]
+    async fn load_starts_paused_when_database_flag_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = db::database_path(dir.path());
+
+        let pool = db::open(&path).await.unwrap();
+        let engine = SyncEngine::load(pool.clone(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+        engine.pause().await.unwrap();
+        pool.close().await;
+
+        let pool = db::open(&path).await.unwrap();
+        let (listener, seen) = recording_listener();
+        let engine = SyncEngine::load(pool.clone(), listener).await.unwrap();
+        assert!(engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "initial state should not emit a spurious transition"
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn resume_leaves_non_paused_status_alone() {
+        let pool = db::test_pool().await;
+        let control = SyncControl::load(&pool).await.unwrap();
+        let (listener, seen) = recording_listener();
+        let status = SyncStatusBoard::with_initial(SyncStatus::Offline, listener);
+        let engine = SyncEngine::from_parts(pool, control, status);
+
+        engine.resume().await.unwrap();
+        assert!(!engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Offline);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn prepare_update_pauses_and_abandon_update_resumes_a_running_sync() {
+        let pool = db::test_pool().await;
+        let (listener, seen) = recording_listener();
+        let engine = SyncEngine::load(pool, listener).await.unwrap();
+
+        engine.prepare_update_within(SHORT).await.unwrap();
+        assert!(engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+
+        assert!(engine.abandon_update().await.unwrap());
+        assert!(!engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Synchronized);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [SyncStatus::Paused, SyncStatus::Synchronized]
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_update_and_abandon_update_keep_an_already_paused_sync_paused() {
+        let pool = db::test_pool().await;
+        let (listener, seen) = recording_listener();
+        let engine = SyncEngine::load(pool, listener).await.unwrap();
+
+        engine.pause().await.unwrap();
+        engine.prepare_update_within(SHORT).await.unwrap();
+        assert!(engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+
+        assert!(!engine.abandon_update().await.unwrap());
+        assert!(engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+        assert_eq!(*seen.lock().unwrap(), [SyncStatus::Paused]);
+    }
+
+    #[tokio::test]
+    async fn prepare_update_timeout_still_sets_paused_and_abandon_resumes() {
+        let pool = db::test_pool().await;
+        let control = SyncControl::load(&pool).await.unwrap();
+        let (listener, seen) = recording_listener();
+        let status = SyncStatusBoard::new(listener);
+        let engine = SyncEngine::from_parts(pool, control.clone(), status);
+
+        let _upload = control.track_file();
+        let error = engine.prepare_update_within(SHORT).await.unwrap_err();
+        assert!(matches!(error, UpdateError::UploadsStillRunning));
+        assert!(engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+
+        assert!(engine.abandon_update().await.unwrap());
+        assert!(!engine.is_paused());
+        assert_eq!(engine.status(), SyncStatus::Synchronized);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [SyncStatus::Paused, SyncStatus::Synchronized]
+        );
+    }
+
+    #[tokio::test]
+    async fn after_sign_in_clears_auth_blocks_and_wakes_the_runner() {
+        let pool = db::test_pool().await;
+        let control = SyncControl::load(&pool).await.unwrap();
+        let (listener, seen) = recording_listener();
+        let status = SyncStatusBoard::with_initial(SyncStatus::SignInRequired, listener);
+        let engine = SyncEngine::from_parts(pool, control.clone(), status);
+
+        let waiter = control.clone();
+        let waiting = tokio::spawn(async move { waiter.wait(Duration::from_secs(30)).await });
+        tokio::task::yield_now().await;
+
+        assert!(engine.after_sign_in());
+        assert_eq!(engine.status(), SyncStatus::Synchronized);
+        assert_eq!(*seen.lock().unwrap(), [SyncStatus::Synchronized]);
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("woken after sign-in")
+            .unwrap();
+
+        // Calling again when already Synchronized is a no-op.
+        assert!(!engine.after_sign_in());
+    }
+
+    #[tokio::test]
+    async fn after_sign_in_does_not_clear_paused_or_offline() {
+        let pool = db::test_pool().await;
+        let (listener, seen) = recording_listener();
+        let engine = SyncEngine::load(pool, listener).await.unwrap();
+
+        engine.pause().await.unwrap();
+        assert!(!engine.after_sign_in());
+        assert_eq!(engine.status(), SyncStatus::Paused);
+        assert_eq!(*seen.lock().unwrap(), [SyncStatus::Paused]);
+    }
+}

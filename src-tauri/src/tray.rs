@@ -10,7 +10,8 @@
 
 use crate::locale::{CurrentLocale, Locale};
 use crate::sync::progress::SyncProgress;
-use crate::sync::status::{SyncStatus, SyncStatusBoard};
+use crate::sync::status::SyncStatus;
+use crate::sync::SyncEngine;
 use sqlx::SqlitePool;
 use std::sync::Mutex;
 use tauri::image::Image;
@@ -203,11 +204,10 @@ struct Tray {
     shown_icon: Mutex<Option<TrayIconKind>>,
 }
 
-/// Builds the tray. Call once in `setup`, after the sync status board, the control and the
-/// locale are managed.
+/// Builds the tray. Call once in `setup`, after the sync engine and the locale are managed.
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let input = TrayInput {
-        status: app.state::<SyncStatusBoard>().get(),
+        status: app.state::<SyncEngine>().status(),
         ..TrayInput::default()
     };
     let initial = view(&input, app.state::<CurrentLocale>().get());
@@ -343,10 +343,10 @@ fn apply(app: &AppHandle) {
 
 /// Pause or Resume, depending on the current state; the same as the main window's button.
 async fn toggle_pause(app: &AppHandle) {
-    let status = app.state::<SyncStatusBoard>().get();
-    let result = match TrayToggle::for_status(status) {
-        TrayToggle::Pause => crate::commands::pause(app).await,
-        TrayToggle::Resume => crate::commands::resume(app).await,
+    let engine = app.state::<SyncEngine>().inner().clone();
+    let result = match TrayToggle::for_status(engine.status()) {
+        TrayToggle::Pause => engine.pause().await,
+        TrayToggle::Resume => engine.resume().await,
     };
     if let Err(error) = result {
         log::warn!("tray: pause/resume failed: {error}");
