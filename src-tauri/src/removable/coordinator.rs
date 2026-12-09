@@ -61,7 +61,9 @@ impl RemovableVolumeCoordinator {
             let Some(mounted) = mounted_path(&volume.mount_path, &location.relative_path) else {
                 continue;
             };
-            let same = FolderPath::parse(&folder.path)
+            let current = folder.folder_path();
+            let same = current
+                .as_ref()
                 .and_then(|current| current.overlap_with(&mounted))
                 == Some(Overlap::Same);
             let path = mounted.to_string();
@@ -72,9 +74,11 @@ impl RemovableVolumeCoordinator {
                         format!("cannot move '{}' to '{path}': {error}", folder.path)
                     })?;
                 // The old mount may already be gone; that must not keep the new path unwatched.
-                let _ = self.watcher.unwatch(&folder.path);
+                if let Some(current) = &current {
+                    let _ = self.watcher.unwatch(current);
+                }
             }
-            self.watcher.watch(&path)?;
+            self.watcher.watch(&mounted)?;
             self.availability.mark(folder.id, true);
             // Scans the folder as stored now, at its new path.
             self.scans.request(folder.id);
@@ -111,7 +115,10 @@ impl RemovableVolumeCoordinator {
         }
         (self.on_change)();
         for folder in bound {
-            self.watcher.unwatch(&folder.path).map_err(|error| {
+            let Some(path) = folder.folder_path() else {
+                continue;
+            };
+            self.watcher.unwatch(&path).map_err(|error| {
                 format!(
                     "Could not unwatch unavailable path '{}': {error}",
                     folder.path
@@ -375,8 +382,8 @@ mod tests {
     #[tokio::test]
     async fn volume_removal_by_volume_id_clears_active_volumes_and_unwatches() {
         let deps = deps().await;
-        bound_folder(&deps.pool, "E:/DCIM", "DCIM").await;
-        deps.active.insert(volume("E:/"));
+        bound_folder(&deps.pool, r"E:\DCIM", "DCIM").await;
+        deps.active.insert(volume(r"E:\"));
 
         deps.coordinator
             .handle_event(VolumeEvent::Removal(VolumeRemoval::VolumeId(
@@ -386,7 +393,7 @@ mod tests {
             .unwrap();
 
         assert!(deps.active.get(VOLUME_ID).is_none());
-        assert_eq!(*deps.watch.unwatched.lock().unwrap(), vec!["E:/DCIM"]);
+        assert_eq!(*deps.watch.unwatched.lock().unwrap(), vec![r"E:\DCIM"]);
     }
 
     #[tokio::test]

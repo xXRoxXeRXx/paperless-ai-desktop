@@ -1,6 +1,7 @@
 //! The `watched_folders` table: the Watched Folders the user configured.
 
 use super::time::now_ms;
+use crate::watched_folders::paths::FolderPath;
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
@@ -23,6 +24,22 @@ pub struct WatchedFolder {
     pub exclusion_patterns: Vec<String>,
     /// Unix milliseconds.
     pub added_at: i64,
+}
+
+impl WatchedFolder {
+    /// [`Self::path`] parsed. Stored paths are written from a [`FolderPath`], so this is `None`
+    /// only for a row edited by hand.
+    pub fn folder_path(&self) -> Option<FolderPath> {
+        let parsed = FolderPath::parse(&self.path);
+        if parsed.is_none() {
+            log::warn!(
+                "Watched Folder {} has an unusable path '{}'",
+                self.id,
+                self.path
+            );
+        }
+        parsed
+    }
 }
 
 #[derive(FromRow)]

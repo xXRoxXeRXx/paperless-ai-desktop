@@ -35,6 +35,7 @@ use crate::instance::{
     InstanceClient, InstanceError, UploadFile, UploadResult, UploadStatus, VERSION_COMMENT,
 };
 use crate::watched_folders::cancel::CancelToken;
+use crate::watched_folders::paths::FolderPath;
 use sqlx::SqlitePool;
 use std::path::Path;
 
@@ -76,7 +77,7 @@ pub const FIRST_POLL_AFTER_MS: i64 = 5_000;
 pub async fn process(
     pool: &SqlitePool,
     client: &dyn InstanceClient,
-    folder_path: &str,
+    folder_path: &FolderPath,
     file: &LocalFile,
     hash: &FileHash,
     action: Action,
@@ -89,7 +90,7 @@ pub async fn process(
     };
     record_activity(
         pool,
-        folder_path,
+        &folder_path.to_string(),
         &file.relative_path,
         &processed,
         version_of,
@@ -160,7 +161,7 @@ fn activity_of<'a>(
 async fn carry_out(
     pool: &SqlitePool,
     client: &dyn InstanceClient,
-    folder_path: &str,
+    folder_path: &FolderPath,
     file: &LocalFile,
     hash: &FileHash,
     action: Action,
@@ -411,8 +412,8 @@ mod tests {
             }
         }
 
-        fn folder_path(&self) -> String {
-            self.dir.path().display().to_string()
+        fn folder_path(&self) -> FolderPath {
+            FolderPath::parse(self.dir.path().to_str().unwrap()).unwrap()
         }
 
         /// Writes and records a Local File and hashes it.
@@ -1029,7 +1030,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.folder_path, fixture.folder_path());
+                assert_eq!(entry.folder_path, fixture.folder_path().to_string());
                 (
                     entry.kind,
                     entry.relative_path,

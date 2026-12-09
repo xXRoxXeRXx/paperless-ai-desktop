@@ -229,6 +229,7 @@ mod tests {
     use crate::instance::fake::{CallKind, FakeInstance};
     use crate::sync::{process, Action};
     use crate::watched_folders::cancel::CancelToken;
+    use crate::watched_folders::paths::FolderPath;
     use std::fs;
     use std::sync::Arc;
 
@@ -261,8 +262,8 @@ mod tests {
             }
         }
 
-        fn folder_path(&self) -> String {
-            self.dir.path().display().to_string()
+        fn folder_path(&self) -> FolderPath {
+            FolderPath::parse(self.dir.path().to_str().unwrap()).unwrap()
         }
 
         fn checksum(&self) -> crate::instance::ChecksumKind {

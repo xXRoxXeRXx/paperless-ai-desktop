@@ -26,8 +26,8 @@ impl WatcherState {
     }
 
     /// Watches `path` recursively if it is an existing folder.
-    pub fn watch_path(&mut self, path: &str) -> notify::Result<WatchRegistration> {
-        self.reconcile_path(path, Path::new(path).is_dir())
+    pub fn watch_path(&mut self, path: &Path) -> notify::Result<WatchRegistration> {
+        self.reconcile_path(path, path.is_dir())
     }
 
     /// Watches `path` while it is available and stops while it is not.
@@ -49,8 +49,8 @@ impl WatcherState {
         Ok(WatchRegistration::Registered)
     }
 
-    pub fn unwatch_path(&mut self, path: &str) -> notify::Result<()> {
-        self.stop_watching(Path::new(path))
+    pub fn unwatch_path(&mut self, path: &Path) -> notify::Result<()> {
+        self.stop_watching(path)
     }
 
     fn stop_watching(&mut self, path: &Path) -> notify::Result<()> {
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn registers_an_existing_folder_once_and_again_after_unwatching() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_str().unwrap();
+        let path = dir.path();
         let mut watcher = test_watcher();
         assert_eq!(
             watcher.watch_path(path).unwrap(),
@@ -108,10 +108,10 @@ mod tests {
         let mut watcher = test_watcher();
         for path in [missing, file] {
             assert_eq!(
-                watcher.watch_path(path.to_str().unwrap()).unwrap(),
+                watcher.watch_path(&path).unwrap(),
                 WatchRegistration::PathUnavailable
             );
-            assert!(watcher.unwatch_path(path.to_str().unwrap()).is_ok());
+            assert!(watcher.unwatch_path(&path).is_ok());
         }
     }
 

@@ -84,11 +84,14 @@ pub async fn reveal_target(
     else {
         return Ok(None);
     };
-    let file = absolute_path(&folder.path, &row.relative_path);
+    let Some(folder_path) = folder.folder_path() else {
+        return Ok(None);
+    };
+    let file = absolute_path(&folder_path, &row.relative_path);
     if file.is_file() {
         return Ok(Some(RevealTarget::File(file)));
     }
-    let root = PathBuf::from(&folder.path);
+    let root = folder_path.to_path_buf();
     let existing_parent = file
         .ancestors()
         .skip(1)

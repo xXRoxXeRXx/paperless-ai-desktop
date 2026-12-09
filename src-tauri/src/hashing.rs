@@ -13,6 +13,7 @@
 use crate::db::{local_files, local_files::LocalFile, to_ms};
 use crate::instance::ChecksumKind;
 use crate::watched_folders::cancel::CancelToken;
+use crate::watched_folders::paths::FolderPath;
 use md5::Md5;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -182,7 +183,7 @@ impl Hasher {
     pub async fn hash_of(
         &self,
         pool: &SqlitePool,
-        folder_path: &str,
+        folder_path: &FolderPath,
         file: &LocalFile,
         checksum: ChecksumKind,
         cancel: &CancelToken,
@@ -294,8 +295,8 @@ fn not_found_is_missing(error: io::Error) -> HashError {
 }
 
 /// The absolute path of a Local File (`relative_path` uses `/`).
-pub fn absolute_path(folder_path: &str, relative_path: &str) -> PathBuf {
-    let mut path = PathBuf::from(folder_path);
+pub fn absolute_path(folder_path: &FolderPath, relative_path: &str) -> PathBuf {
+    let mut path = folder_path.to_path_buf();
     path.extend(relative_path.split('/'));
     path
 }
@@ -338,8 +339,8 @@ mod tests {
             }
         }
 
-        fn folder_path(&self) -> String {
-            self.dir.path().display().to_string()
+        fn folder_path(&self) -> FolderPath {
+            FolderPath::parse(self.dir.path().to_str().unwrap()).unwrap()
         }
 
         /// Writes the file and records it like the scanner does.
@@ -464,10 +465,11 @@ mod tests {
 
     #[test]
     fn absolute_paths_use_the_native_separator() {
-        let path = absolute_path("base", "a/b/c.pdf");
+        let base = if cfg!(windows) { r"C:\base" } else { "/base" };
+        let path = absolute_path(&FolderPath::parse(base).unwrap(), "a/b/c.pdf");
         assert_eq!(
             path,
-            Path::new("base").join("a").join("b").join("c.pdf"),
+            Path::new(base).join("a").join("b").join("c.pdf"),
             "{path:?}"
         );
     }

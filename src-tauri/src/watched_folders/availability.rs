@@ -69,12 +69,17 @@ pub async fn check_all(
         }
         changed = true;
         if available {
-            if let Err(error) = watcher.watch(&folder.path) {
-                log::warn!("cannot watch '{}': {error}", folder.path);
-            }
             scans.request(folder.id);
-        } else if let Err(error) = watcher.unwatch(&folder.path) {
-            log::warn!("cannot stop watching '{}': {error}", folder.path);
+        }
+        let Some(path) = folder.folder_path() else {
+            continue;
+        };
+        if available {
+            if let Err(error) = watcher.watch(&path) {
+                log::warn!("cannot watch '{path}': {error}");
+            }
+        } else if let Err(error) = watcher.unwatch(&path) {
+            log::warn!("cannot stop watching '{path}': {error}");
         }
     }
     Ok(changed)
@@ -123,6 +128,7 @@ async fn run_every(
 pub(crate) mod tests {
     use super::*;
     use crate::db::test_pool;
+    use crate::watched_folders::paths::FolderPath;
 
     /// Records watch and unwatch calls instead of watching.
     #[derive(Debug, Default, Clone)]
@@ -133,16 +139,16 @@ pub(crate) mod tests {
     }
 
     impl FolderWatch for RecordingWatch {
-        fn watch(&self, path: &str) -> Result<(), String> {
-            self.watched.lock().unwrap().push(path.to_owned());
+        fn watch(&self, path: &FolderPath) -> Result<(), String> {
+            self.watched.lock().unwrap().push(path.to_string());
             Ok(())
         }
 
-        fn unwatch(&self, path: &str) -> Result<(), String> {
+        fn unwatch(&self, path: &FolderPath) -> Result<(), String> {
             if let Some(error) = self.unwatch_error.lock().unwrap().clone() {
                 return Err(error);
             }
-            self.unwatched.lock().unwrap().push(path.to_owned());
+            self.unwatched.lock().unwrap().push(path.to_string());
             Ok(())
         }
     }

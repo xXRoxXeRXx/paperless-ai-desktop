@@ -16,6 +16,7 @@ use crate::removable::ActiveRemovableVolumes;
 use crate::scanner;
 use crate::sync::{SyncEngine, SyncStatus};
 use crate::watched_folders::availability::FolderAvailability;
+use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{
     self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
     AddFolderError, WatchedFolderSummary,
@@ -97,8 +98,10 @@ pub async fn add_watched_folder(
     let pool = app.state::<SqlitePool>();
     let volumes = app.state::<ActiveRemovableVolumes>();
     let folder = watched_folders::add_on_volumes(&pool, &volumes, &path).await?;
-    if let Err(error) = app.state::<FolderWatcher>().watch(&folder.path) {
-        log::warn!("cannot watch '{}': {error}", folder.path);
+    if let Some(path) = FolderPath::parse(&folder.path) {
+        if let Err(error) = app.state::<FolderWatcher>().watch(&path) {
+            log::warn!("cannot watch '{path}': {error}");
+        }
     }
     app.state::<ScanRequests>().request(folder.id);
     Ok(folder)
@@ -123,7 +126,9 @@ pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, Stri
     let pool = app.state::<SqlitePool>();
     let cancellations = app.state::<FolderCancellations>();
     if let Ok(Some(folder)) = crate::db::folders::get_folder(&pool, id).await {
-        let _ = app.state::<FolderWatcher>().unwatch(&folder.path);
+        if let Some(path) = folder.folder_path() {
+            let _ = app.state::<FolderWatcher>().unwatch(&path);
+        }
     }
     app.state::<FolderAvailability>().mark(id, true);
     watched_folders::remove(&pool, &cancellations, id)

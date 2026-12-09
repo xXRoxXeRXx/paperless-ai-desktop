@@ -6,6 +6,7 @@
 //! accept `\` and `/`; POSIX paths compare exactly.
 
 use std::fmt;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathStyle {
@@ -80,6 +81,12 @@ impl FolderPath {
 
     pub fn style(&self) -> PathStyle {
         self.style
+    }
+
+    /// The path for the file system: its [`Display`](fmt::Display) form, which is also how a
+    /// Watched Folder's path is stored.
+    pub fn to_path_buf(&self) -> PathBuf {
+        PathBuf::from(self.to_string())
     }
 
     /// How `self` relates to `existing`; `None` when neither contains the other.
@@ -190,6 +197,24 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(parse(input).to_string(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn a_stored_path_parses_back_to_the_same_text() {
+        // Watched Folders are stored in the Display form, so turning a stored path back into a
+        // file system path changes nothing.
+        for stored in [
+            r"C:\Scans\2026",
+            r"C:\",
+            r"\\nas\docs\Scans",
+            "/home/me/Scans",
+            "/",
+        ] {
+            let parsed = parse(stored);
+            assert_eq!(parsed.to_string(), stored);
+            assert_eq!(parsed.to_path_buf(), std::path::PathBuf::from(stored));
+        }
+        assert_eq!(parse(r"c:/Scans/").to_string(), r"C:\Scans");
     }
 
     #[test]

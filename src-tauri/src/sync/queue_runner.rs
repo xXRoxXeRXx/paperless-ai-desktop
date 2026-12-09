@@ -25,6 +25,7 @@ use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, 
 use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
 use crate::instance::{ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind};
 use crate::instance_settings;
+use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -237,10 +238,10 @@ async fn run_block(
     summary: &mut RunSummary,
 ) -> Result<Option<InstanceError>, sqlx::Error> {
     let parallelism = upload_parallelism(&context.pool).await;
-    let folders: HashMap<i64, String> = folders::get_folders(&context.pool)
+    let folders: HashMap<i64, FolderPath> = folders::get_folders(&context.pool)
         .await?
         .into_iter()
-        .map(|folder| (folder.id, folder.path))
+        .filter_map(|folder| Some((folder.id, folder.folder_path()?)))
         .collect();
     let mut pending = block.into_iter();
     let mut running = tokio::task::JoinSet::new();
@@ -316,7 +317,7 @@ async fn run_block(
 async fn process_file(
     context: &QueueContext,
     capabilities: Capabilities,
-    folder_path: &str,
+    folder_path: &FolderPath,
     file: &LocalFile,
 ) -> Result<FileOutcome, sqlx::Error> {
     let pool = &context.pool;
@@ -429,7 +430,7 @@ async fn process_file(
 /// did not, so the file is due again after the back-off and the run stops.
 async fn lookup_interrupted(
     pool: &SqlitePool,
-    folder_path: &str,
+    folder_path: &FolderPath,
     row: &LocalFile,
     hash: &FileHash,
     error: InstanceError,
@@ -451,7 +452,11 @@ async fn lookup_interrupted(
 }
 
 /// One line per Local File in the log: path, what happened, Document id.
-fn log_outcome(folder_path: &str, file: &LocalFile, outcome: &Result<FileOutcome, sqlx::Error>) {
+fn log_outcome(
+    folder_path: &FolderPath,
+    file: &LocalFile,
+    outcome: &Result<FileOutcome, sqlx::Error>,
+) {
     let path = absolute_path(folder_path, &file.relative_path);
     let path = path.display();
     match outcome {
@@ -1783,7 +1788,7 @@ mod tests {
                 .position(|line| line.contains(needle))
                 .unwrap_or_else(|| panic!("no line with {needle:?} in {lines:#?}"))
         };
-        let folder = fixture.dir.path().display().to_string();
+        let folder = FolderPath::parse(fixture.dir.path().to_str().unwrap()).unwrap();
         let file_line = |relative: &str| {
             let path = crate::hashing::absolute_path(&folder, relative)
                 .display()

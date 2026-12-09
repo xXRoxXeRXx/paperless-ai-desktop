@@ -56,18 +56,18 @@ pub struct QueuedFile {
 /// Starting and stopping to watch a Watched Folder: the seam the removable drive coordinator and
 /// the availability check depend on, so they are tested without a native watcher.
 pub trait FolderWatch: Send + Sync {
-    fn watch(&self, path: &str) -> Result<(), String>;
-    fn unwatch(&self, path: &str) -> Result<(), String>;
+    fn watch(&self, path: &FolderPath) -> Result<(), String>;
+    fn unwatch(&self, path: &FolderPath) -> Result<(), String>;
 }
 
 impl FolderWatch for FolderWatcher {
-    fn watch(&self, path: &str) -> Result<(), String> {
+    fn watch(&self, path: &FolderPath) -> Result<(), String> {
         FolderWatcher::watch(self, path)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
-    fn unwatch(&self, path: &str) -> Result<(), String> {
+    fn unwatch(&self, path: &FolderPath) -> Result<(), String> {
         FolderWatcher::unwatch(self, path).map_err(|error| error.to_string())
     }
 }
@@ -79,20 +79,23 @@ pub struct FolderWatcher {
 }
 
 impl FolderWatcher {
-    /// Watches the Watched Folder at `path` (as stored) if it is available.
-    pub fn watch(&self, path: &str) -> notify::Result<WatchRegistration> {
-        self.lock().watch_path(path)
+    /// Watches the Watched Folder at `path` if it is available.
+    pub fn watch(&self, path: &FolderPath) -> notify::Result<WatchRegistration> {
+        self.lock().watch_path(&path.to_path_buf())
     }
 
-    pub fn unwatch(&self, path: &str) -> notify::Result<()> {
-        self.lock().unwatch_path(path)
+    pub fn unwatch(&self, path: &FolderPath) -> notify::Result<()> {
+        self.lock().unwatch_path(&path.to_path_buf())
     }
 
     /// Watches every Watched Folder; folders already watched stay as they are.
     pub async fn watch_all(&self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         for folder in folders::get_folders(pool).await? {
-            if let Err(error) = self.watch(&folder.path) {
-                log::warn!("cannot watch '{}': {error}", folder.path);
+            let Some(path) = folder.folder_path() else {
+                continue;
+            };
+            if let Err(error) = self.watch(&path) {
+                log::warn!("cannot watch '{path}': {error}");
             }
         }
         Ok(())
@@ -241,10 +244,11 @@ impl KnownFolders {
             .await?
             .into_iter()
             .filter_map(|folder| {
+                let root = folder.folder_path()?;
                 Some(KnownFolder {
                     id: folder.id,
-                    root: FolderPath::parse(&folder.path)?,
-                    path: PathBuf::from(&folder.path),
+                    path: root.to_path_buf(),
+                    root,
                     matcher: ExclusionMatcher::new(&folder.exclusion_patterns),
                 })
             })
@@ -374,7 +378,7 @@ mod tests {
             let (watcher, pipeline) = start_with_sink(pool.clone(), scans.clone(), sink).unwrap();
             tokio::spawn(pipeline);
             assert_eq!(
-                watcher.watch(&stored).unwrap(),
+                watcher.watch(&FolderPath::parse(&stored).unwrap()).unwrap(),
                 WatchRegistration::Registered
             );
             Fixture {
