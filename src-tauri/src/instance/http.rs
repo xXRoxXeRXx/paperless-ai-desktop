@@ -9,12 +9,13 @@
 //! - TLS is rustls with the platform verifier, so certificates trusted by the OS (including a
 //!   private CA at home) are accepted.
 
+use super::transport::{self, Refusal};
 use super::{
     DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult,
     UploadResult,
 };
 use async_trait::async_trait;
-use reqwest::header::{HeaderValue, RETRY_AFTER};
+use reqwest::header::HeaderValue;
 use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -171,49 +172,18 @@ struct ErrorBody {
 
 /// Sends `request` and decodes a JSON answer, or maps the failure.
 async fn send_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, InstanceError> {
-    let response = send(request).await?;
-    response
-        .json::<T>()
-        .await
-        .map_err(|_| InstanceError::Other("the Instance sent an answer the app cannot read".into()))
+    transport::send_json(request, map_refusal, "the Instance").await
 }
 
 /// Sends `request` and returns the response if its status is 2xx.
 async fn send(request: RequestBuilder) -> Result<Response, InstanceError> {
-    let (http, request) = request.build_split();
-    let request = request.map_err(network_error)?;
-    let method = request.method().clone();
-    let path = request.url().path().to_owned();
-    let response = match http.execute(request).await {
-        Ok(response) => response,
-        Err(error) => {
-            let error = network_error(error);
-            log::debug!("{method} {path} -> {error}");
-            return Err(error);
-        }
-    };
-    log::debug!("{method} {path} -> {}", response.status().as_u16());
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(status_error(response).await)
-    }
+    transport::send(request, map_refusal).await
 }
 
-pub(super) fn network_error(error: reqwest::Error) -> InstanceError {
-    // reqwest errors name the URL but never headers, so the API Key cannot leak through them.
-    InstanceError::Network(error.without_url().to_string())
-}
-
-async fn status_error(response: Response) -> InstanceError {
-    let status = response.status();
-    let retry_after_secs = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok());
-    let body: ErrorBody = response.json().await.unwrap_or_default();
-    map_status(status, body, retry_after_secs)
+/// Maps a non-2xx answer with the Instance's error body `{ error, code? }`.
+fn map_refusal(refusal: Refusal) -> InstanceError {
+    let body: ErrorBody = serde_json::from_str(&refusal.body).unwrap_or_default();
+    map_status(refusal.status, body, refusal.retry_after_secs)
 }
 
 fn map_status(status: StatusCode, body: ErrorBody, retry_after_secs: Option<u64>) -> InstanceError {

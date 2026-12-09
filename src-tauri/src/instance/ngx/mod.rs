@@ -20,13 +20,14 @@ pub mod detect;
 mod documents;
 mod tasks;
 
-use super::http::{build_http_client, network_error};
+use super::http::build_http_client;
+use super::transport::{self, Refusal};
 use super::{
     Capabilities, InstanceClient, InstanceError, PaperlessNgxClient, UploadFile, UploadResult,
     UploadTasks,
 };
 use async_trait::async_trait;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, RETRY_AFTER};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -178,42 +179,26 @@ impl NgxInstanceClient {
         &self,
         request: RequestBuilder,
     ) -> Result<T, InstanceError> {
-        self.send(request).await?.json::<T>().await.map_err(|_| {
-            InstanceError::Other("Paperless-ngx sent an answer the app cannot read".into())
-        })
+        transport::send_json(
+            request,
+            |refusal| self.map_refusal(refusal),
+            "Paperless-ngx",
+        )
+        .await
     }
 
     /// Sends `request` and returns the response if its status is 2xx.
     pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response, InstanceError> {
-        let (http, request) = request.build_split();
-        let request = request.map_err(network_error)?;
-        let method = request.method().clone();
-        let path = request.url().path().to_owned();
-        let response = match http.execute(request).await {
-            Ok(response) => response,
-            Err(error) => {
-                let error = network_error(error);
-                log::debug!("{method} {path} -> {error}");
-                return Err(error);
-            }
-        };
-        log::debug!("{method} {path} -> {}", response.status().as_u16());
-        if response.status().is_success() {
-            Ok(response)
-        } else {
-            Err(self.status_error(response).await)
-        }
+        transport::send(request, |refusal| self.map_refusal(refusal)).await
     }
 
-    async fn status_error(&self, response: Response) -> InstanceError {
-        let status = response.status();
-        let retry_after_secs = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok());
-        let body = response.text().await.unwrap_or_default();
-        map_status(status, &body, retry_after_secs, &self.host)
+    fn map_refusal(&self, refusal: Refusal) -> InstanceError {
+        map_status(
+            refusal.status,
+            &refusal.body,
+            refusal.retry_after_secs,
+            &self.host,
+        )
     }
 }
 

@@ -13,6 +13,7 @@ pub mod fake;
 pub mod http;
 mod kind;
 pub mod ngx;
+mod transport;
 mod types;
 
 pub use error::InstanceError;
