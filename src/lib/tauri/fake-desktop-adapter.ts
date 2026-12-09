@@ -442,6 +442,11 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   async removeWatchedFolder(id: number): Promise<void> {
     await this.delay();
     this.state.watchedFolders = this.state.watchedFolders.filter((folder) => folder.id !== id);
+    // Like the backend: the folder's Local Files go, so do their Failed Synchronizations.
+    // Activity stays; it names files by path and outlives the folder.
+    this.state.failedSynchronizations = this.state.failedSynchronizations.filter(
+      (item) => item.watchedFolderId !== id,
+    );
   }
 
   readonly #folderListeners = new Set<() => void>();

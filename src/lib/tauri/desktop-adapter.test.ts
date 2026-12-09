@@ -191,6 +191,25 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     expect(DEMO_WATCHED_FOLDERS).toHaveLength(2);
   });
 
+  it("forgets a removed folder's Failed Synchronizations and keeps its Activity", async () => {
+    const failed = (id: number, watchedFolderId: number, folderPath: string) => ({
+      id, watchedFolderId, folderPath, relativePath: "a.pdf", fileName: "a.pdf", reason: "", failedAt: 1,
+    });
+    const activity = {
+      id: 1, occurredAt: 1, kind: "failed" as const, folderPath: DEMO_WATCHED_FOLDERS[0].path,
+      relativePath: "a.pdf", documentId: null, reason: "",
+    };
+    const [removed, kept] = DEMO_WATCHED_FOLDERS;
+    const fake = new FakeDesktopAdapter({
+      watchedFolders: DEMO_WATCHED_FOLDERS,
+      failedSynchronizations: [failed(1, removed.id, removed.path), failed(2, kept.id, kept.path)],
+      activity: [activity],
+    });
+    await fake.removeWatchedFolder(removed.id);
+    expect((await fake.listFailedSynchronizations()).map((item) => item.id)).toEqual([2]);
+    await expect(fake.listActivity()).resolves.toEqual([activity]);
+  });
+
   it("shows a demo folder that is not available", () => {
     expect(DEMO_WATCHED_FOLDERS.map((folder) => folder.available)).toEqual([true, false]);
   });
