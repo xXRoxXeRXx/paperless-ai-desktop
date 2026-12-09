@@ -4,6 +4,7 @@
 //! inside or contains an existing Watched Folder is refused. Removing a folder forgets it and its
 //! Local Files locally; files on disk and Documents on the Instance are never touched.
 
+pub mod admission;
 pub mod availability;
 pub mod cancel;
 pub mod exclusions;

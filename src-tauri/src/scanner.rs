@@ -17,6 +17,7 @@
 use crate::db::folders::{self, WatchedFolder};
 use crate::db::local_files;
 use crate::file_types::{self, FileTypes};
+use crate::watched_folders::admission::{relative_path, Admission};
 use crate::watched_folders::cancel::{CancelToken, FolderCancellations};
 use crate::watched_folders::exclusions::ExclusionMatcher;
 use crate::watched_folders::scan_requests::ScanRequests;
@@ -193,9 +194,8 @@ fn below_any(relative_path: &str, folders: &[String]) -> bool {
     })
 }
 
-/// Walks `root` recursively and collects the Local Files: supported types whose path is not
-/// excluded (Exclusion Patterns and built-in names) and not hidden. Excluded and hidden folders
-/// are not entered. Symbolic links are not followed.
+/// Walks `root` recursively and collects the Local Files the [`Admission`] rule admits. Excluded
+/// and hidden folders are not entered. Symbolic links are not followed.
 fn walk_folder(
     root: &Path,
     matcher: &ExclusionMatcher,
@@ -213,10 +213,11 @@ fn walk_folder(
     }
 
     let mut walk = Walk::default();
+    let admission = Admission::new(root, matcher, types);
     let entries = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || admitted(root, entry, matcher));
+        .filter_entry(admission.walk_filter(root, ""));
     for entry in entries {
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
@@ -233,7 +234,7 @@ fn walk_folder(
                 continue;
             }
         };
-        if !entry.file_type().is_file() || !file_types::is_supported(entry.path(), types) {
+        if !admission.is_walked_local_file(&entry) {
             continue;
         }
         let Some(relative) = relative_path(root, entry.path()) else {
@@ -253,30 +254,6 @@ fn walk_folder(
         }
     }
     Ok(walk)
-}
-
-/// Whether the walk may yield (or enter) `entry`: not excluded by name, pattern or the hidden
-/// attribute. Names that are not valid Unicode cannot be stored and are skipped.
-fn admitted(root: &Path, entry: &walkdir::DirEntry, matcher: &ExclusionMatcher) -> bool {
-    let Some(relative) = relative_path(root, entry.path()) else {
-        return false;
-    };
-    if matcher.is_excluded(&relative) {
-        return false;
-    }
-    !entry
-        .metadata()
-        .is_ok_and(|metadata| file_types::has_hidden_attribute(&metadata))
-}
-
-/// `path` relative to `root`, `/`-separated, as stored in `local_files`.
-fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let relative = path.strip_prefix(root).ok()?;
-    let parts: Option<Vec<&str>> = relative
-        .components()
-        .map(|component| component.as_os_str().to_str())
-        .collect();
-    Some(parts?.join("/"))
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ mod state;
 
 use crate::db::{self, folders, local_files};
 use crate::file_types;
+use crate::watched_folders::admission::Admission;
 use crate::watched_folders::exclusions::ExclusionMatcher;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::scan_requests::ScanRequests;
@@ -274,7 +275,7 @@ impl KnownFolders {
         }
         for path in batch.created.iter().chain(&batch.changed) {
             if let Some((folder, relative)) = self.locate(path) {
-                if self.admits(folder, &relative, path) {
+                if self.admission(folder).is_local_file(&relative) {
                     tracker.observe(path, now);
                 }
             }
@@ -291,23 +292,16 @@ impl KnownFolders {
         let Some((folder, relative)) = self.locate(dir) else {
             return;
         };
-        if folder.matcher.is_excluded(&relative) || hidden_along(&folder.path, &relative) {
+        let admission = self.admission(folder);
+        if !admission.admits_path(&relative) {
             return;
         }
         let entries = WalkDir::new(dir)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|entry| {
-                entry.depth() == 0
-                    || (self
-                        .locate(entry.path())
-                        .is_some_and(|(_, relative)| !folder.matcher.is_excluded(&relative))
-                        && !entry
-                            .metadata()
-                            .is_ok_and(|metadata| file_types::has_hidden_attribute(&metadata)))
-            });
+            .filter_entry(admission.walk_filter(dir, &relative));
         for entry in entries.flatten() {
-            if entry.file_type().is_file() && file_types::is_supported(entry.path(), self.types) {
+            if admission.is_walked_local_file(&entry) {
                 tracker.observe(entry.path(), now);
             }
         }
@@ -316,7 +310,8 @@ impl KnownFolders {
     /// The stable file as a queue entry, if it still belongs to a Watched Folder and is admitted.
     fn queue(&self, file: &StableFile) -> Option<QueuedFile> {
         let (folder, relative) = self.locate(&file.path)?;
-        self.admits(folder, &relative, &file.path)
+        self.admission(folder)
+            .is_local_file(&relative)
             .then(|| QueuedFile {
                 watched_folder_id: folder.id,
                 relative_path: relative,
@@ -336,22 +331,10 @@ impl KnownFolders {
         })
     }
 
-    /// Whether the file at `path` is a Local File: supported type, not excluded, not hidden.
-    fn admits(&self, folder: &KnownFolder, relative: &str, path: &Path) -> bool {
-        file_types::is_supported(path, self.types)
-            && !folder.matcher.is_excluded(relative)
-            && !hidden_along(&folder.path, relative)
+    /// The admission rule of `folder`, shared with the scanner.
+    fn admission<'a>(&'a self, folder: &'a KnownFolder) -> Admission<'a> {
+        Admission::new(&folder.path, &folder.matcher, self.types)
     }
-}
-
-/// Whether the entry at `relative` inside `root`, or a folder on the way to it, carries the
-/// hidden attribute (Windows; names with a leading dot are covered by the matcher).
-fn hidden_along(root: &Path, relative: &str) -> bool {
-    let mut path = root.to_path_buf();
-    relative.split('/').any(|part| {
-        path.push(part);
-        std::fs::metadata(&path).is_ok_and(|metadata| file_types::has_hidden_attribute(&metadata))
-    })
 }
 
 #[cfg(test)]
