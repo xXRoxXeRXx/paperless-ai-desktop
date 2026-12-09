@@ -172,7 +172,6 @@ pub fn run() {
             commands::pause_sync,
             commands::resume_sync,
             commands::get_sync_status,
-            commands::get_archive_mode,
             commands::get_instance_info,
             commands::set_tika_enabled,
             commands::open_repository,

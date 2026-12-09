@@ -513,10 +513,6 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     for (const listener of this.#progressListeners) listener(progress);
   }
 
-  async getArchiveMode(): Promise<ArchiveMode | null> {
-    return this.state.archiveMode;
-  }
-
   async getInstanceInfo(): Promise<InstanceInfo> {
     await this.delay();
     return {

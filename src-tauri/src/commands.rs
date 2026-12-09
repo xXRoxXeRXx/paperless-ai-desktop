@@ -290,14 +290,6 @@ pub async fn set_preferences(
     Ok(preferences)
 }
 
-/// The archive mode of the signed-in Instance as last read from `/api/session`; `None` until the
-/// first read.
-#[tauri::command]
-pub async fn get_archive_mode(app: AppHandle) -> Option<instance::ArchiveMode> {
-    let pool = app.state::<SqlitePool>();
-    instance_settings::archive_mode(&pool).await
-}
-
 /// Archive mode and Paperless-AI version of the signed-in Instance, as last read from it.
 #[tauri::command]
 pub async fn get_instance_info(app: AppHandle) -> instance_settings::InstanceInfo {

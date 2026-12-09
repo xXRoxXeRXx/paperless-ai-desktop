@@ -314,8 +314,6 @@ export interface DesktopAdapter {
   onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void>;
   /** Calls `handler` with the progress of the running Synchronization. Resolves to a stop function. */
   onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void>;
-  /** The archive mode of the signed-in Instance as last read; `null` until it is known. */
-  getArchiveMode(): Promise<ArchiveMode | null>;
   /** Archive mode and Paperless-AI version of the signed-in Instance, as last read. */
   getInstanceInfo(): Promise<InstanceInfo>;
   /** Stores "Tika is enabled in Paperless-ngx"; the backend then scans every Watched Folder again. */
@@ -453,10 +451,6 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
     return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
-  }
-
-  getArchiveMode(): Promise<ArchiveMode | null> {
-    return invoke<ArchiveMode | null>("get_archive_mode");
   }
 
   getInstanceInfo(): Promise<InstanceInfo> {

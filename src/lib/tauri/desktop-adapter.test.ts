@@ -243,7 +243,7 @@ describe("TauriDesktopAdapter", () => {
     expect(handler).toHaveBeenCalledWith("signInRequired");
   });
 
-  it("listens for sync-progress and reads the archive mode", async () => {
+  it("listens for sync-progress", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.listen.mockResolvedValue(vi.fn());
     const handler = vi.fn();
@@ -252,10 +252,6 @@ describe("TauriDesktopAdapter", () => {
     const progress = { currentFile: "a.pdf", done: 1, total: 3, bytesPerSecond: 10 };
     tauri.listen.mock.calls.at(-1)![1]({ event: "sync-progress", id: 2, payload: progress });
     expect(handler).toHaveBeenCalledWith(progress);
-
-    tauri.invoke.mockResolvedValue("builtin");
-    await expect(adapter.getArchiveMode()).resolves.toBe("builtin");
-    expect(tauri.invoke).toHaveBeenCalledWith("get_archive_mode");
   });
 
   it("checks, installs and restarts through the updater and process plugins", async () => {
