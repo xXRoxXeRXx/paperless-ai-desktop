@@ -100,27 +100,30 @@ pub async fn save(pool: &SqlitePool, preferences: &Preferences) -> Result<(), Pr
             preferences.upload_parallelism,
         ));
     }
-    settings::set(pool, LANGUAGE_SETTING, &preferences.language).await?;
-    settings::set(pool, THEME_SETTING, &preferences.theme).await?;
-    settings::set(pool, ACCENT_SETTING, &preferences.accent).await?;
+    // All or nothing: a failed write leaves the previous preferences stored, as the window shows.
+    let mut tx = pool.begin().await.map_err(SettingsError::from)?;
+    settings::set(&mut *tx, LANGUAGE_SETTING, &preferences.language).await?;
+    settings::set(&mut *tx, THEME_SETTING, &preferences.theme).await?;
+    settings::set(&mut *tx, ACCENT_SETTING, &preferences.accent).await?;
     settings::set(
-        pool,
+        &mut *tx,
         UPLOAD_PARALLELISM_SETTING,
         &i64::from(preferences.upload_parallelism),
     )
     .await?;
     settings::set(
-        pool,
+        &mut *tx,
         START_WITH_SYSTEM_SETTING,
         &preferences.start_with_system,
     )
     .await?;
     settings::set(
-        pool,
+        &mut *tx,
         CHECK_FOR_UPDATES_SETTING,
         &preferences.check_for_updates,
     )
     .await?;
+    tx.commit().await.map_err(SettingsError::from)?;
     Ok(())
 }
 
@@ -176,6 +179,39 @@ mod tests {
         save(&pool, &chosen).await.unwrap();
         assert_eq!(load(&pool).await, chosen);
         assert_eq!(upload_parallelism(&pool).await, 8);
+    }
+
+    #[tokio::test]
+    async fn a_failing_write_leaves_the_previous_preferences_stored() {
+        let pool = test_pool().await;
+        let previous = Preferences {
+            language: Language::De,
+            theme: Theme::Dark,
+            accent: Accent::Orange,
+            upload_parallelism: 2,
+            start_with_system: true,
+            check_for_updates: true,
+        };
+        save(&pool, &previous).await.unwrap();
+        // The last of the six writes fails, after the first five went through.
+        settings::fail_writes_to(&pool, CHECK_FOR_UPDATES_SETTING).await;
+
+        let error = save(
+            &pool,
+            &Preferences {
+                language: Language::En,
+                theme: Theme::Light,
+                accent: Accent::Iris,
+                upload_parallelism: 8,
+                start_with_system: false,
+                check_for_updates: false,
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, PreferencesError::Settings(_)), "{error:?}");
+        assert_eq!(load(&pool).await, previous);
     }
 
     #[tokio::test]

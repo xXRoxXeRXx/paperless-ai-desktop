@@ -29,14 +29,15 @@ pub async fn set_paused(pool: &SqlitePool, paused: bool) -> Result<(), sqlx::Err
     Ok(())
 }
 
-/// Stores the cursor for the next index refresh; `None` forces a full run next time.
-pub async fn set_remote_index_synced_at(
-    pool: &SqlitePool,
+/// Stores the cursor for the next index refresh; `None` forces a full run next time. Takes a pool
+/// or a transaction.
+pub async fn set_remote_index_synced_at<'e>(
+    executor: impl sqlx::SqliteExecutor<'e>,
     synced_at: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE sync_state SET remote_index_synced_at = ? WHERE id = 1")
         .bind(synced_at)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(())
 }

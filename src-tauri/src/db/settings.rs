@@ -39,9 +39,9 @@ pub async fn get<T: DeserializeOwned>(
     .transpose()
 }
 
-/// Stores `value` under `key`, replacing any earlier value.
-pub async fn set<T: Serialize + ?Sized>(
-    pool: &SqlitePool,
+/// Stores `value` under `key`, replacing any earlier value. Takes a pool or a transaction.
+pub async fn set<'e, T: Serialize + ?Sized>(
+    executor: impl sqlx::SqliteExecutor<'e>,
     key: &str,
     value: &T,
 ) -> Result<(), SettingsError> {
@@ -55,9 +55,23 @@ pub async fn set<T: Serialize + ?Sized>(
     )
     .bind(key)
     .bind(raw)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
+}
+
+/// Tests: every later write of `key` fails, as a full disk or a locked database would.
+#[cfg(test)]
+pub async fn fail_writes_to(pool: &SqlitePool, key: &str) {
+    for (event, name) in [("INSERT", "insert"), ("UPDATE", "update")] {
+        sqlx::query(&format!(
+            "CREATE TRIGGER \"fail_{name}_{key}\" BEFORE {event} ON app_settings \
+             WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'write refused'); END"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
 }
 
 /// Removes `key`. Returns whether it was set.

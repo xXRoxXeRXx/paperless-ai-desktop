@@ -358,10 +358,7 @@ mod tests {
     }
 
     async fn indexed_ids(pool: &SqlitePool) -> Vec<i64> {
-        sqlx::query_scalar("SELECT document_id FROM remote_checksums ORDER BY document_id")
-            .fetch_all(pool)
-            .await
-            .unwrap()
+        remote_checksums::document_ids(pool).await
     }
 
     fn sha(n: usize) -> String {

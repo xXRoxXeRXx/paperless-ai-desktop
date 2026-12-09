@@ -1085,10 +1085,7 @@ mod tests {
 
     /// Makes every awaited outcome due now instead of after the poll interval.
     async fn make_polls_due(pool: &SqlitePool) {
-        sqlx::query("UPDATE local_files SET next_attempt_at = 0 WHERE task_sha256 IS NOT NULL")
-            .execute(pool)
-            .await
-            .unwrap();
+        local_files::make_polls_due(pool).await;
     }
 
     #[tokio::test]
@@ -1349,10 +1346,7 @@ mod tests {
 
             // Restart; the back-off is over.
             let pool = crate::db::open(&database).await.unwrap();
-            sqlx::query("UPDATE local_files SET next_attempt_at = 0")
-                .execute(&pool)
-                .await
-                .unwrap();
+            local_files::make_all_due(&pool).await;
             let outcome = run_until_idle(&context(&pool)).await.unwrap();
 
             assert!(

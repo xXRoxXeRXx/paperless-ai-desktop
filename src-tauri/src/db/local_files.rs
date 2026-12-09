@@ -565,12 +565,31 @@ pub async fn delete_many(pool: &SqlitePool, ids: &[i64]) -> Result<u64, sqlx::Er
     )
 }
 
-/// Forgets the Synchronization history of every Local File (switch to another Account).
-pub async fn delete_all(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+/// Forgets the Synchronization history of every Local File (switch to another Account). Takes a
+/// pool or a transaction.
+pub async fn delete_all<'e>(executor: impl sqlx::SqliteExecutor<'e>) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query("DELETE FROM local_files")
-        .execute(pool)
+        .execute(executor)
         .await?
         .rows_affected())
+}
+
+/// Tests: every Local File waiting for a retry or a poll is due now.
+#[cfg(test)]
+pub async fn make_all_due(pool: &SqlitePool) {
+    sqlx::query("UPDATE local_files SET next_attempt_at = 0")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Tests: every awaited upload outcome is due now instead of after the poll interval.
+#[cfg(test)]
+pub async fn make_polls_due(pool: &SqlitePool) {
+    sqlx::query("UPDATE local_files SET next_attempt_at = 0 WHERE task_sha256 IS NOT NULL")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]

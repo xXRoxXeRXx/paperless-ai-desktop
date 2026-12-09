@@ -73,12 +73,21 @@ pub async fn find_document_by_sha256(
     .await
 }
 
-/// Empties the index, e.g. after a change of Account or Instance.
-pub async fn clear(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+/// Empties the index, e.g. after a change of Account or Instance. Takes a pool or a transaction.
+pub async fn clear<'e>(executor: impl sqlx::SqliteExecutor<'e>) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM remote_checksums")
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(())
+}
+
+/// Tests: the Document ids in the index, ascending.
+#[cfg(test)]
+pub async fn document_ids(pool: &SqlitePool) -> Vec<i64> {
+    sqlx::query_scalar("SELECT document_id FROM remote_checksums ORDER BY document_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
 }
 
 #[cfg(test)]

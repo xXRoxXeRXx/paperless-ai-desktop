@@ -74,16 +74,10 @@ pub async fn reset_sync_history(
     account: &AccountSummary,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM local_files")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM remote_checksums")
-        .execute(&mut *tx)
-        .await?;
+    crate::db::local_files::delete_all(&mut *tx).await?;
+    crate::db::remote_checksums::clear(&mut *tx).await?;
     crate::db::activity::clear(&mut *tx).await?;
-    sqlx::query("UPDATE sync_state SET remote_index_synced_at = NULL WHERE id = 1")
-        .execute(&mut *tx)
-        .await?;
+    crate::db::sync_state::set_remote_index_synced_at(&mut *tx, None).await?;
     account_binding::set(&mut *tx, &binding_for(account)).await?;
     tx.commit().await
 }
