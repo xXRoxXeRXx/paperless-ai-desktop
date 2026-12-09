@@ -1,8 +1,7 @@
-//! The reqwest implementation of [`InstanceClient`] and [`PaperlessAiClient`] for a Paperless-AI
-//! Instance with the Built-in Archive.
+//! The reqwest implementation of [`PaperlessAiClient`] for a Paperless-AI Instance with the
+//! Built-in Archive. The sync engine uses it through
+//! [`crate::remote_index::PaperlessAiInstance`].
 //!
-//! - `find_document_by_checksum` makes no request: it reads the local remote checksum index
-//!   (`remote_checksums`), kept current by `remote_index` (see [`HttpInstanceClient::with_checksum_index`]).
 //! - The API Key goes in the `x-api-key` header, marked sensitive so it never shows in `Debug`
 //!   output. The log gets the method, path and status of each request (debug), never headers,
 //!   query strings or bodies.
@@ -11,8 +10,8 @@
 //!   private CA at home) are accepted.
 
 use super::{
-    Capabilities, DocumentPage, InstanceClient, InstanceError, PaperlessAiClient, SessionInfo,
-    SessionUser, SignInResult, UploadResult,
+    DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult,
+    UploadResult,
 };
 use async_trait::async_trait;
 use reqwest::header::{HeaderValue, RETRY_AFTER};
@@ -20,7 +19,6 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
 use std::path::Path;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -37,8 +35,6 @@ pub struct HttpInstanceClient {
     base_url: String,
     api_key: RwLock<Option<String>>,
     http: reqwest::Client,
-    /// The database holding the remote checksum index, for `find_document_by_checksum`.
-    checksum_index: Option<SqlitePool>,
 }
 
 impl std::fmt::Debug for HttpInstanceClient {
@@ -59,15 +55,7 @@ impl HttpInstanceClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: RwLock::new(api_key),
             http,
-            checksum_index: None,
         })
-    }
-
-    /// Answers `find_document_by_checksum` from the remote checksum index in `pool`. Without it,
-    /// the lookup finds nothing, and the Built-in Archive still reports a Duplicate on upload.
-    pub fn with_checksum_index(mut self, pool: SqlitePool) -> Self {
-        self.checksum_index = Some(pool);
-        self
     }
 
     pub fn base_url(&self) -> &str {
@@ -319,66 +307,6 @@ pub(super) async fn file_part(path: &Path, filename: &str) -> Result<Part, Insta
 }
 
 #[async_trait]
-impl InstanceClient for HttpInstanceClient {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::BUILTIN_ARCHIVE
-    }
-
-    async fn upload(
-        &self,
-        path: &Path,
-        filename: &str,
-        idempotency_key: &str,
-    ) -> Result<UploadResult, InstanceError> {
-        // Only the file: the Instance picks the default Library and its AI fills in the metadata.
-        let form = Form::new().part("file", file_part(path, filename).await?);
-        let request = self
-            .request(Method::POST, "/api/documents/upload")?
-            .header("Idempotency-Key", idempotency_key)
-            .multipart(form);
-        first_result(send_json(request).await?)
-    }
-
-    async fn upload_version(
-        &self,
-        document_id: i64,
-        path: &Path,
-        filename: &str,
-        comment: &str,
-    ) -> Result<UploadResult, InstanceError> {
-        // The comment goes first so the Instance has it before the file streams in.
-        let form = Form::new()
-            .text("comment", comment.to_owned())
-            .part("file", file_part(path, filename).await?);
-        let request = self
-            .request(
-                Method::POST,
-                &format!("/api/documents/{document_id}/versions"),
-            )?
-            .multipart(form);
-        first_result(send_json(request).await?)
-    }
-
-    async fn upload_outcome(&self, _task_id: &str) -> Result<UploadResult, InstanceError> {
-        Err(InstanceError::NotSupported(
-            "a Paperless-AI Instance answers every upload at once".to_owned(),
-        ))
-    }
-
-    async fn find_document_by_checksum(
-        &self,
-        checksum: &str,
-    ) -> Result<Option<i64>, InstanceError> {
-        let Some(pool) = &self.checksum_index else {
-            return Ok(None);
-        };
-        crate::db::remote_checksums::find_document_by_sha256(pool, checksum)
-            .await
-            .map_err(|error| InstanceError::Other(format!("remote checksum index: {error}")))
-    }
-}
-
-#[async_trait]
 impl PaperlessAiClient for HttpInstanceClient {
     async fn get_session(&self) -> Result<SessionInfo, InstanceError> {
         let session: SessionInfo = send_json(self.request(Method::GET, "/api/session")?).await?;
@@ -419,6 +347,41 @@ impl PaperlessAiClient for HttpInstanceClient {
             scopes: APP_SCOPES,
         })
         .await
+    }
+
+    async fn upload_document(
+        &self,
+        path: &Path,
+        filename: &str,
+        idempotency_key: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        // Only the file: the Instance picks the default Library and its AI fills in the metadata.
+        let form = Form::new().part("file", file_part(path, filename).await?);
+        let request = self
+            .request(Method::POST, "/api/documents/upload")?
+            .header("Idempotency-Key", idempotency_key)
+            .multipart(form);
+        first_result(send_json(request).await?)
+    }
+
+    async fn upload_document_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        // The comment goes first so the Instance has it before the file streams in.
+        let form = Form::new()
+            .text("comment", comment.to_owned())
+            .part("file", file_part(path, filename).await?);
+        let request = self
+            .request(
+                Method::POST,
+                &format!("/api/documents/{document_id}/versions"),
+            )?
+            .multipart(form);
+        first_result(send_json(request).await?)
     }
 
     async fn sign_out(&self) -> Result<(), InstanceError> {
@@ -476,47 +439,6 @@ mod tests {
             "token": "pai_new", "keyId": 12, "scopes": ["read", "write", "upload"],
             "user": { "id": 3, "username": "anna", "displayName": null, "role": "member", "avatarUrl": null }
         })
-    }
-
-    #[tokio::test]
-    async fn checksum_lookup_reads_the_remote_checksum_index_without_a_request() {
-        use crate::db::remote_checksums::{self, RemoteChecksum};
-        let server = MockServer::start().await;
-        let pool = crate::db::test_pool().await;
-        remote_checksums::upsert_many(
-            &pool,
-            &[RemoteChecksum {
-                document_id: 12,
-                sha256: Some("current".into()),
-                original_sha256: Some("first".into()),
-                modified: "2026-01-01T00:00:00Z".into(),
-            }],
-        )
-        .await
-        .unwrap();
-
-        let without_index = client(&server, Some(KEY)).await;
-        assert_eq!(
-            without_index.find_document_by_checksum("first").await,
-            Ok(None)
-        );
-
-        let indexed = client(&server, Some(KEY)).await.with_checksum_index(pool);
-        assert_eq!(
-            indexed.find_document_by_checksum("first").await,
-            Ok(Some(12))
-        );
-        assert_eq!(
-            indexed.find_document_by_checksum("current").await,
-            Ok(Some(12))
-        );
-        assert_eq!(indexed.find_document_by_checksum("other").await, Ok(None));
-        assert_eq!(indexed.capabilities(), Capabilities::BUILTIN_ARCHIVE);
-        assert!(matches!(
-            indexed.upload_outcome("t").await,
-            Err(InstanceError::NotSupported(_))
-        ));
-        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     async fn client(server: &MockServer, key: Option<&str>) -> HttpInstanceClient {
@@ -955,7 +877,7 @@ mod tests {
         let file = TempFile::new(name, content);
         let result = client(&server, Some(KEY))
             .await
-            .upload(&file.path, name, "sha-of-file")
+            .upload_document(&file.path, name, "sha-of-file")
             .await;
         let request = server.received_requests().await.unwrap().remove(0);
         (result, request)
@@ -1124,7 +1046,7 @@ mod tests {
         let server = MockServer::start().await;
         let result = client(&server, Some(KEY))
             .await
-            .upload(Path::new("does/not/exist.pdf"), "exist.pdf", "k")
+            .upload_document(Path::new("does/not/exist.pdf"), "exist.pdf", "k")
             .await;
         assert!(matches!(result, Err(InstanceError::Other(_))));
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -1146,7 +1068,7 @@ mod tests {
 
         let result = client(&server, Some(KEY))
             .await
-            .upload_version(
+            .upload_document_version(
                 41,
                 &file.path,
                 "letter.pdf",
@@ -1184,7 +1106,7 @@ mod tests {
 
         let result = client(&server, Some(KEY))
             .await
-            .upload_version(41, &file.path, "letter.pdf", "c")
+            .upload_document_version(41, &file.path, "letter.pdf", "c")
             .await;
         assert_eq!(result, Err(InstanceError::NotFound));
     }

@@ -1,4 +1,6 @@
-//! The remote checksum index of a Built-in Archive Instance (ADR-0003, FR-20).
+//! The remote checksum index of a Built-in Archive Instance (ADR-0003, FR-20), and
+//! [`PaperlessAiInstance`], the sync engine's view of such an Instance, whose checksum lookups the
+//! index answers (ADR-0005).
 //!
 //! - It covers every Document the API Key can read, in every Library: `list_documents` is called
 //!   without a Library filter.
@@ -13,11 +15,15 @@
 //! after the run started, so the stored cursor reaches back by the run's duration plus a margin.
 
 use crate::db::{remote_checksums, remote_checksums::RemoteChecksum, sync_state};
-use crate::instance::{ArchiveMode, InstanceError, PaperlessAiClient};
+use crate::instance::{
+    ArchiveMode, Capabilities, InstanceClient, InstanceError, PaperlessAiClient, UploadFile,
+    UploadResult,
+};
 use crate::instance_settings;
 use sqlx::SqlitePool;
 use std::collections::HashSet;
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -286,12 +292,61 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// A Paperless-AI Instance with the Built-in Archive, as the sync engine sees it: uploads go to
+/// its API with the Local File's SHA-256 as `Idempotency-Key`, and checksum lookups are answered
+/// from the remote checksum index in the database, without a request. The Paperless-AI API has no
+/// lookup by checksum; [`RemoteIndex`] keeps the index current.
+pub struct PaperlessAiInstance {
+    api: Arc<dyn PaperlessAiClient>,
+    index: SqlitePool,
+}
+
+impl PaperlessAiInstance {
+    pub fn new(api: Arc<dyn PaperlessAiClient>, index: SqlitePool) -> Self {
+        PaperlessAiInstance { api, index }
+    }
+}
+
+#[async_trait::async_trait]
+impl InstanceClient for PaperlessAiInstance {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::BUILTIN_ARCHIVE
+    }
+
+    async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
+        self.api
+            .upload_document(file.path, file.filename, file.sha256)
+            .await
+    }
+
+    async fn upload_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.api
+            .upload_document_version(document_id, path, filename, comment)
+            .await
+    }
+
+    async fn find_document_by_checksum(
+        &self,
+        checksum: &str,
+    ) -> Result<Option<i64>, InstanceError> {
+        remote_checksums::find_document_by_sha256(&self.index, checksum)
+            .await
+            .map_err(|error| InstanceError::Other(format!("remote checksum index: {error}")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::{settings, test_pool};
-    use crate::instance::fake::{CallKind, FakeInstance};
-    use crate::instance::InstanceClient;
+    use crate::instance::fake::{Call, CallKind, FakeInstance};
+    use crate::instance::UploadStatus;
 
     async fn pool_in(mode: Option<ArchiveMode>) -> SqlitePool {
         let pool = test_pool().await;
@@ -646,48 +701,67 @@ mod tests {
         runner.abort();
     }
 
+    #[tokio::test]
+    async fn paperless_ai_instance_looks_up_checksums_in_the_index_without_a_request() {
+        let pool = test_pool().await;
+        remote_checksums::upsert_many(
+            &pool,
+            &[RemoteChecksum {
+                document_id: 12,
+                sha256: Some("current".into()),
+                original_sha256: Some("first".into()),
+                modified: "2026-01-01T00:00:00Z".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        let fake = Arc::new(FakeInstance::builtin());
+        let instance = PaperlessAiInstance::new(fake.clone(), pool);
+
+        assert_eq!(
+            instance.find_document_by_checksum("first").await,
+            Ok(Some(12))
+        );
+        assert_eq!(
+            instance.find_document_by_checksum("current").await,
+            Ok(Some(12))
+        );
+        assert_eq!(instance.find_document_by_checksum("other").await, Ok(None));
+        assert_eq!(instance.capabilities(), Capabilities::BUILTIN_ARCHIVE);
+        assert!(instance.upload_tasks().is_none());
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn paperless_ai_instance_sends_the_sha256_as_idempotency_key() {
+        let fake = Arc::new(FakeInstance::builtin());
+        let instance = PaperlessAiInstance::new(fake.clone(), test_pool().await);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.pdf");
+        std::fs::write(&path, b"%PDF scan").unwrap();
+        let file = UploadFile {
+            path: &path,
+            filename: "scan.pdf",
+            sha256: "sha-of-scan",
+        };
+
+        let first = instance.upload(&file).await.unwrap();
+        assert_eq!(first.status, UploadStatus::Stored);
+        assert_eq!(instance.upload(&file).await.unwrap(), first);
+        assert_eq!(fake.idempotent_replays(), 1);
+        assert_eq!(
+            fake.calls()[0],
+            Call::Upload {
+                filename: "scan.pdf".into(),
+                idempotency_key: "sha-of-scan".into(),
+            }
+        );
+    }
+
     /// Passes calls through to the fake, except that the second `list_documents` call fails.
     struct FailSecondPage<'a> {
         inner: &'a FakeInstance,
         calls: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::instance::InstanceClient for FailSecondPage<'_> {
-        fn capabilities(&self) -> crate::instance::Capabilities {
-            self.inner.capabilities()
-        }
-        async fn upload(
-            &self,
-            path: &std::path::Path,
-            filename: &str,
-            idempotency_key: &str,
-        ) -> Result<crate::instance::UploadResult, InstanceError> {
-            self.inner.upload(path, filename, idempotency_key).await
-        }
-        async fn upload_version(
-            &self,
-            document_id: i64,
-            path: &std::path::Path,
-            filename: &str,
-            comment: &str,
-        ) -> Result<crate::instance::UploadResult, InstanceError> {
-            self.inner
-                .upload_version(document_id, path, filename, comment)
-                .await
-        }
-        async fn upload_outcome(
-            &self,
-            task_id: &str,
-        ) -> Result<crate::instance::UploadResult, InstanceError> {
-            self.inner.upload_outcome(task_id).await
-        }
-        async fn find_document_by_checksum(
-            &self,
-            checksum: &str,
-        ) -> Result<Option<i64>, InstanceError> {
-            self.inner.find_document_by_checksum(checksum).await
-        }
     }
 
     #[async_trait::async_trait]
@@ -716,6 +790,27 @@ mod tests {
         }
         async fn sign_out(&self) -> Result<(), InstanceError> {
             self.inner.sign_out().await
+        }
+        async fn upload_document(
+            &self,
+            path: &Path,
+            filename: &str,
+            idempotency_key: &str,
+        ) -> Result<UploadResult, InstanceError> {
+            self.inner
+                .upload_document(path, filename, idempotency_key)
+                .await
+        }
+        async fn upload_document_version(
+            &self,
+            document_id: i64,
+            path: &Path,
+            filename: &str,
+            comment: &str,
+        ) -> Result<UploadResult, InstanceError> {
+            self.inner
+                .upload_document_version(document_id, path, filename, comment)
+                .await
         }
         async fn list_documents(
             &self,

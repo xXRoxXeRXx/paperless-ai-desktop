@@ -129,7 +129,7 @@ mod tests {
     use super::capture;
     use crate::account::{self, Credentials, SignInOutcome};
     use crate::credentials::MemoryStore;
-    use crate::instance::{HttpInstanceClient, InstanceClient, UploadStatus};
+    use crate::instance::{HttpInstanceClient, PaperlessAiClient, UploadStatus};
     use serde_json::json;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -233,7 +233,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("leak.pdf");
         std::fs::write(&file, b"%PDF leak check").unwrap();
-        let uploaded = client.upload(&file, "leak.pdf", "sha-leak").await.unwrap();
+        let uploaded = client
+            .upload_document(&file, "leak.pdf", "sha-leak")
+            .await
+            .unwrap();
         assert_eq!(uploaded.status, UploadStatus::Stored);
 
         // Every step is in the log ...

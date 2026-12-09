@@ -645,7 +645,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a Paperless-ngx server"]
     async fn real_server_checksum_lookup_and_version() {
-        use crate::instance::{ChecksumKind, InstanceClient};
+        use crate::instance::{ChecksumKind, InstanceClient, UploadFile};
         use sha2::Digest;
         let (Ok(url), Ok(token)) = (std::env::var("PAD_NGX_URL"), std::env::var("PAD_NGX_TOKEN"))
         else {
@@ -682,7 +682,14 @@ mod tests {
             Ok(None)
         );
         let stored = wait(task_id(
-            &client.upload(&first, "lookup.pdf", "k").await.unwrap(),
+            &client
+                .upload(&UploadFile {
+                    path: &first,
+                    filename: "lookup.pdf",
+                    sha256: "",
+                })
+                .await
+                .unwrap(),
         ))
         .await;
         let id = stored.document_id.unwrap();

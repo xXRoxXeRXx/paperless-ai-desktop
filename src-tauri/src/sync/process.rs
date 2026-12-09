@@ -31,7 +31,9 @@ use super::Action;
 use crate::db::activity::{self, ActivityKind, NewActivity};
 use crate::db::{local_files, local_files::LocalFile, now_ms, to_ms};
 use crate::hashing::{absolute_path, FileHash};
-use crate::instance::{InstanceClient, InstanceError, UploadResult, UploadStatus, VERSION_COMMENT};
+use crate::instance::{
+    InstanceClient, InstanceError, UploadFile, UploadResult, UploadStatus, VERSION_COMMENT,
+};
 use crate::watched_folders::cancel::CancelToken;
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -216,7 +218,12 @@ async fn upload_new(
     hash: &FileHash,
 ) -> Result<Processed, sqlx::Error> {
     local_files::mark_upload_started(pool, id, &hash.sha256).await?;
-    match client.upload(path, filename, &hash.sha256).await {
+    let file = UploadFile {
+        path,
+        filename,
+        sha256: &hash.sha256,
+    };
+    match client.upload(&file).await {
         Ok(result) => record_upload(pool, id, &hash.sha256, result, None).await,
         Err(error) => record_error(pool, id, error).await,
     }

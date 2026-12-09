@@ -1,6 +1,6 @@
-//! The Instance behind two traits: [`InstanceClient`], the calls the sync engine makes to either kind
-//! of Instance, and [`PaperlessAiClient`], the Paperless-AI-only calls for the session, signing in
-//! and the remote checksum index.
+//! The Instance behind its traits: [`InstanceClient`], the calls the sync engine makes to either
+//! kind of Instance, [`UploadTasks`] for the Instances that answer uploads with a task, and the
+//! calls only one kind has: [`PaperlessAiClient`] (the Paperless-AI API) and [`PaperlessNgxClient`].
 //!
 //! The sync engine depends only on [`InstanceClient`] (FR-30). Tests use [`FakeInstance`]; the app
 //! uses the HTTP implementation. For a Paperless-AI Instance only its `/api/*` is used (ADR-0001);
@@ -31,23 +31,28 @@ use std::path::Path;
 /// The comment every Document Version uploaded by this client carries.
 pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
 
-/// The calls the sync engine makes, for both kinds of Instance.
+/// The Local File an upload sends: where it is, the name it is sent as, and the SHA-256 of the
+/// content that was hashed before the upload. What a client does with the hash is its own
+/// business: the Paperless-AI client sends it as `Idempotency-Key`.
+#[derive(Debug, Clone, Copy)]
+pub struct UploadFile<'a> {
+    pub path: &'a Path,
+    pub filename: &'a str,
+    pub sha256: &'a str,
+}
+
+/// The calls the sync engine makes, for both kinds of Instance (ADR-0005: none of them is shaped
+/// by one kind of Instance).
 #[async_trait]
 pub trait InstanceClient: Send + Sync {
     /// What the Instance offers: Document Versions, the checksum kind, Libraries.
     fn capabilities(&self) -> Capabilities;
 
-    /// Uploads the file at `path` as `filename`, and nothing else: the Instance picks the user's
-    /// default Library (Paperless-AI) or leaves every field to its own rules (Paperless-ngx).
-    ///
-    /// Paperless-AI: `POST /api/documents/upload` with the header `Idempotency-Key`. Paperless-ngx
-    /// has no such header and ignores `idempotency_key`; it answers [`UploadStatus::Pending`].
-    async fn upload(
-        &self,
-        path: &Path,
-        filename: &str,
-        idempotency_key: &str,
-    ) -> Result<UploadResult, InstanceError>;
+    /// Uploads `file`, and nothing else: the Instance picks the user's default Library
+    /// (Paperless-AI) or leaves every field to its own rules (Paperless-ngx). An Instance that
+    /// stores the file in the background answers [`UploadStatus::Pending`]; its outcome comes from
+    /// [`Self::upload_tasks`].
+    async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError>;
 
     /// The file at `path` becomes a new Document Version of `document_id`. Only when
     /// [`Capabilities::document_versions`]; otherwise [`InstanceError::NotSupported`]. A deleted
@@ -60,22 +65,33 @@ pub trait InstanceClient: Send + Sync {
         comment: &str,
     ) -> Result<UploadResult, InstanceError>;
 
-    /// The outcome of the upload that answered [`UploadStatus::Pending`] with `task_id`; still
-    /// `Pending` while Paperless-ngx is working on it. A Paperless-AI Instance never answers
-    /// `Pending` and refuses this call with [`InstanceError::NotSupported`].
-    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError>;
+    /// Where the outcome of an upload that answered [`UploadStatus::Pending`] comes from: `Some`
+    /// for an Instance that works on uploads as tasks (Paperless-ngx), `None` for one that answers
+    /// every upload at once (Paperless-AI).
+    fn upload_tasks(&self) -> Option<&dyn UploadTasks> {
+        None
+    }
 
     /// The lowest id of a Document whose original has `checksum` (of the kind
-    /// [`Capabilities::checksum`] names), or `None`. Paperless-AI answers from the local remote
-    /// checksum index, Paperless-ngx with a request.
+    /// [`Capabilities::checksum`] names), or `None`.
     async fn find_document_by_checksum(&self, checksum: &str)
         -> Result<Option<i64>, InstanceError>;
 }
 
-/// The calls only a Paperless-AI Instance has: session, signing in and out, and the Document
-/// list the remote checksum index is built from.
+/// The uploads an Instance works on as tasks (Paperless-ngx), from
+/// [`InstanceClient::upload_tasks`].
 #[async_trait]
-pub trait PaperlessAiClient: InstanceClient {
+pub trait UploadTasks: Send + Sync {
+    /// The outcome of the upload that answered [`UploadStatus::Pending`] with `task_id`; still
+    /// `Pending` while the Instance is working on it.
+    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError>;
+}
+
+/// The Paperless-AI API: session, signing in and out, uploads, and the Document list the remote
+/// checksum index is built from. The sync engine reaches it through
+/// [`crate::remote_index::PaperlessAiInstance`], which answers checksum lookups from that index.
+#[async_trait]
+pub trait PaperlessAiClient: Send + Sync {
     /// `GET /api/session`: version, signed-in user and archive mode. Works without an API Key.
     async fn get_session(&self) -> Result<SessionInfo, InstanceError>;
 
@@ -100,6 +116,24 @@ pub trait PaperlessAiClient: InstanceClient {
 
     /// `DELETE /api/auth/token`: revokes the API Key the client uses.
     async fn sign_out(&self) -> Result<(), InstanceError>;
+
+    /// `POST /api/documents/upload` with only the file, and `idempotency_key` as the header
+    /// `Idempotency-Key`: a repeated key replays the first answer.
+    async fn upload_document(
+        &self,
+        path: &Path,
+        filename: &str,
+        idempotency_key: &str,
+    ) -> Result<UploadResult, InstanceError>;
+
+    /// `POST /api/documents/{document_id}/versions` with `comment` and the file.
+    async fn upload_document_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError>;
 
     /// `GET /api/documents?limit=250&count=false`, keyset-paged from `cursor`, optionally only the
     /// Documents modified at or after `modified_from`.

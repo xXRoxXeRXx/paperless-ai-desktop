@@ -389,7 +389,7 @@ mod tests {
         let UploadStatus::Pending { task_id } = answer.status else {
             panic!("{answer:?}");
         };
-        let outcome = client.upload_outcome(&task_id).await.unwrap();
+        let outcome = client.task_outcome(&task_id).await.unwrap();
         // The task names the new version (6), not the Document it belongs to (5).
         assert_eq!(outcome.status, UploadStatus::Stored);
         assert_eq!(outcome.document_id, Some(6));

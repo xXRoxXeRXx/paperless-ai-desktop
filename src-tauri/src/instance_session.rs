@@ -15,6 +15,7 @@ use crate::instance::{
     HttpInstanceClient, InstanceClient, InstanceKind, NgxInstanceClient, PaperlessAiClient,
 };
 use crate::instance_settings;
+use crate::remote_index::PaperlessAiInstance;
 use sqlx::SqlitePool;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -85,16 +86,21 @@ impl InstanceSession {
     }
 
     /// The client the sync engine uses for the bound Account, of either kind of Instance.
+    /// A Paperless-AI Instance is wrapped in [`PaperlessAiInstance`], which answers checksum lookups
+    /// from the local remote checksum index.
     pub async fn sync_client(&self) -> Option<Arc<dyn InstanceClient>> {
         let stored = self.bound_account().await?;
         match self.build_client(&stored).await? {
-            ConnectedClient::PaperlessAi(client) => Some(client),
+            ConnectedClient::PaperlessAi(client) => Some(Arc::new(PaperlessAiInstance::new(
+                client,
+                self.pool.clone(),
+            ))),
             ConnectedClient::PaperlessNgx(client) => Some(client),
         }
     }
 
-    /// A Paperless-AI client for the bound Account (with the local remote checksum index). `None`
-    /// for a Paperless-ngx Account: nothing may send Paperless-AI requests with its token.
+    /// A Paperless-AI client for the bound Account. `None` for a Paperless-ngx Account: nothing may
+    /// send Paperless-AI requests with its token.
     pub async fn paperless_ai_client(&self) -> Option<Arc<dyn PaperlessAiClient>> {
         let stored = self.bound_account().await?;
         match self.build_client(&stored).await? {
@@ -183,8 +189,7 @@ impl InstanceSession {
             InstanceKind::PaperlessAi => {
                 let client =
                     HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone()))
-                        .ok()?
-                        .with_checksum_index(self.pool.clone());
+                        .ok()?;
                 Some(ConnectedClient::PaperlessAi(Arc::new(client)))
             }
             InstanceKind::PaperlessNgx => {

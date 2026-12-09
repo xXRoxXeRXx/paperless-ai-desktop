@@ -21,7 +21,10 @@ mod documents;
 mod tasks;
 
 use super::http::{build_http_client, network_error};
-use super::{Capabilities, InstanceClient, InstanceError, PaperlessNgxClient, UploadResult};
+use super::{
+    Capabilities, InstanceClient, InstanceError, PaperlessNgxClient, UploadFile, UploadResult,
+    UploadTasks,
+};
 use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -373,14 +376,10 @@ impl InstanceClient for NgxInstanceClient {
         Capabilities::paperless_ngx(api_version)
     }
 
-    /// Paperless-ngx has no `Idempotency-Key`: `idempotency_key` is not sent.
-    async fn upload(
-        &self,
-        path: &Path,
-        filename: &str,
-        _idempotency_key: &str,
-    ) -> Result<UploadResult, InstanceError> {
-        self.post_document(path, filename).await
+    /// `post_document/`, which answers a task. Paperless-ngx has no `Idempotency-Key`: an upload
+    /// whose answer was lost is found again by its checksum (see `sync::process`).
+    async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
+        self.post_document(file.path, file.filename).await
     }
 
     /// `comment` becomes the `version_label`.
@@ -395,8 +394,8 @@ impl InstanceClient for NgxInstanceClient {
             .await
     }
 
-    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
-        self.task_outcome(task_id).await
+    fn upload_tasks(&self) -> Option<&dyn UploadTasks> {
+        Some(self)
     }
 
     async fn find_document_by_checksum(
@@ -404,6 +403,13 @@ impl InstanceClient for NgxInstanceClient {
         checksum: &str,
     ) -> Result<Option<i64>, InstanceError> {
         self.document_by_checksum(checksum).await
+    }
+}
+
+#[async_trait]
+impl UploadTasks for NgxInstanceClient {
+    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
+        self.task_outcome(task_id).await
     }
 }
 

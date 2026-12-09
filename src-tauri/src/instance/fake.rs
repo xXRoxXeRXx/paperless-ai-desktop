@@ -2,13 +2,17 @@
 //!
 //! [`FakeInstance::builtin`] behaves like Paperless-AI 4.9 with its Built-in Archive: uploads
 //! answer `stored` or `duplicate` with a Document id, Documents carry checksums, the
-//! `Idempotency-Key` replays the first answer, Document Versions work.
+//! `Idempotency-Key` replays the first answer, Document Versions work. Through [`InstanceClient`]
+//! it answers like [`crate::remote_index::PaperlessAiInstance`] over it: the upload's SHA-256 is
+//! the `Idempotency-Key`, and the checksum lookup answers as a current remote checksum index
+//! would (unless [`FakeInstance::with_stale_checksum_index`]).
 //! [`FakeInstance::with_session_archive_mode`] changes only what `/api/session` reports.
 //!
 //! [`FakeInstance::ngx`] behaves like a Paperless-ngx Instance speaking API 9 (2.x) or 10 (3.x),
 //! as the sync engine sees it through [`InstanceClient`]:
 //! - uploads and Document Versions answer [`UploadStatus::Pending`] with a task id; the task stays
-//!   pending for [`FakeInstance::with_pending_polls`] calls of `upload_outcome`, then finishes;
+//!   pending for [`FakeInstance::with_pending_polls`] calls of [`UploadTasks::upload_outcome`],
+//!   then finishes;
 //! - Documents carry the checksum of their first upload only (MD5 on API 9, SHA-256 on API 10),
 //!   which is all `checksum__iexact` can find;
 //! - a Duplicate makes the task fail on API 9 (no Document is made), while API 10 keeps a Duplicate
@@ -22,7 +26,7 @@ use super::ngx::{NgxServer, NgxUser, MAX_API_VERSION, MIN_API_VERSION};
 use super::{
     ArchiveInfo, ArchiveMode, Capabilities, DocumentPage, DocumentRow, InstanceClient,
     InstanceError, PaperlessAiClient, PaperlessNgxClient, SessionInfo, SessionUser, SignInResult,
-    UploadResult, UploadStatus,
+    UploadFile, UploadResult, UploadStatus, UploadTasks,
 };
 use async_trait::async_trait;
 use md5::Md5;
@@ -832,6 +836,25 @@ impl PaperlessAiClient for FakeInstance {
         Ok(state.issue_token())
     }
 
+    async fn upload_document(
+        &self,
+        path: &Path,
+        filename: &str,
+        idempotency_key: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.upload_with_key(path, filename, idempotency_key).await
+    }
+
+    async fn upload_document_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.version(document_id, path, filename, comment).await
+    }
+
     async fn sign_out(&self) -> Result<(), InstanceError> {
         let mut state = self.begin(Call::SignOut)?;
         state.require_paperless_ai()?;
@@ -931,7 +954,74 @@ impl InstanceClient for FakeInstance {
         self.state().capabilities()
     }
 
-    async fn upload(
+    async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
+        self.upload_with_key(file.path, file.filename, file.sha256)
+            .await
+    }
+
+    async fn upload_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.version(document_id, path, filename, comment).await
+    }
+
+    fn upload_tasks(&self) -> Option<&dyn UploadTasks> {
+        self.state()
+            .ngx_api
+            .is_some()
+            .then_some(self as &dyn UploadTasks)
+    }
+
+    async fn find_document_by_checksum(
+        &self,
+        checksum: &str,
+    ) -> Result<Option<i64>, InstanceError> {
+        let state = self.begin(Call::FindDocumentByChecksum {
+            checksum: checksum.to_owned(),
+        })?;
+        state.require_key()?;
+        Ok(match state.ngx_api {
+            Some(_) => state.find_by_ngx_checksum(checksum),
+            None if self.stale_checksum_index => None,
+            // As if the remote checksum index were current.
+            None => state.find_by_checksum(checksum),
+        })
+    }
+}
+
+#[async_trait]
+impl UploadTasks for FakeInstance {
+    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
+        let mut state = self.begin(Call::UploadOutcome {
+            task_id: task_id.to_owned(),
+        })?;
+        state.require_key()?;
+        let Some(task) = state.tasks.get_mut(task_id) else {
+            return Err(InstanceError::NotFound);
+        };
+        if let Some(outcome) = &task.outcome {
+            return Ok(outcome.clone());
+        }
+        if task.polls_left > 0 {
+            task.polls_left -= 1;
+            return Ok(pending(task_id));
+        }
+        let work = task.work.clone();
+        let outcome = state.finish_task(work);
+        if let Some(task) = state.tasks.get_mut(task_id) {
+            task.outcome = Some(outcome.clone());
+        }
+        Ok(outcome)
+    }
+}
+
+/// The calls behind both traits' uploads.
+impl FakeInstance {
+    async fn upload_with_key(
         &self,
         path: &Path,
         filename: &str,
@@ -963,7 +1053,7 @@ impl InstanceClient for FakeInstance {
         result
     }
 
-    async fn upload_version(
+    async fn version(
         &self,
         document_id: i64,
         path: &Path,
@@ -1004,50 +1094,6 @@ impl InstanceClient for FakeInstance {
         document.modified = modified;
         document.versions += 1;
         Ok(stored(document_id))
-    }
-
-    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
-        let mut state = self.begin(Call::UploadOutcome {
-            task_id: task_id.to_owned(),
-        })?;
-        state.require_key()?;
-        if state.ngx_api.is_none() {
-            return Err(InstanceError::NotSupported(
-                "a Paperless-AI Instance answers every upload at once".to_owned(),
-            ));
-        }
-        let Some(task) = state.tasks.get_mut(task_id) else {
-            return Err(InstanceError::NotFound);
-        };
-        if let Some(outcome) = &task.outcome {
-            return Ok(outcome.clone());
-        }
-        if task.polls_left > 0 {
-            task.polls_left -= 1;
-            return Ok(pending(task_id));
-        }
-        let work = task.work.clone();
-        let outcome = state.finish_task(work);
-        if let Some(task) = state.tasks.get_mut(task_id) {
-            task.outcome = Some(outcome.clone());
-        }
-        Ok(outcome)
-    }
-
-    async fn find_document_by_checksum(
-        &self,
-        checksum: &str,
-    ) -> Result<Option<i64>, InstanceError> {
-        let state = self.begin(Call::FindDocumentByChecksum {
-            checksum: checksum.to_owned(),
-        })?;
-        state.require_key()?;
-        Ok(match state.ngx_api {
-            Some(_) => state.find_by_ngx_checksum(checksum),
-            None if self.stale_checksum_index => None,
-            // As if the remote checksum index were current.
-            None => state.find_by_checksum(checksum),
-        })
     }
 }
 
@@ -1155,7 +1201,14 @@ mod tests {
         let file = TempFile::new("scan.pdf", b"%PDF scan");
         let key = sha(b"%PDF scan");
 
-        let first = fake.upload(&file.path, "scan.pdf", &key).await.unwrap();
+        let first = fake
+            .upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: &key,
+            })
+            .await
+            .unwrap();
         assert_eq!(first.status, UploadStatus::Stored);
         let id = first.document_id.unwrap();
         assert_eq!(first.document_ids, vec![id]);
@@ -1163,7 +1216,14 @@ mod tests {
         assert_eq!(document.sha256.as_deref(), Some(key.as_str()));
         assert_eq!(document.original_sha256.as_deref(), Some(key.as_str()));
 
-        let replay = fake.upload(&file.path, "scan.pdf", &key).await.unwrap();
+        let replay = fake
+            .upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: &key,
+            })
+            .await
+            .unwrap();
         assert_eq!(replay, first);
         assert_eq!(fake.documents().len(), 1);
         assert_eq!(fake.call_count(CallKind::Upload), 2);
@@ -1176,7 +1236,11 @@ mod tests {
         let file = TempFile::new("copy.pdf", b"same");
 
         let result = fake
-            .upload(&file.path, "copy.pdf", "another-key")
+            .upload(&UploadFile {
+                path: &file.path,
+                filename: "copy.pdf",
+                sha256: "another-key",
+            })
             .await
             .unwrap();
         assert_eq!(result.status, UploadStatus::Duplicate);
@@ -1189,15 +1253,24 @@ mod tests {
         let file = TempFile::new("letter.docx", b"docx");
         let off = FakeInstance::builtin();
         assert!(matches!(
-            off.upload(&file.path, "letter.docx", "k").await,
+            off.upload(&UploadFile {
+                path: &file.path,
+                filename: "letter.docx",
+                sha256: "k"
+            })
+            .await,
             Err(InstanceError::UnsupportedFile { .. })
         ));
         let on = FakeInstance::builtin().with_office_documents(true);
         assert_eq!(
-            on.upload(&file.path, "letter.docx", "k")
-                .await
-                .unwrap()
-                .status,
+            on.upload(&UploadFile {
+                path: &file.path,
+                filename: "letter.docx",
+                sha256: "k"
+            })
+            .await
+            .unwrap()
+            .status,
             UploadStatus::Stored
         );
     }
@@ -1428,7 +1501,12 @@ mod tests {
 
         let file = TempFile::new("scan.pdf", b"x");
         assert!(matches!(
-            fake.upload(&file.path, "scan.pdf", "k").await,
+            fake.upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "k"
+            })
+            .await,
             Err(InstanceError::Unauthorized { .. })
         ));
         assert!(matches!(
@@ -1458,11 +1536,21 @@ mod tests {
         );
 
         assert_eq!(
-            fake.upload(&file.path, "scan.pdf", "k").await,
+            fake.upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "k"
+            })
+            .await,
             Err(InstanceError::Network("offline".into()))
         );
         assert_eq!(
-            fake.upload(&file.path, "scan.pdf", "k").await,
+            fake.upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "k"
+            })
+            .await,
             Err(InstanceError::RateLimited {
                 retry_after_secs: Some(30)
             })
@@ -1470,10 +1558,14 @@ mod tests {
         // Other kinds are unaffected, and the third upload goes through.
         assert!(fake.list_document_ids().await.is_ok());
         assert_eq!(
-            fake.upload(&file.path, "scan.pdf", "k")
-                .await
-                .unwrap()
-                .status,
+            fake.upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "k"
+            })
+            .await
+            .unwrap()
+            .status,
             UploadStatus::Stored
         );
         // Failed calls still count as requests.
@@ -1527,7 +1619,11 @@ mod tests {
         let fake = FakeInstance::ngx(10).with_pending_polls(3);
         let file = TempFile::new("scan.pdf", b"scan");
         let answer = fake
-            .upload(&file.path, "scan.pdf", "ignored")
+            .upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "ignored",
+            })
             .await
             .unwrap();
         let task = task_id(&answer);
@@ -1551,7 +1647,16 @@ mod tests {
         let fake = FakeInstance::ngx(9);
         fake.fail_next_task("Unsupported mime type");
         let file = TempFile::new("scan.pdf", b"scan");
-        let task = task_id(&fake.upload(&file.path, "scan.pdf", "k").await.unwrap());
+        let task = task_id(
+            &fake
+                .upload(&UploadFile {
+                    path: &file.path,
+                    filename: "scan.pdf",
+                    sha256: "k",
+                })
+                .await
+                .unwrap(),
+        );
         let (outcome, _) = wait_for(&fake, &task).await;
         assert_eq!(outcome.status, UploadStatus::Failed);
         assert_eq!(outcome.reason.as_deref(), Some("Unsupported mime type"));
@@ -1572,7 +1677,16 @@ mod tests {
         let fake = FakeInstance::ngx(9);
         let existing = fake.add_document(&md5(b"scan"));
         let file = TempFile::new("scan.pdf", b"scan");
-        let task = task_id(&fake.upload(&file.path, "scan.pdf", "k").await.unwrap());
+        let task = task_id(
+            &fake
+                .upload(&UploadFile {
+                    path: &file.path,
+                    filename: "scan.pdf",
+                    sha256: "k",
+                })
+                .await
+                .unwrap(),
+        );
         let (outcome, _) = wait_for(&fake, &task).await;
         assert_eq!(outcome.status, UploadStatus::Duplicate);
         assert_eq!(outcome.document_id, Some(existing));
@@ -1585,7 +1699,16 @@ mod tests {
         let fake = FakeInstance::ngx(10);
         let existing = fake.add_document(&sha(b"scan"));
         let file = TempFile::new("scan.pdf", b"scan");
-        let task = task_id(&fake.upload(&file.path, "scan.pdf", "k").await.unwrap());
+        let task = task_id(
+            &fake
+                .upload(&UploadFile {
+                    path: &file.path,
+                    filename: "scan.pdf",
+                    sha256: "k",
+                })
+                .await
+                .unwrap(),
+        );
         let (outcome, _) = wait_for(&fake, &task).await;
         assert_eq!(outcome.status, UploadStatus::Duplicate);
         assert_eq!(outcome.document_id, Some(existing));
@@ -1601,8 +1724,22 @@ mod tests {
     async fn ngx_has_no_idempotency_key() {
         let fake = FakeInstance::ngx(10);
         let file = TempFile::new("scan.pdf", b"scan");
-        let first = fake.upload(&file.path, "scan.pdf", "same").await.unwrap();
-        let second = fake.upload(&file.path, "scan.pdf", "same").await.unwrap();
+        let first = fake
+            .upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "same",
+            })
+            .await
+            .unwrap();
+        let second = fake
+            .upload(&UploadFile {
+                path: &file.path,
+                filename: "scan.pdf",
+                sha256: "same",
+            })
+            .await
+            .unwrap();
         assert_ne!(task_id(&first), task_id(&second));
         assert_eq!(fake.idempotent_replays(), 0);
     }
@@ -1611,7 +1748,16 @@ mod tests {
     async fn ngx_checksum_lookup_uses_md5_on_2_and_sha256_on_3() {
         let ngx2 = FakeInstance::ngx(9);
         let file = TempFile::new("scan.pdf", b"scan");
-        let task = task_id(&ngx2.upload(&file.path, "scan.pdf", "k").await.unwrap());
+        let task = task_id(
+            &ngx2
+                .upload(&UploadFile {
+                    path: &file.path,
+                    filename: "scan.pdf",
+                    sha256: "k",
+                })
+                .await
+                .unwrap(),
+        );
         let id = wait_for(&ngx2, &task).await.0.document_id.unwrap();
         assert_eq!(
             ngx2.find_document_by_checksum(&md5(b"scan")).await,
@@ -1689,11 +1835,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn paperless_ai_has_no_upload_outcome_and_ngx_no_paperless_ai_calls() {
-        assert!(matches!(
-            FakeInstance::builtin().upload_outcome("t").await,
-            Err(InstanceError::NotSupported(_))
-        ));
+    async fn only_ngx_has_upload_tasks_and_ngx_no_paperless_ai_calls() {
+        assert!(FakeInstance::builtin().upload_tasks().is_none());
+        assert!(FakeInstance::ngx(9).upload_tasks().is_some());
         let ngx = FakeInstance::ngx(10);
         assert_eq!(ngx.get_session().await, Err(InstanceError::NotFound));
         assert_eq!(ngx.list_document_ids().await, Err(InstanceError::NotFound));
@@ -1704,8 +1848,9 @@ mod tests {
         let client: std::sync::Arc<dyn PaperlessAiClient> =
             std::sync::Arc::new(FakeInstance::builtin());
         assert_eq!(client.get_session().await.unwrap().version, "4.9.0");
-        // The sync engine sees the same fake through the shared trait.
-        let shared: std::sync::Arc<dyn InstanceClient> = client;
+        // The sync engine sees the fake through its own trait.
+        let shared: std::sync::Arc<dyn InstanceClient> =
+            std::sync::Arc::new(FakeInstance::builtin());
         assert_eq!(shared.capabilities(), Capabilities::BUILTIN_ARCHIVE);
     }
 }

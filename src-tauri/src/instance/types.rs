@@ -74,7 +74,7 @@ pub enum UploadStatus {
     /// Received and being stored in the background.
     Queued,
     /// Paperless-ngx: accepted as the task `task_id`; ask
-    /// [`InstanceClient::upload_outcome`](super::InstanceClient::upload_outcome) for the outcome.
+    /// [`UploadTasks::upload_outcome`](super::UploadTasks::upload_outcome) for the outcome.
     /// Never sent by Paperless-AI.
     Pending { task_id: String },
 }

@@ -1,7 +1,8 @@
 //! Waiting for the outcome of an upload (Paperless-ngx).
 //!
 //! Paperless-ngx answers `post_document/` and `update_version/` with a task id only; whether the
-//! file became a Document, was a Duplicate or failed is learnt from `upload_outcome(task_id)`.
+//! file became a Document, was a Duplicate or failed is learnt from the client's
+//! [`crate::instance::UploadTasks::upload_outcome`].
 //! [`super::process`] leaves such a Local File `pending` with its task, the uploaded SHA-256 and
 //! the time of the upload; it is not uploaded again. [`poll_due`] asks for every awaited outcome
 //! that is due: every [`FAST_POLL`] during the first [`FAST_PERIOD`], then every [`SLOW_POLL`].
@@ -65,8 +66,12 @@ pub async fn poll_due(
     now: i64,
 ) -> Result<Polled, sqlx::Error> {
     let mut polled = Polled::default();
+    // An Instance that answers every upload at once leaves no upload awaiting an outcome.
+    let Some(tasks) = client.upload_tasks() else {
+        return Ok(polled);
+    };
     for upload in local_files::list_due_outcomes(pool, now, BATCH).await? {
-        match client.upload_outcome(&upload.task_id).await {
+        match tasks.upload_outcome(&upload.task_id).await {
             Ok(result) if matches!(result.status, UploadStatus::Pending { .. }) => {
                 still_waiting(pool, &upload, now, &mut polled).await?;
             }
