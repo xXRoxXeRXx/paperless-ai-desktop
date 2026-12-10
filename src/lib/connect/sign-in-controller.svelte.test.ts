@@ -6,15 +6,28 @@ import {
   LEGACY_API_KEY,
   PASSWORD_LOGIN_DISABLED_MESSAGE,
 } from "../tauri/fake-desktop-adapter";
+import type { ConnectedInstance } from "./connect-controller.svelte";
 import { SignInController, type SignedIn } from "./sign-in-controller.svelte";
 
 const signedInAs = (account: Account): SignedIn => ({ kind: "signedIn", account });
 
 const URL = "https://paperless.example.com";
 
+/** A checked Instance, as `ConnectController` reports it. */
+function checked(url: string, instanceKind: ConnectedInstance["instanceKind"] = "paperlessAi"): ConnectedInstance {
+  return { kind: "connected", url, instanceKind, encrypted: true, version: null };
+}
+
+/** A controller for the checked Paperless-AI Instance at `URL`. */
+function at(adapter: DesktopAdapter, signedIn: (status: SignedIn) => void = () => {}) {
+  const controller = new SignInController(adapter, signedIn);
+  controller.setInstance(checked(URL));
+  return controller;
+}
+
 function setup(fake = new FakeDesktopAdapter()) {
   const signedIn = vi.fn<(status: SignedIn) => void>();
-  const controller = new SignInController(fake, signedIn);
+  const controller = at(fake, signedIn);
   return { fake, controller, signedIn };
 }
 
@@ -28,7 +41,8 @@ describe("SignInController with an API Token", () => {
     const { controller, signedIn } = setup();
     expect(controller.canSubmitApiToken).toBe(false);
     controller.apiToken = "ngx_demo_anna";
-    await controller.submitApiToken("https://ngx3.example");
+    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    await controller.submit();
     expect(signedIn).toHaveBeenCalledWith(
       signedInAs({ kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster" }),
     );
@@ -38,14 +52,17 @@ describe("SignInController with an API Token", () => {
   it("names the refusal, with the version or host it found", async () => {
     const { controller, signedIn } = setup();
     controller.apiToken = "wrong";
-    await controller.submitApiToken("https://ngx3.example");
+    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_invalid_token" });
 
     controller.apiToken = "ngx_demo_anna";
-    await controller.submitApiToken("https://ngxold.example");
+    controller.setInstance(checked("https://ngxold.example", "paperlessNgx"));
+    await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_ngx_version_too_old", values: { found: "2.15.3" } });
 
-    await controller.submitApiToken("https://ngx-badhost.example");
+    controller.setInstance(checked("https://ngx-badhost.example", "paperlessNgx"));
+    await controller.submit();
     expect(controller.message).toEqual({
       key: "signin_error_host_not_allowed",
       values: { host: "ngx-badhost.example" },
@@ -75,7 +92,7 @@ describe("SignInController", () => {
     fill(controller, "anna", FAKE_PASSWORD);
     expect(controller.canSubmitPassword).toBe(true);
 
-    await controller.submitPassword(URL);
+    await controller.submit();
 
     const account = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
     expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
@@ -89,7 +106,7 @@ describe("SignInController", () => {
     const { controller, signedIn } = setup();
     fill(controller, "anna", "wrong");
 
-    await controller.submitPassword(URL);
+    await controller.submit();
 
     expect(controller.message).toEqual({ text: "Invalid username or password" });
     expect(controller.password).toBe("");
@@ -102,19 +119,19 @@ describe("SignInController", () => {
     const { fake, controller, signedIn } = setup();
     fill(controller, "bob", FAKE_PASSWORD);
 
-    await controller.submitPassword(URL);
+    await controller.submit();
     expect(controller.step).toBe("code");
     expect(signedIn).not.toHaveBeenCalled();
     expect(controller.canSubmitCode).toBe(false);
 
     controller.code = "111111";
-    await controller.submitCode();
+    await controller.submit();
     expect(controller.step).toBe("code");
     expect(controller.message).toEqual({ text: "Wrong code" });
     expect(controller.code).toBe("");
 
     controller.code = "123456";
-    await controller.submitCode();
+    await controller.submit();
     expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
     expect(fake.deviceNames).toHaveLength(3);
   });
@@ -122,11 +139,11 @@ describe("SignInController", () => {
   it("returns to the password step with a message when the ticket expired", async () => {
     const { fake, controller, signedIn } = setup();
     fill(controller, "bob", FAKE_PASSWORD);
-    await controller.submitPassword(URL);
+    await controller.submit();
     fake.expireTickets();
 
     controller.code = "123456";
-    await controller.submitCode();
+    await controller.submit();
 
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
@@ -138,7 +155,7 @@ describe("SignInController", () => {
   it("goes back to the password step on request", async () => {
     const { controller } = setup();
     fill(controller, "bob", FAKE_PASSWORD);
-    await controller.submitPassword(URL);
+    await controller.submit();
 
     controller.backToPassword();
 
@@ -154,11 +171,11 @@ describe("SignInController", () => {
       { kind: "failed", reason: "keyringUnavailable", message: "locked" },
     ];
     const adapter = { signIn: vi.fn(async () => answers.shift()!) } as unknown as DesktopAdapter;
-    const controller = new SignInController(adapter);
+    const controller = at(adapter);
     const keys: unknown[] = [];
     for (let i = 0; i < 3; i++) {
       fill(controller, "anna", "pw");
-      await controller.submitPassword(URL);
+      await controller.submit();
       keys.push(controller.message);
     }
     expect(keys).toEqual([
@@ -172,9 +189,9 @@ describe("SignInController", () => {
     const adapter = {
       signIn: vi.fn(async (): Promise<SignInOutcome> => ({ kind: "failed", reason: "unreachable", message: null })),
     } as unknown as DesktopAdapter;
-    const controller = new SignInController(adapter);
+    const controller = at(adapter);
     fill(controller, "anna", "pw");
-    await controller.submitPassword(URL);
+    await controller.submit();
     expect(controller.password).toBe("pw");
   });
 
@@ -184,9 +201,9 @@ describe("SignInController", () => {
         throw new Error("ipc");
       }),
     } as unknown as DesktopAdapter;
-    const controller = new SignInController(adapter);
+    const controller = at(adapter);
     fill(controller, "anna", "pw");
-    await controller.submitPassword(URL);
+    await controller.submit();
     expect(controller.busy).toBe(false);
     expect(controller.message).toEqual({ key: "signin_error_other" });
   });
@@ -197,10 +214,10 @@ describe("SignInController", () => {
       signIn: vi.fn(() => new Promise<SignInOutcome>((resolve) => (answer = resolve))),
     } as unknown as DesktopAdapter;
     const signedIn = vi.fn();
-    const controller = new SignInController(adapter, signedIn);
+    const controller = at(adapter, signedIn);
     fill(controller, "anna", "pw");
 
-    const pending = controller.submitPassword(URL);
+    const pending = controller.submit();
     expect(controller.busy).toBe(true);
     expect(controller.canSubmitPassword).toBe(false);
     controller.cancel();
@@ -215,7 +232,7 @@ describe("SignInController", () => {
     const { controller } = setup(new FakeDesktopAdapter({ passwordLoginDisabled: true }));
     expect(controller.offersApiKey).toBe(false);
     fill(controller, "anna", FAKE_PASSWORD);
-    await controller.submitPassword(URL);
+    await controller.submit();
 
     expect(controller.message).toEqual({ text: PASSWORD_LOGIN_DISABLED_MESSAGE });
     expect(controller.offersApiKey).toBe(true);
@@ -234,7 +251,7 @@ describe("SignInController", () => {
     controller.apiKey = "  pai_demo_bob ";
     expect(controller.canSubmitApiKey).toBe(true);
 
-    await controller.submitApiKey(URL);
+    await controller.submit();
 
     expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
     expect(fake.state.account?.userId).toBe("2");
@@ -245,13 +262,13 @@ describe("SignInController", () => {
     const { controller, signedIn } = setup();
     controller.useApiKey();
     controller.apiKey = "pai_wrong";
-    await controller.submitApiKey(URL);
+    await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_invalid_key" });
     expect(controller.apiKey).toBe("");
     expect(controller.step).toBe("apiKey");
 
     controller.apiKey = LEGACY_API_KEY;
-    await controller.submitApiKey(URL);
+    await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_not_personal_key" });
     expect(signedIn).not.toHaveBeenCalled();
   });
@@ -271,9 +288,9 @@ describe("SignInController", () => {
     const fake = new FakeDesktopAdapter({ binding: { instanceUrl: URL, userId: "1" } });
     const { controller, signedIn } = setup(fake);
     fill(controller, "bob", FAKE_PASSWORD);
-    await controller.submitPassword(URL);
+    await controller.submit();
     controller.code = "123456";
-    await controller.submitCode();
+    await controller.submit();
 
     expect(signedIn).toHaveBeenCalledWith({
       kind: "accountChanged",
@@ -282,5 +299,68 @@ describe("SignInController", () => {
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
     expect(controller.username).toBe("bob");
+  });
+});
+
+describe("SignInController and the checked Instance", () => {
+  it("shows the API Token for Paperless-ngx and the current step for Paperless-AI", () => {
+    const controller = new SignInController(new FakeDesktopAdapter());
+    expect(controller.form).toBe("password");
+    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    expect(controller.form).toBe("apiToken");
+    expect(controller.canSubmit).toBe(false);
+    controller.apiToken = "ngx_demo_anna";
+    expect(controller.canSubmit).toBe(true);
+
+    controller.setInstance(checked(URL));
+    expect(controller.form).toBe("password");
+    controller.useApiKey();
+    expect(controller.form).toBe("apiKey");
+  });
+
+  it("sends nothing before an address was checked", async () => {
+    const fake = new FakeDesktopAdapter();
+    const signedIn = vi.fn();
+    const controller = new SignInController(fake, signedIn);
+    fill(controller, "anna", FAKE_PASSWORD);
+    await controller.submit();
+    controller.useApiKey();
+    controller.apiKey = "pai_demo_bob";
+    await controller.submit();
+    expect(controller.busy).toBe(false);
+    expect(signedIn).not.toHaveBeenCalled();
+    expect(fake.state.account).toBeNull();
+  });
+
+  it("leaves the code step when the checked address changes or is discarded", async () => {
+    const { controller } = setup();
+    fill(controller, "bob", FAKE_PASSWORD);
+    await controller.submit();
+    expect(controller.form).toBe("code");
+
+    controller.setInstance(checked(URL));
+    expect(controller.form).toBe("code");
+
+    controller.setInstance(null);
+    expect(controller.form).toBe("password");
+    expect(controller.password).toBe("");
+  });
+
+  it("drops an answer for the address that was checked before", async () => {
+    let answer: (outcome: SignInOutcome) => void = () => {};
+    const adapter = {
+      signIn: vi.fn(() => new Promise<SignInOutcome>((resolve) => (answer = resolve))),
+    } as unknown as DesktopAdapter;
+    const signedIn = vi.fn();
+    const controller = at(adapter, signedIn);
+    fill(controller, "anna", "pw");
+
+    const pending = controller.submit();
+    controller.setInstance(checked("https://other.example"));
+    answer({ kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" } });
+    await pending;
+
+    expect(controller.busy).toBe(false);
+    expect(signedIn).not.toHaveBeenCalled();
   });
 });

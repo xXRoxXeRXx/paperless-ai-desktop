@@ -13,7 +13,7 @@
   import type { UpdateController } from "../update/update-controller.svelte";
   import SignOutDialog from "./SignOutDialog.svelte";
   import SwitchRow from "./SwitchRow.svelte";
-  import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, MAX_PARALLELISM, MIN_PARALLELISM, THEME_OPTIONS } from "./preferences";
+  import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, PARALLELISM_OPTIONS, THEME_OPTIONS } from "./preferences";
   import type { SettingsController } from "./settings-controller.svelte";
 
   let {
@@ -37,25 +37,10 @@
 
   const archiveMode = $derived(instance.info?.archiveMode ?? null);
 
-  /** Signing out of Paperless-ngx asks first: its API Token stays valid there. */
-  let confirmingSignOut = $state(false);
-
-  function signOut() {
-    if (account.kind === "paperlessNgx") confirmingSignOut = true;
-    else onSignOut?.();
-  }
-
-  function confirmSignOut() {
-    confirmingSignOut = false;
-    onSignOut?.();
-  }
+  const signOut = () => onSignOut?.();
   const ngxVersion = $derived(instance.info?.kind === "paperlessNgx" ? (instance.info.version ?? "") : null);
 
   const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
-  const parallelismOptions = Array.from(
-    { length: MAX_PARALLELISM - MIN_PARALLELISM + 1 },
-    (_, index) => MIN_PARALLELISM + index,
-  );
 
   const segment =
     "relative flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-[0.83rem] font-medium text-muted transition-colors hover:text-fg has-[:checked]:bg-surface has-[:checked]:text-fg has-[:checked]:shadow-xs dark:has-[:checked]:bg-surface-3 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent";
@@ -139,7 +124,7 @@
           class="btn btn-secondary"
           type="button"
           disabled={signingOut}
-          onclick={signOut}
+          onclick={() => controller.requestSignOut(account.kind, signOut)}
           data-testid="settings-sign-out"
         >
           {#if signingOut}
@@ -234,7 +219,7 @@
       <fieldset class="p-4">
         <legend class="label float-left mb-2 w-full">{$_("settings_parallelism")}</legend>
         <div class="{group} clear-both grid-cols-8" data-testid="settings-parallelism">
-          {#each parallelismOptions as value (value)}
+          {#each PARALLELISM_OPTIONS as value (value)}
             <label class="{segment} px-0 tabular-nums">
               <input
                 class="sr-only"
@@ -307,6 +292,6 @@
   </section>
 </div>
 
-{#if confirmingSignOut}
-  <SignOutDialog onConfirm={confirmSignOut} onCancel={() => (confirmingSignOut = false)} />
+{#if controller.confirmingSignOut}
+  <SignOutDialog onConfirm={() => controller.confirmSignOut(signOut)} onCancel={() => controller.cancelSignOut()} />
 {/if}

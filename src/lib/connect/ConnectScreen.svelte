@@ -5,7 +5,6 @@
   import Info from "lucide-svelte/icons/info";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LockOpen from "lucide-svelte/icons/lock-open";
-  import { untrack } from "svelte";
   import { _ } from "svelte-i18n";
   import type { ConnectController } from "./connect-controller.svelte";
   import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
@@ -15,24 +14,11 @@
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
 
-  /** A Paperless-ngx Instance signs in with an API Token only. */
-  const isNgx = $derived(controller.instance?.instanceKind === "paperlessNgx");
   const alertClass = { success: "alert-success", info: "alert-warn", danger: "alert-danger" } as const;
 
-  // A code step or a request in flight belongs to the address that was checked.
-  const checkedUrl = $derived(controller.instance?.url ?? null);
-  let previousUrl: string | null = null;
   $effect(() => {
-    const url = checkedUrl;
-    untrack(() => {
-      if (url !== previousUrl) signIn.cancel();
-      previousUrl = url;
-    });
-  });
-
-  $effect(() => {
-    if (signIn.step === "code") codeInput?.focus();
-    else if (signIn.step === "apiKey") apiKeyInput?.focus();
+    if (signIn.form === "code") codeInput?.focus();
+    else if (signIn.form === "apiKey") apiKeyInput?.focus();
   });
 
   function submitAddress(event: SubmitEvent) {
@@ -42,11 +28,7 @@
 
   function submitSignIn(event: SubmitEvent) {
     event.preventDefault();
-    if (isNgx && controller.instance) void signIn.submitApiToken(controller.instance.url);
-    else if (signIn.step === "code") void signIn.submitCode();
-    else if (!controller.instance) return;
-    else if (signIn.step === "apiKey") void signIn.submitApiKey(controller.instance.url);
-    else void signIn.submitPassword(controller.instance.url);
+    void signIn.submit();
   }
 </script>
 
@@ -132,7 +114,7 @@
 
     <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn} novalidate>
       <fieldset class="space-y-4" disabled={!controller.canSignIn} data-testid="sign-in-form">
-        {#if isNgx}
+        {#if signIn.form === "apiToken"}
           <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_token_heading")}</legend>
           <p class="mb-4 text-[0.9rem] leading-relaxed text-muted" id="api-token-hint">{$_("signin_api_token_hint")}</p>
           <div>
@@ -148,7 +130,7 @@
               bind:value={signIn.apiToken}
             />
           </div>
-        {:else if signIn.step === "password"}
+        {:else if signIn.form === "password"}
           <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
           <div>
             <label class="label" for="username">{$_("signin_username")}</label>
@@ -173,7 +155,7 @@
             />
             <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
           </div>
-        {:else if signIn.step === "apiKey"}
+        {:else if signIn.form === "apiKey"}
           <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_key_heading")}</legend>
           <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_key_hint")}</p>
           <div>
@@ -224,8 +206,8 @@
           {/if}
         </div>
 
-        {#if isNgx}
-          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitApiToken}>
+        {#if signIn.form === "apiToken"}
+          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
             {#if signIn.busy}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
               {$_("signin_signing_in")}
@@ -233,8 +215,8 @@
               {$_("signin_submit")}
             {/if}
           </button>
-        {:else if signIn.step === "password"}
-          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitPassword}>
+        {:else if signIn.form === "password"}
+          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
             {#if signIn.busy}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
               {$_("signin_signing_in")}
@@ -248,8 +230,8 @@
           <p class="text-center">
             <button class="link-button" type="button" onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
           </p>
-        {:else if signIn.step === "apiKey"}
-          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmitApiKey}>
+        {:else if signIn.form === "apiKey"}
+          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
             {#if signIn.busy}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
               {$_("signin_signing_in")}
@@ -263,7 +245,7 @@
         {:else}
           <div class="flex gap-2">
             <button class="btn btn-secondary" type="button" onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
-            <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmitCode}>
+            <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmit}>
               {#if signIn.busy}
                 <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
                 {$_("signin_signing_in")}

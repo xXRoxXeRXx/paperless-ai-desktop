@@ -1,4 +1,5 @@
 import type { AccountStatus, DesktopAdapter, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import type { ConnectedInstance } from "./connect-controller.svelte";
 
 /** A finished sign-in: signed in, or signed in to an Account the local state does not belong to. */
 export type SignedIn = Exclude<AccountStatus, { kind: "signedOut" }>;
@@ -8,6 +9,9 @@ export type SignedIn = Exclude<AccountStatus, { kind: "signedOut" }>;
  * pasted personal API Key, for Instances with password sign-in switched off.
  */
 export type SignInStep = "password" | "code" | "apiKey";
+
+/** The form the sign-in shows: a Paperless-ngx Instance takes an API Token, Paperless-AI a step. */
+export type SignInForm = SignInStep | "apiToken";
 
 /** The device name the Instance accepts at most. */
 export const DEVICE_NAME_MAX_LENGTH = 60;
@@ -66,6 +70,8 @@ export class SignInController {
 
   readonly #adapter: DesktopAdapter;
   readonly #onSignedIn: (status: SignedIn) => void;
+  /** The checked Instance the form signs in to; `null` until an address was checked. */
+  #instance = $state<ConnectedInstance | null>(null);
   #ticket: string | null = null;
   #url: string | null = null;
   /** Bumped on every request and reset; an answer for an older request is ignored. */
@@ -84,6 +90,24 @@ export class SignInController {
       if (this.deviceName === "") this.deviceName = name;
     } catch {
       // The user can still type a device name.
+    }
+  }
+
+  /** Which fields the form shows and which request `submit` sends. */
+  get form(): SignInForm {
+    return this.#instance?.instanceKind === "paperlessNgx" ? "apiToken" : this.step;
+  }
+
+  get canSubmit(): boolean {
+    switch (this.form) {
+      case "apiToken":
+        return this.canSubmitApiToken;
+      case "password":
+        return this.canSubmitPassword;
+      case "apiKey":
+        return this.canSubmitApiKey;
+      case "code":
+        return this.canSubmitCode;
     }
   }
 
@@ -121,8 +145,36 @@ export class SignInController {
     this.deviceName = value.slice(0, DEVICE_NAME_MAX_LENGTH);
   }
 
+  /**
+   * The checked Instance changed (`ConnectController` reports each check). A new or discarded
+   * address cancels what belongs to the old one.
+   */
+  setInstance(instance: ConnectedInstance | null): void {
+    if ((instance?.url ?? null) !== (this.#instance?.url ?? null)) this.cancel();
+    this.#instance = instance;
+  }
+
+  /** Sends what the current form holds: API Token, password, API Key or two-factor code. */
+  async submit(): Promise<void> {
+    const url = this.#instance?.url ?? null;
+    switch (this.form) {
+      case "apiToken":
+        if (url) await this.#submitApiToken(url);
+        return;
+      case "code":
+        // The code goes to the address of the password step, kept with its ticket.
+        await this.#submitCode();
+        return;
+      case "apiKey":
+        if (url) await this.#submitApiKey(url);
+        return;
+      case "password":
+        if (url) await this.#submitPassword(url);
+    }
+  }
+
   /** Sends username and password to the Instance at `url` (the checked, normalised address). */
-  async submitPassword(url: string): Promise<void> {
+  async #submitPassword(url: string): Promise<void> {
     if (!this.canSubmitPassword) return;
     this.#url = url;
     const outcome = await this.#run(() =>
@@ -137,7 +189,7 @@ export class SignInController {
   }
 
   /** Sends the two-factor code with the ticket from the password step. */
-  async submitCode(): Promise<void> {
+  async #submitCode(): Promise<void> {
     if (!this.canSubmitCode || this.#ticket === null || this.#url === null) return;
     const ticket = this.#ticket;
     const url = this.#url;
@@ -148,14 +200,14 @@ export class SignInController {
   }
 
   /** Signs in with the pasted API Key at `url`; the key is checked before it is saved. */
-  async submitApiKey(url: string): Promise<void> {
+  async #submitApiKey(url: string): Promise<void> {
     if (!this.canSubmitApiKey) return;
     const outcome = await this.#run(() => this.#adapter.signInWithApiKey({ url, apiKey: this.apiKey }));
     if (outcome) this.#apply(outcome);
   }
 
   /** Signs in to the Paperless-ngx Instance at `url` with the pasted API Token. */
-  async submitApiToken(url: string): Promise<void> {
+  async #submitApiToken(url: string): Promise<void> {
     if (!this.canSubmitApiToken) return;
     const outcome = await this.#run(() => this.#adapter.signInWithApiToken({ url, apiToken: this.apiToken }));
     if (outcome) this.#apply(outcome);

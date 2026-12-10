@@ -103,6 +103,19 @@ describe("ConnectController", () => {
     expect(controller.message?.key).toBe("connect_not_found");
   });
 
+  it("reports the checked Instance on each check and edit", async () => {
+    const reports: (string | null)[] = [];
+    const controller = new ConnectController(
+      new FakeDesktopAdapter({ instances: { [builtin.url]: builtin } }),
+      (instance) => reports.push(instance?.url ?? null),
+    );
+    controller.setUrl(builtin.url);
+    await controller.check();
+    controller.setUrl("https://other.example");
+    // Typing, the start of the check, its result, then typing again.
+    expect(reports).toEqual([null, null, builtin.url, null]);
+  });
+
   it("names the kind of Instance, Companion Mode and the refused host", () => {
     expect(messageFor(builtin)).toEqual({ key: "connect_connected_builtin", tone: "success" });
     expect(messageFor({ ...builtin, instanceKind: "paperlessNgx", version: null })).toEqual({

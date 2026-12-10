@@ -15,6 +15,11 @@ export const THEME_OPTIONS = ["system", "light", "dark"] as const;
 export const ACCENT_OPTIONS = ["iris", "blue", "green", "orange"] as const;
 export const MIN_PARALLELISM = 1;
 export const MAX_PARALLELISM = 8;
+/** Upload parallelism the settings offer: MIN_PARALLELISM to MAX_PARALLELISM. */
+export const PARALLELISM_OPTIONS = Array.from(
+  { length: MAX_PARALLELISM - MIN_PARALLELISM + 1 },
+  (_, index) => MIN_PARALLELISM + index,
+);
 
 /** The media query for "the system uses a dark theme". */
 export const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";

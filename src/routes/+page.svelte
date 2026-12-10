@@ -19,8 +19,8 @@
   import { UpdateController } from "#lib/update/update-controller.svelte.ts";
 
   const app = new AppController(desktopAdapter);
-  const connect = new ConnectController(desktopAdapter);
   const signIn = new SignInController(desktopAdapter, (status) => app.apply(status));
+  const connect = new ConnectController(desktopAdapter, (instance) => signIn.setInstance(instance));
   const folders = new WatchedFoldersController(desktopAdapter);
   const instance = new InstanceController(desktopAdapter);
   const syncStatus = new SyncStatusController(desktopAdapter);

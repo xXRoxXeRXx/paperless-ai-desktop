@@ -11,9 +11,10 @@ import { SignInController } from "./sign-in-controller.svelte";
 
 function setup(instances: Record<string, InstanceCheck> = {}) {
   const fake = new FakeDesktopAdapter({ instances });
-  const controller = new ConnectController(fake);
   const signedIn = vi.fn();
   const signIn = new SignInController(fake, signedIn);
+  // Wired as in +page.svelte: each check result reaches the sign-in form.
+  const controller = new ConnectController(fake, (instance) => signIn.setInstance(instance));
   render(ConnectScreen, { controller, signIn });
   return { controller, signIn, signedIn, fake };
 }

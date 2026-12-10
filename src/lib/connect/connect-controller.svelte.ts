@@ -23,11 +23,14 @@ export class ConnectController {
   result = $state<InstanceCheck | null>(null);
 
   readonly #adapter: DesktopAdapter;
+  readonly #onInstanceChange: (instance: ConnectedInstance | null) => void;
   /** Bumped on every check and edit; an answer for an older request is ignored. */
   #request = 0;
 
-  constructor(adapter: DesktopAdapter) {
+  /** `onInstanceChange` hears each new check result, e.g. `SignInController.setInstance`. */
+  constructor(adapter: DesktopAdapter, onInstanceChange: (instance: ConnectedInstance | null) => void = () => {}) {
     this.#adapter = adapter;
+    this.#onInstanceChange = onInstanceChange;
   }
 
   /** The checked Instance, when the check succeeded. */
@@ -51,15 +54,15 @@ export class ConnectController {
     if (value === this.url) return;
     this.url = value;
     this.#request += 1;
-    this.result = null;
     this.checking = false;
+    this.#setResult(null);
   }
 
   async check(): Promise<void> {
     if (!this.canCheck) return;
     const request = ++this.#request;
     this.checking = true;
-    this.result = null;
+    this.#setResult(null);
     let result: InstanceCheck;
     try {
       result = await this.#adapter.checkInstance(this.url);
@@ -67,8 +70,13 @@ export class ConnectController {
       result = { kind: "notFound" };
     }
     if (request !== this.#request) return;
-    this.result = result;
     this.checking = false;
+    this.#setResult(result);
+  }
+
+  #setResult(result: InstanceCheck | null): void {
+    this.result = result;
+    this.#onInstanceChange(this.instance);
   }
 }
 
