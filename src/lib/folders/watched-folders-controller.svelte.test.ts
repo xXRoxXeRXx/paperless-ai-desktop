@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import de from "#lib/i18n/de.json";
+import en from "#lib/i18n/en.json";
 import { DEMO_PICKED_FOLDER, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
-import type { WatchedFolder } from "../tauri/desktop-adapter";
-import { WatchedFoldersController } from "./watched-folders-controller.svelte";
+import type { AddFolderRefusal, ExclusionRefusal, WatchedFolder } from "../tauri/desktop-adapter";
+import {
+  type FolderMessage,
+  folderProblemMessage,
+  patternProblemMessage,
+  WatchedFoldersController,
+} from "./watched-folders-controller.svelte";
 
 const paperless: WatchedFolder = {
   id: 1,
@@ -252,5 +259,98 @@ describe("WatchedFoldersController", () => {
     const stop = controller.watchChanges();
     stop();
     await vi.waitFor(() => expect(unlisten).toHaveBeenCalledOnce());
+  });
+});
+
+/** One refusal of every kind; a new kind fails to compile here until it gets a row. */
+const ADD_REFUSALS: { [K in AddFolderRefusal["kind"]]: [Extract<AddFolderRefusal, { kind: K }>, FolderMessage] } = {
+  invalidPath: [{ kind: "invalidPath", path: "C:" }, { key: "folders_refused_invalid_path", values: { path: "C:" } }],
+  notFound: [{ kind: "notFound", path: "/gone" }, { key: "folders_refused_not_found", values: { path: "/gone" } }],
+  notADirectory: [
+    { kind: "notADirectory", path: "/a.pdf" },
+    { key: "folders_refused_not_a_directory", values: { path: "/a.pdf" } },
+  ],
+  unreadable: [
+    { kind: "unreadable", path: "/root", message: "access denied" },
+    { key: "folders_refused_unreadable", values: { path: "/root", message: "access denied" } },
+  ],
+  alreadyWatched: [
+    { kind: "alreadyWatched", path: "/scans" },
+    { key: "folders_refused_already_watched", values: { path: "/scans" } },
+  ],
+  insideWatchedFolder: [
+    { kind: "insideWatchedFolder", path: "/scans/2026", existingPath: "/scans" },
+    { key: "folders_refused_inside", values: { path: "/scans/2026", existingPath: "/scans" } },
+  ],
+  containsWatchedFolder: [
+    { kind: "containsWatchedFolder", path: "/home", existingPath: "/home/scans" },
+    { key: "folders_refused_contains", values: { path: "/home", existingPath: "/home/scans" } },
+  ],
+  database: [
+    { kind: "database", message: "locked" },
+    { key: "folders_refused_database", values: { message: "locked" } },
+  ],
+};
+
+const EXCLUSION_REFUSALS: {
+  [K in ExclusionRefusal["kind"]]: [Extract<ExclusionRefusal, { kind: K }>, FolderMessage];
+} = {
+  notRelative: [
+    { kind: "notRelative", pattern: "/tmp/*" },
+    { key: "exclusions_refused_not_relative", values: { pattern: "/tmp/*" } },
+  ],
+  negation: [{ kind: "negation", pattern: "!*.pdf" }, { key: "exclusions_refused_negation", values: { pattern: "!*.pdf" } }],
+  invalidGlob: [
+    { kind: "invalidGlob", pattern: "[a", message: "unclosed class" },
+    { key: "exclusions_refused_invalid_glob", values: { pattern: "[a", message: "unclosed class" } },
+  ],
+  folderNotFound: [{ kind: "folderNotFound" }, { key: "exclusions_refused_folder_not_found", values: {} }],
+  database: [{ kind: "database", message: "locked" }, { key: "exclusions_refused_database", values: { message: "locked" } }],
+};
+
+/** The `{name}` placeholders of a text. */
+const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]);
+
+/** The message has a text in both languages, and each of its placeholders a value. */
+function expectTranslated(message: FolderMessage) {
+  for (const texts of [en, de] as Record<string, string>[]) {
+    const text = texts[message.key];
+    expect(text, message.key).toBeDefined();
+    for (const name of placeholders(text)) expect(message.values ?? {}, `${message.key} {${name}}`).toHaveProperty(name);
+  }
+}
+
+describe("Watched Folder messages", () => {
+  it.each(Object.values(ADD_REFUSALS))("names the add-folder refusal %o", (refusal, message) => {
+    expect(folderProblemMessage({ kind: "refused", refusal })).toEqual(message);
+    expectTranslated(message);
+  });
+
+  it.each(Object.values(EXCLUSION_REFUSALS))("names the Exclusion Pattern refusal %o", (refusal, message) => {
+    expect(patternProblemMessage({ kind: "refused", refusal })).toEqual(message);
+    expectTranslated(message);
+  });
+
+  it("names the calls that failed", () => {
+    for (const [kind, key] of [
+      ["loadFailed", "folders_load_failed"],
+      ["addFailed", "folders_add_failed"],
+      ["removeFailed", "folders_remove_failed"],
+    ] as const) {
+      expect(folderProblemMessage({ kind })).toEqual({ key });
+      expectTranslated({ key });
+    }
+    expect(patternProblemMessage({ kind: "saveFailed" })).toEqual({ key: "exclusions_save_failed" });
+    expectTranslated({ key: "exclusions_save_failed" });
+  });
+
+  it("exposes the message of the current problem", async () => {
+    const { controller } = setup();
+    expect(controller.problemMessage).toBeNull();
+    expect(controller.patternProblemMessage).toBeNull();
+    controller.problem = { kind: "refused", refusal: ADD_REFUSALS.alreadyWatched[0] };
+    expect(controller.problemMessage).toEqual(ADD_REFUSALS.alreadyWatched[1]);
+    controller.patternProblem = { kind: "saveFailed" };
+    expect(controller.patternProblemMessage).toEqual({ key: "exclusions_save_failed" });
   });
 });

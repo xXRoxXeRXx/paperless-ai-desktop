@@ -10,9 +10,9 @@
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
-  import type { AddFolderRefusal, ExclusionRefusal, StateCounts } from "../tauri/desktop-adapter";
+  import type { StateCounts } from "../tauri/desktop-adapter";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
-  import type { FolderProblem, PatternProblem, WatchedFoldersController } from "./watched-folders-controller.svelte";
+  import type { WatchedFoldersController } from "./watched-folders-controller.svelte";
 
   let { controller }: { controller: WatchedFoldersController } = $props();
 
@@ -27,43 +27,6 @@
     { key: "failed", label: "folders_count_failed", dot: "bg-danger" },
     { key: "pending", label: "folders_count_pending", dot: "bg-warn" },
   ];
-
-  const REFUSAL_KEYS: Record<AddFolderRefusal["kind"], string> = {
-    invalidPath: "folders_refused_invalid_path",
-    notFound: "folders_refused_not_found",
-    notADirectory: "folders_refused_not_a_directory",
-    unreadable: "folders_refused_unreadable",
-    alreadyWatched: "folders_refused_already_watched",
-    insideWatchedFolder: "folders_refused_inside",
-    containsWatchedFolder: "folders_refused_contains",
-    database: "folders_refused_database",
-  };
-
-  const PATTERN_REFUSAL_KEYS: Record<ExclusionRefusal["kind"], string> = {
-    notRelative: "exclusions_refused_not_relative",
-    negation: "exclusions_refused_negation",
-    invalidGlob: "exclusions_refused_invalid_glob",
-    folderNotFound: "exclusions_refused_folder_not_found",
-    database: "exclusions_refused_database",
-  };
-
-  function patternProblemText(problem: PatternProblem): string {
-    if (problem.kind === "saveFailed") return $_("exclusions_save_failed");
-    return $_(PATTERN_REFUSAL_KEYS[problem.refusal.kind], { values: { ...problem.refusal } });
-  }
-
-  function problemText(problem: FolderProblem): string {
-    switch (problem.kind) {
-      case "refused":
-        return $_(REFUSAL_KEYS[problem.refusal.kind], { values: { ...problem.refusal } });
-      case "loadFailed":
-        return $_("folders_load_failed");
-      case "addFailed":
-        return $_("folders_add_failed");
-      case "removeFailed":
-        return $_("folders_remove_failed");
-    }
-  }
 </script>
 
 <section class="mt-6" aria-labelledby="watched-folders-title" data-testid="watched-folders">
@@ -84,10 +47,11 @@
     </button>
   </div>
 
-  {#if controller.problem}
+  {#if controller.problemMessage}
+    {@const message = controller.problemMessage}
     <div class="alert alert-danger mt-3" role="alert" data-testid="folders-problem">
       <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="min-w-0 flex-1 font-medium break-words text-fg">{problemText(controller.problem)}</div>
+      <div class="min-w-0 flex-1 font-medium break-words text-fg">{$_(message.key, { values: message.values })}</div>
       <button
         class="-m-1 shrink-0 rounded-md p-1 text-muted hover:bg-surface-3/70 hover:text-fg"
         type="button"
@@ -229,9 +193,10 @@
                     {$_("exclusions_add")}
                   </button>
                 </form>
-                {#if controller.patternProblem}
+                {#if controller.patternProblemMessage}
+                  {@const message = controller.patternProblemMessage}
                   <p class="mt-2 text-[0.8rem] font-medium text-danger" role="alert" data-testid="exclusions-problem">
-                    {patternProblemText(controller.patternProblem)}
+                    {$_(message.key, { values: message.values })}
                   </p>
                 {/if}
                 <p class="hint" id="exclusion-hint-{folder.id}">{$_("exclusions_hint")}</p>

@@ -10,6 +10,57 @@ export type FolderProblem =
 /** Why the Exclusion Patterns were not saved. */
 export type PatternProblem = { kind: "refused"; refusal: ExclusionRefusal } | { kind: "saveFailed" };
 
+/** A message of the Watched Folders section: an i18n key and its values. */
+export interface FolderMessage {
+  key: string;
+  values?: Record<string, string>;
+}
+
+/** The i18n key for each reason the backend refuses a folder. */
+const ADD_REFUSAL_KEYS: Record<AddFolderRefusal["kind"], string> = {
+  invalidPath: "folders_refused_invalid_path",
+  notFound: "folders_refused_not_found",
+  notADirectory: "folders_refused_not_a_directory",
+  unreadable: "folders_refused_unreadable",
+  alreadyWatched: "folders_refused_already_watched",
+  insideWatchedFolder: "folders_refused_inside",
+  containsWatchedFolder: "folders_refused_contains",
+  database: "folders_refused_database",
+};
+
+/** The i18n key for each reason the backend refuses Exclusion Patterns. */
+const EXCLUSION_REFUSAL_KEYS: Record<ExclusionRefusal["kind"], string> = {
+  notRelative: "exclusions_refused_not_relative",
+  negation: "exclusions_refused_negation",
+  invalidGlob: "exclusions_refused_invalid_glob",
+  folderNotFound: "exclusions_refused_folder_not_found",
+  database: "exclusions_refused_database",
+};
+
+/** A refusal's fields (path, pattern, message, …) fill the values of its text. */
+function refusalMessage<R extends { kind: string }>(keys: Record<R["kind"], string>, refusal: R): FolderMessage {
+  const { kind, ...values } = refusal;
+  return { key: keys[kind as R["kind"]], values: values as Record<string, string> };
+}
+
+export function folderProblemMessage(problem: FolderProblem): FolderMessage {
+  switch (problem.kind) {
+    case "refused":
+      return refusalMessage(ADD_REFUSAL_KEYS, problem.refusal);
+    case "loadFailed":
+      return { key: "folders_load_failed" };
+    case "addFailed":
+      return { key: "folders_add_failed" };
+    case "removeFailed":
+      return { key: "folders_remove_failed" };
+  }
+}
+
+export function patternProblemMessage(problem: PatternProblem): FolderMessage {
+  if (problem.kind === "saveFailed") return { key: "exclusions_save_failed" };
+  return refusalMessage(EXCLUSION_REFUSAL_KEYS, problem.refusal);
+}
+
 /**
  * The Watched Folders section of the main window: the list with counts, adding through the native
  * folder picker, removing after the user confirmed, and the Exclusion Patterns editor of one folder.
@@ -29,6 +80,16 @@ export class WatchedFoldersController {
   patternDraft = $state("");
   savingPatterns = $state(false);
   patternProblem = $state<PatternProblem | null>(null);
+
+  /** What the section says about `problem`. */
+  get problemMessage(): FolderMessage | null {
+    return this.problem ? folderProblemMessage(this.problem) : null;
+  }
+
+  /** What the Exclusion Patterns editor says about `patternProblem`. */
+  get patternProblemMessage(): FolderMessage | null {
+    return this.patternProblem ? patternProblemMessage(this.patternProblem) : null;
+  }
 
   readonly #adapter: DesktopAdapter;
 
