@@ -55,6 +55,9 @@ describe("SignInController with an API Token", () => {
     controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
     await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_invalid_token" });
+    // A refused token is cleared, as a refused API Key is.
+    expect(controller.apiToken).toBe("");
+    expect(controller.canSubmit).toBe(false);
 
     controller.apiToken = "ngx_demo_anna";
     controller.setInstance(checked("https://ngxold.example", "paperlessNgx"));
@@ -344,6 +347,29 @@ describe("SignInController and the checked Instance", () => {
     controller.setInstance(null);
     expect(controller.form).toBe("password");
     expect(controller.password).toBe("");
+  });
+
+  it("forgets a refusal when the checked address changes or is discarded", async () => {
+    const { controller } = setup();
+    controller.useApiKey();
+    controller.apiKey = "pai_wrong";
+    await controller.submit();
+    expect(controller.message).toEqual({ key: "signin_error_invalid_key" });
+
+    // The same address checked again keeps the refusal.
+    controller.setInstance(checked(URL));
+    expect(controller.message).not.toBeNull();
+
+    controller.setInstance(checked("https://other.example"));
+    expect(controller.message).toBeNull();
+    expect(controller.form).toBe("apiKey");
+
+    controller.apiToken = "wrong";
+    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    await controller.submit();
+    expect(controller.message).toEqual({ key: "signin_error_invalid_token" });
+    controller.setInstance(null);
+    expect(controller.message).toBeNull();
   });
 
   it("drops an answer for the address that was checked before", async () => {

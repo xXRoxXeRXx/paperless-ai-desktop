@@ -244,12 +244,13 @@ export class SignInController {
   }
 
   /**
-   * The checked address changed or was discarded: drop any answer still on its way and leave the
-   * code step, whose ticket belongs to the old address.
+   * The checked address changed or was discarded: drop any answer still on its way, forget the
+   * old address's refusal and leave the code step, whose ticket belongs to the old address.
    */
   cancel(): void {
     this.#request += 1;
     this.busy = false;
+    this.failure = null;
     if (this.step === "code") this.backToPassword();
   }
 
@@ -291,6 +292,8 @@ export class SignInController {
           this.password = "";
         } else if (outcome.reason === "invalidKey" || outcome.reason === "notPersonalKey") {
           this.apiKey = "";
+        } else if (outcome.reason === "invalidToken") {
+          this.apiToken = "";
         }
         this.failure = { reason: outcome.reason, message: outcome.message };
     }
