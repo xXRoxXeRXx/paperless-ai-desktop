@@ -7,7 +7,7 @@
 //! the time of the upload; it is not uploaded again. [`poll_due`] asks for every awaited outcome
 //! that is due: every [`FAST_POLL`] during the first [`FAST_PERIOD`], then every [`SLOW_POLL`].
 //! After [`GIVE_UP_AFTER`] without an outcome the file becomes a Failed Synchronization
-//! ([`NO_OUTCOME`]).
+//! ([`NO_OUTCOME`]), unless it changed meanwhile: then its new content goes back into the queue.
 //!
 //! The queue runner calls [`poll_due`] on each run, so pausing Synchronization stops polling too.
 //! The tasks are stored on the rows, so a restart resumes polling for every one of them.
@@ -116,7 +116,8 @@ pub async fn poll_due(
     Ok(polled)
 }
 
-/// No outcome yet: ask again later, or give up after [`GIVE_UP_AFTER`].
+/// No outcome yet: ask again later, or give up after [`GIVE_UP_AFTER`]. A file that changed
+/// meanwhile is not failed: its new content goes back into the queue.
 async fn still_waiting(
     pool: &SqlitePool,
     upload: &AwaitedUpload,
@@ -137,6 +138,13 @@ async fn still_waiting(
         upload.task_id,
         GIVE_UP_AFTER.as_secs() / 3600
     );
+    if upload.sha256.as_deref() != Some(upload.task_sha256.as_str()) {
+        log::info!(
+            "{}: changed since that upload, its new content goes back into the queue",
+            upload.relative_path
+        );
+        return local_files::abandon_task_of_changed(pool, upload.id).await;
+    }
     local_files::mark_failed(pool, upload.id, NO_OUTCOME).await?;
     let processed = Processed::Failed {
         reason: NO_OUTCOME.to_owned(),
@@ -319,6 +327,22 @@ mod tests {
                 "{processed:?}"
             );
             (self.row(file.id).await, hash)
+        }
+
+        /// Writes new content to `relative` and records it as the scanner does.
+        async fn change(&self, relative: &str, content: &[u8]) {
+            let path = absolute_path(&self.folder_path(), relative);
+            fs::write(&path, content).unwrap();
+            let metadata = fs::metadata(&path).unwrap();
+            local_files::upsert_discovered(
+                &self.pool,
+                self.folder_id,
+                relative,
+                metadata.len() as i64,
+                to_ms(metadata.modified().unwrap()),
+            )
+            .await
+            .unwrap();
         }
 
         /// Polls as if `after` had passed since now.
@@ -550,6 +574,40 @@ mod tests {
                     Some(NO_OUTCOME.to_owned())
                 )]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn no_outcome_after_24_hours_for_a_file_changed_meanwhile_queues_its_new_content() {
+        for api in BOTH {
+            let fixture = Fixture::new(FakeInstance::ngx(api).with_pending_polls(u32::MAX)).await;
+            let (file, _) = fixture.upload("slow.pdf", b"slow").await;
+            fixture.change("slow.pdf", b"changed while waiting").await;
+
+            let polled = fixture
+                .poll_after(GIVE_UP_AFTER + Duration::from_secs(60))
+                .await;
+
+            assert_eq!(polled, Polled::default(), "API {api}");
+            let row = fixture.row(file.id).await;
+            assert_eq!(row.state, LocalFileState::Pending, "API {api}");
+            assert_eq!(row.failure_reason, None);
+            assert_eq!(row.task_id, None);
+            assert_eq!(row.task_sha256, None);
+            assert_eq!(row.task_started_at, None);
+            assert_eq!(
+                fixture.activity().await,
+                vec![],
+                "no Failed Synchronization"
+            );
+            let due = local_files::list_due_pending(&fixture.pool, i64::MAX, 50)
+                .await
+                .unwrap();
+            assert_eq!(due.len(), 1, "the new content is due");
+            assert!(local_files::list_due_outcomes(&fixture.pool, i64::MAX, 50)
+                .await
+                .unwrap()
+                .is_empty());
         }
     }
 

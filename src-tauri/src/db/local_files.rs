@@ -462,6 +462,21 @@ pub async fn settle_outcome_of_changed(
     Ok(())
 }
 
+/// No outcome of an awaited upload arrived, and the Local File changed since it was uploaded: the
+/// task is forgotten and the file goes back into the queue (`pending`, due now) for its new content.
+/// What the earlier upload became stays unknown, so the Linked Document and the last uploaded
+/// content stay as they were.
+pub async fn abandon_task_of_changed(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET state = 'pending', task_id = NULL, task_sha256 = NULL,          upload_started_sha256 = NULL, task_started_at = NULL, task_version_of = NULL,          next_attempt_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A transient error: the file stays `pending` and is due again at `next_attempt_at`.
 pub async fn schedule_retry(
     pool: &SqlitePool,
