@@ -1,12 +1,15 @@
 import { getLocaleFromNavigator, locale } from "svelte-i18n";
 import { resolveLocale } from "../i18n/index";
-import type { DesktopAdapter, InstanceKind, LanguageSetting, Preferences } from "../tauri/desktop-adapter";
+import type { InstanceKind, LanguageSetting, Preferences, PreferencesPort } from "../tauri/desktop-adapter";
 import { applyAppearance, DARK_SCHEME_QUERY, DEFAULT_PREFERENCES } from "./preferences";
 
 /** The UI language a setting stands for; `system` is the language the webview reports. */
 export function uiLocaleFor(language: LanguageSetting, systemTag: string | null | undefined): "de" | "en" {
   return language === "system" ? resolveLocale(systemTag) : language;
 }
+
+/** The desktop adapter ports SettingsController uses. */
+export type SettingsControllerPorts = PreferencesPort;
 
 /**
  * The settings for language, theme, accent and upload parallelism. Every change applies at once
@@ -21,14 +24,17 @@ export class SettingsController {
   /** Signing out of Paperless-ngx waits for this question: its API Token stays valid there. */
   confirmingSignOut = $state(false);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: SettingsControllerPorts;
   readonly #root: HTMLElement | null;
   readonly #media: MediaQueryList | null;
   #pending: Promise<void> = Promise.resolve();
   /** Counts changes, so a failed save undoes only the latest one. */
   #revision = 0;
 
-  constructor(adapter: DesktopAdapter, root: HTMLElement | null = globalThis.document?.documentElement ?? null) {
+  constructor(
+    adapter: SettingsControllerPorts,
+    root: HTMLElement | null = globalThis.document?.documentElement ?? null,
+  ) {
     this.#adapter = adapter;
     this.#root = root;
     this.#media = typeof globalThis.matchMedia === "function" ? globalThis.matchMedia(DARK_SCHEME_QUERY) : null;

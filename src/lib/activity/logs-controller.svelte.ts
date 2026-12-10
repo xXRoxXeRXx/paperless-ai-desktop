@@ -1,12 +1,15 @@
-import type { DesktopAdapter } from "../tauri/desktop-adapter";
+import type { AppPort } from "../tauri/desktop-adapter";
+
+/** The desktop adapter ports LogsController uses. */
+export type LogsControllerPorts = Pick<AppPort, "openLogFolder">;
 
 /** Logs → the application log files on disk. */
 export class LogsController {
   folderFailed = $state(false);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: LogsControllerPorts;
 
-  constructor(adapter: DesktopAdapter) {
+  constructor(adapter: LogsControllerPorts) {
     this.#adapter = adapter;
   }
 

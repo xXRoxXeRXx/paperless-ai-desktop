@@ -1,4 +1,4 @@
-import type { AddFolderRefusal, DesktopAdapter, ExclusionRefusal, WatchedFolder } from "../tauri/desktop-adapter";
+import type { AddFolderRefusal, ExclusionRefusal, WatchedFolder, WatchedFoldersPort } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
 /** What went wrong last: a refused folder (shown with its reason) or a call that failed. */
@@ -62,6 +62,9 @@ export function patternProblemMessage(problem: PatternProblem): FolderMessage {
   return refusalMessage(EXCLUSION_REFUSAL_KEYS, problem.refusal);
 }
 
+/** The desktop adapter ports WatchedFoldersController uses. */
+export type WatchedFoldersControllerPorts = WatchedFoldersPort;
+
 /**
  * The Watched Folders section of the main window: the list with counts, adding through the native
  * folder picker, removing after the user confirmed, and the Exclusion Patterns editor of one folder.
@@ -92,11 +95,11 @@ export class WatchedFoldersController {
     return this.patternProblem ? patternProblemMessage(this.patternProblem) : null;
   }
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: WatchedFoldersControllerPorts;
   /** Counts list reads and saved changes: a list read before a later one is out of date. */
   #generation = 0;
 
-  constructor(adapter: DesktopAdapter) {
+  constructor(adapter: WatchedFoldersControllerPorts) {
     this.#adapter = adapter;
   }
 

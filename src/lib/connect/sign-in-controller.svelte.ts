@@ -1,4 +1,4 @@
-import type { AccountStatus, DesktopAdapter, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import type { AccountPort, AccountStatus, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
 import type { ConnectedInstance } from "./connect-controller.svelte";
 
 /** A finished sign-in: signed in, or signed in to an Account the local state does not belong to. */
@@ -52,6 +52,12 @@ const MESSAGE_VALUES: Partial<Record<SignInFailure, string>> = {
   hostNotAllowed: "host",
 };
 
+/** The desktop adapter ports SignInController uses. */
+export type SignInControllerPorts = Pick<
+  AccountPort,
+  "getDefaultDeviceName" | "signIn" | "signInWithCode" | "signInWithApiKey" | "signInWithApiToken"
+>;
+
 /**
  * The sign-in form's logic: the password step, the two-factor code step, and what happens on
  * each answer. The password is kept only until the request is answered.
@@ -68,7 +74,7 @@ export class SignInController {
   busy = $state(false);
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: SignInControllerPorts;
   readonly #onSignedIn: (status: SignedIn) => void;
   /** The checked Instance the form signs in to; `null` until an address was checked. */
   #instance = $state<ConnectedInstance | null>(null);
@@ -77,7 +83,7 @@ export class SignInController {
   /** Bumped on every request and reset; an answer for an older request is ignored. */
   #request = 0;
 
-  constructor(adapter: DesktopAdapter, onSignedIn: (status: SignedIn) => void = () => {}) {
+  constructor(adapter: SignInControllerPorts, onSignedIn: (status: SignedIn) => void = () => {}) {
     this.#adapter = adapter;
     this.#onSignedIn = onSignedIn;
   }

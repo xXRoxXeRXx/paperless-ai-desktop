@@ -1,4 +1,4 @@
-import type { DesktopAdapter, InstanceCheck } from "../tauri/desktop-adapter";
+import type { AccountPort, InstanceCheck } from "../tauri/desktop-adapter";
 
 export type ConnectedInstance = Extract<InstanceCheck, { kind: "connected" }>;
 
@@ -12,6 +12,9 @@ export interface ConnectMessage {
   tone: "success" | "info" | "danger";
 }
 
+/** The desktop adapter ports ConnectController uses. */
+export type ConnectControllerPorts = Pick<AccountPort, "checkInstance">;
+
 /**
  * The connect screen's logic: the address the user types, checking it, and whether signing in
  * is possible. Editing the address discards the last result, so sign-in is enabled only for the
@@ -22,13 +25,16 @@ export class ConnectController {
   checking = $state(false);
   result = $state<InstanceCheck | null>(null);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: ConnectControllerPorts;
   readonly #onInstanceChange: (instance: ConnectedInstance | null) => void;
   /** Bumped on every check and edit; an answer for an older request is ignored. */
   #request = 0;
 
   /** `onInstanceChange` hears each new check result, e.g. `SignInController.setInstance`. */
-  constructor(adapter: DesktopAdapter, onInstanceChange: (instance: ConnectedInstance | null) => void = () => {}) {
+  constructor(
+    adapter: ConnectControllerPorts,
+    onInstanceChange: (instance: ConnectedInstance | null) => void = () => {},
+  ) {
     this.#adapter = adapter;
     this.#onInstanceChange = onInstanceChange;
   }

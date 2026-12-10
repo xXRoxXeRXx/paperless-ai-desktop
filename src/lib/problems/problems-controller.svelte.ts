@@ -1,4 +1,4 @@
-import type { DesktopAdapter, FailedSynchronization } from "../tauri/desktop-adapter";
+import type { FailedSynchronization, ProblemsPort, SyncPort } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
 /** What went wrong in the Problems view itself. */
@@ -7,6 +7,9 @@ export type ProblemsError =
   | { kind: "retryFailed" }
   | { kind: "revealNotFound"; fileName: string }
   | { kind: "revealFailed"; fileName: string; message: string };
+
+/** The desktop adapter ports ProblemsController uses. */
+export type ProblemsControllerPorts = ProblemsPort & Pick<SyncPort, "onSyncStatusChanged">;
 
 /**
  * The Problems view: the Failed Synchronizations, retrying one or all, and showing a Local File
@@ -21,11 +24,11 @@ export class ProblemsController {
   retryingAll = $state(false);
   error = $state<ProblemsError | null>(null);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: ProblemsControllerPorts;
   readonly #onRetried: () => void;
 
   /** `onRetried` runs after files went back to the queue (e.g. to refresh the folder counts). */
-  constructor(adapter: DesktopAdapter, onRetried: () => void = () => {}) {
+  constructor(adapter: ProblemsControllerPorts, onRetried: () => void = () => {}) {
     this.#adapter = adapter;
     this.#onRetried = onRetried;
   }

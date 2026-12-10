@@ -1,4 +1,4 @@
-import type { ActivityEntry, DesktopAdapter } from "../tauri/desktop-adapter";
+import type { ActivityEntry, ActivityPort, SyncPort } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
 export { locationOf } from "../problems/problems-controller.svelte";
@@ -8,6 +8,9 @@ export const PAGE_SIZE = 20;
 
 /** What went wrong in the Activity section itself. */
 export type ActivityError = { kind: "loadFailed" } | { kind: "openFailed"; message: string };
+
+/** The desktop adapter ports ActivityController uses. */
+export type ActivityControllerPorts = ActivityPort & Pick<SyncPort, "onSyncStatusChanged" | "onSyncProgress">;
 
 /**
  * The Activity section: the backend's log of uploads, Duplicates, Document Versions and Failed
@@ -22,11 +25,11 @@ export class ActivityController {
   limit = $state(PAGE_SIZE);
   error = $state<ActivityError | null>(null);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: ActivityControllerPorts;
   #loading: Promise<void> | null = null;
   #reloadQueued = false;
 
-  constructor(adapter: DesktopAdapter) {
+  constructor(adapter: ActivityControllerPorts) {
     this.#adapter = adapter;
   }
 

@@ -1,4 +1,4 @@
-import type { DesktopAdapter } from "../tauri/desktop-adapter";
+import type { AppPort } from "../tauri/desktop-adapter";
 
 /** The app's source repository; the backend opens the same address (`Cargo.toml` `repository`). */
 export const REPOSITORY_URL = "https://github.com/xXRoxXeRXx/paperless-ai-desktop";
@@ -36,6 +36,9 @@ export function displayUrl(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
+/** The desktop adapter ports AboutController uses. */
+export type AboutControllerPorts = Pick<AppPort, "getAppVersion" | "openRepository">;
+
 /** Info: the app version, the repository and the open-source licences. */
 export class AboutController {
   appVersion = $state<string | null>(null);
@@ -46,10 +49,10 @@ export class AboutController {
   licensesFailed = $state(false);
   licenseQuery = $state("");
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: AboutControllerPorts;
   readonly #loadLicenses: () => Promise<LicenseList>;
 
-  constructor(adapter: DesktopAdapter, loadLicenses: () => Promise<LicenseList> = loadLicenseList) {
+  constructor(adapter: AboutControllerPorts, loadLicenses: () => Promise<LicenseList> = loadLicenseList) {
     this.#adapter = adapter;
     this.#loadLicenses = loadLicenses;
   }

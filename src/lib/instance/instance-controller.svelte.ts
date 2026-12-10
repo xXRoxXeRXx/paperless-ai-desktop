@@ -1,4 +1,7 @@
-import type { DesktopAdapter, InstanceInfo } from "../tauri/desktop-adapter";
+import type { InstanceInfo, InstancePort } from "../tauri/desktop-adapter";
+
+/** The desktop adapter ports InstanceController uses. */
+export type InstanceControllerPorts = InstancePort;
 
 /**
  * The signed-in Instance as the backend last stored it: kind, archive mode, version and the
@@ -11,11 +14,11 @@ export class InstanceController {
   loaded = $state(false);
   tikaSaveFailed = $state(false);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: InstanceControllerPorts;
   /** Counts loads, Tika changes and sign-outs: an answer read before a later one is stale. */
   #generation = 0;
 
-  constructor(adapter: DesktopAdapter) {
+  constructor(adapter: InstanceControllerPorts) {
     this.#adapter = adapter;
   }
 

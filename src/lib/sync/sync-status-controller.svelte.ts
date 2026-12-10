@@ -1,4 +1,4 @@
-import type { DesktopAdapter, SyncProgress, SyncStatus } from "../tauri/desktop-adapter";
+import type { SyncPort, SyncProgress, SyncStatus } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
 /** What the status header shows. */
@@ -19,6 +19,12 @@ export type StatusView =
   | { kind: "signInRequired" }
   | { kind: "companionMode" };
 
+/** The desktop adapter ports SyncStatusController uses. */
+export type SyncStatusControllerPorts = Pick<
+  SyncPort,
+  "getSyncStatus" | "onSyncStatusChanged" | "onSyncProgress" | "pauseSync" | "resumeSync"
+>;
+
 /**
  * The overall Synchronization state for the main window header: reads it from the backend,
  * follows the `sync-status` and `sync-progress` events, and pauses or resumes.
@@ -31,9 +37,9 @@ export class SyncStatusController {
   /** The last pause or resume did not go through. */
   toggleFailed = $state(false);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: SyncStatusControllerPorts;
 
-  constructor(adapter: DesktopAdapter) {
+  constructor(adapter: SyncStatusControllerPorts) {
     this.#adapter = adapter;
   }
 

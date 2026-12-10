@@ -1,7 +1,10 @@
-import type { Account, AccountStatus, DesktopAdapter } from "../tauri/desktop-adapter";
+import type { Account, AccountPort, AccountStatus } from "../tauri/desktop-adapter";
 
 /** `loading` until the keyring has been read; then the connect screen or the main window. */
 export type AppView = "loading" | "connect" | "main";
+
+/** The desktop adapter ports AppController uses. */
+export type AppControllerPorts = Pick<AccountPort, "getAccount" | "resetSyncHistory" | "signOut">;
 
 /**
  * Which screen the app shows, and the Account around it: the connect screen until an Account is
@@ -19,9 +22,9 @@ export class AppController {
   resetFailed = $state(false);
   signingOut = $state(false);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: AppControllerPorts;
 
-  constructor(adapter: DesktopAdapter) {
+  constructor(adapter: AppControllerPorts) {
     this.#adapter = adapter;
   }
 

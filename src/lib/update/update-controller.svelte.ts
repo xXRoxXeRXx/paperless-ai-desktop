@@ -1,4 +1,4 @@
-import type { AvailableUpdate, DesktopAdapter } from "../tauri/desktop-adapter";
+import type { AvailableUpdate, UpdatesPort } from "../tauri/desktop-adapter";
 
 /** Time between automatic checks while the app runs. */
 export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +25,9 @@ const browserTimers: Timers = {
   clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof setInterval>),
 };
 
+/** The desktop adapter ports UpdateController uses. */
+export type UpdateControllerPorts = UpdatesPort;
+
 /**
  * Self-update (ported from Lymic's update controller): checks at start and every 24 hours while
  * the setting allows it, opens the dialog for a newer version, and installs it on request. Before
@@ -40,10 +43,10 @@ export class UpdateController {
   downloadedBytes = $state(0);
   contentLength = $state<number | null>(null);
 
-  readonly #adapter: DesktopAdapter;
+  readonly #adapter: UpdateControllerPorts;
   readonly #timers: Timers;
 
-  constructor(adapter: DesktopAdapter, timers: Timers = browserTimers) {
+  constructor(adapter: UpdateControllerPorts, timers: Timers = browserTimers) {
     this.#adapter = adapter;
     this.#timers = timers;
   }

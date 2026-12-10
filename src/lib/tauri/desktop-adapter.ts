@@ -152,10 +152,6 @@ export type AddFolderOutcome =
   | { kind: "refused"; refusal: AddFolderRefusal };
 
 /**
- * The only way the frontend reaches the backend. Screens and controllers depend on this
- * interface, so they run in a plain browser (`npm run dev`) and in tests with the fake.
- */
-/**
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
  * again with back-off; `signInRequired`: the Instance answered 401 and nothing runs until the
  * user signs in again; `companionMode`: at start the signed-in Paperless-AI reported that its
@@ -257,9 +253,18 @@ export interface InstanceInfo {
 /** The answer of "Show in folder" (Rust `RevealError` on failure). */
 export type RevealOutcome = { kind: "shown" } | { kind: "notFound" } | { kind: "failed"; message: string };
 
-export interface DesktopAdapter {
+/** The running app itself. */
+export interface AppPort {
   /** The version of the running app, as the Rust package declares it. */
   getAppVersion(): Promise<string>;
+  /** Opens the app's source repository in the browser. */
+  openRepository(): Promise<void>;
+  /** Opens the folder with the app's log files in the file manager. */
+  openLogFolder(): Promise<void>;
+}
+
+/** Connecting to an Instance and the Account in the OS keyring. */
+export interface AccountPort {
   /** Normalises an address the user typed and checks whether the app can work with it. */
   checkInstance(url: string): Promise<InstanceCheck>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
@@ -284,6 +289,10 @@ export interface DesktopAdapter {
   resetSyncHistory(): Promise<Account>;
   /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
   signOut(): Promise<void>;
+}
+
+/** Watched Folders and their Exclusion Patterns. */
+export interface WatchedFoldersPort {
   /** Opens the native folder picker; `null` when the user cancels. */
   pickFolder(title: string): Promise<string | null>;
   /** Every Watched Folder with the number of its Local Files per state, oldest first. */
@@ -302,6 +311,10 @@ export interface DesktopAdapter {
    * forgotten locally (their Documents stay on the Instance) and the folder is scanned again.
    */
   setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome>;
+}
+
+/** The state of Synchronization. */
+export interface SyncPort {
   /** Whether Synchronization is paused. The pause is stored and survives a restart. */
   getSyncPaused(): Promise<boolean>;
   /** Pauses Synchronization: no new Local File starts; uploads already running finish. */
@@ -314,14 +327,18 @@ export interface DesktopAdapter {
   onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void>;
   /** Calls `handler` with the progress of the running Synchronization. Resolves to a stop function. */
   onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void>;
+}
+
+/** What the app knows about the signed-in Instance. */
+export interface InstancePort {
   /** Archive mode and Paperless-AI version of the signed-in Instance, as last read. */
   getInstanceInfo(): Promise<InstanceInfo>;
   /** Stores "Tika is enabled in Paperless-ngx"; the backend then scans every Watched Folder again. */
   setTikaEnabled(enabled: boolean): Promise<void>;
-  /** Opens the app's source repository in the browser. */
-  openRepository(): Promise<void>;
-  /** Opens the folder with the app's log files in the file manager. */
-  openLogFolder(): Promise<void>;
+}
+
+/** Finding and installing a newer version of the app. */
+export interface UpdatesPort {
   /** Asks GitHub Releases for a newer version; `null` when this one is the latest. */
   checkForUpdate(): Promise<AvailableUpdate | null>;
   /**
@@ -335,21 +352,48 @@ export interface DesktopAdapter {
   abandonUpdate(): Promise<void>;
   /** Restarts the app (into the installed update). */
   relaunch(): Promise<void>;
+}
+
+/** The Activity log and the Documents it links to. */
+export interface ActivityPort {
+  /** The Activity log, newest first (at most 500 entries). */
+  listActivity(): Promise<ActivityEntry[]>;
+  /** Opens Document `id` of the signed-in Instance in the browser (Paperless-ngx: its details page). */
+  openDocument(documentId: number): Promise<void>;
+}
+
+/** Failed Synchronizations. */
+export interface ProblemsPort {
   /** Every Failed Synchronization, most recent first. */
   listFailedSynchronizations(): Promise<FailedSynchronization[]>;
   /** Puts the given Failed Synchronizations (all without `ids`) back in the queue; returns how many. */
   retryFailedSynchronizations(ids?: number[]): Promise<number>;
   /** Shows the Local File in Explorer / Finder / the file manager (its folder when the file is gone). */
   revealLocalFile(id: number): Promise<RevealOutcome>;
-  /** The Activity log, newest first (at most 500 entries). */
-  listActivity(): Promise<ActivityEntry[]>;
-  /** Opens Document `id` of the signed-in Instance in the browser (Paperless-ngx: its details page). */
-  openDocument(documentId: number): Promise<void>;
+}
+
+/** How the app looks and behaves. */
+export interface PreferencesPort {
   /** The stored language, theme, accent and upload parallelism. */
   getPreferences(): Promise<Preferences>;
   /** Stores them; the backend applies its part (tray locale, parallelism) at once. */
   setPreferences(preferences: Preferences): Promise<Preferences>;
 }
+
+/**
+ * The only way the frontend reaches the backend: every port, as the Tauri and the fake adapter
+ * each implement them. A controller takes only the ports it uses, so it runs in a plain browser
+ * (`npm run dev`) and in tests with the fake.
+ */
+export type DesktopAdapter = AppPort &
+  AccountPort &
+  WatchedFoldersPort &
+  SyncPort &
+  InstancePort &
+  UpdatesPort &
+  ActivityPort &
+  ProblemsPort &
+  PreferencesPort;
 
 /** Talks to the Rust backend through Tauri commands. */
 export class TauriDesktopAdapter implements DesktopAdapter {
