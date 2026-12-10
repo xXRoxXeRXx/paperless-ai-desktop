@@ -24,6 +24,12 @@ function entry(id: number, overrides: Partial<ActivityEntry> = {}): ActivityEntr
   };
 }
 
+/** The ids of the Documents opened in the browser, in order. */
+function spyOnOpenedDocuments(fake: FakeDesktopAdapter) {
+  const openDocument = vi.spyOn(fake, "openDocument");
+  return () => openDocument.mock.calls.map(([documentId]) => documentId);
+}
+
 /** `count` entries, newest (highest id) first, as the backend lists them. */
 const many = (count: number) => Array.from({ length: count }, (_, index) => entry(count - index));
 
@@ -50,26 +56,28 @@ describe("ActivityController", () => {
 
   it("opens the Document of an entry and ignores entries without one", async () => {
     const fake = demo();
+    const openedDocuments = spyOnOpenedDocuments(fake);
     const controller = new ActivityController(fake);
     await controller.load();
     await controller.open(controller.items[0]);
     await controller.open(controller.items.find((item) => item.documentId === null)!);
-    expect(fake.state.openedDocuments).toEqual([1287]);
+    expect(openedDocuments()).toEqual([1287]);
     expect(controller.error).toBeNull();
   });
 
   it("opens the Duplicate Copy of an entry and ignores entries without one", async () => {
     const fake = demo();
+    const openedDocuments = spyOnOpenedDocuments(fake);
     const controller = new ActivityController(fake);
     await controller.load();
     await controller.openCopy(controller.items.find((item) => item.kind === "duplicate")!);
     await controller.openCopy(controller.items[0]);
-    expect(fake.state.openedDocuments).toEqual([1251]);
+    expect(openedDocuments()).toEqual([1251]);
   });
 
   it("reports when the browser cannot be opened", async () => {
     const fake = demo();
-    fake.openDocument = () => Promise.reject("no browser");
+    fake.failAlways("openDocument", "no browser");
     const controller = new ActivityController(fake);
     await controller.load();
     await controller.open(controller.items[0]);
@@ -80,12 +88,10 @@ describe("ActivityController", () => {
 
   it("reports a failed load and recovers on the next one", async () => {
     const fake = demo();
-    const list = fake.listActivity.bind(fake);
-    fake.listActivity = () => Promise.reject(new Error("db locked"));
+    fake.failNext("listActivity", new Error("db locked"));
     const controller = new ActivityController(fake);
     await controller.load();
     expect(controller.error).toEqual({ kind: "loadFailed" });
-    fake.listActivity = list;
     await controller.load();
     expect(controller.error).toBeNull();
     expect(controller.items).toHaveLength(DEMO_ACTIVITY.length);
@@ -98,7 +104,7 @@ describe("ActivityController", () => {
     const stop = controller.watch();
     await tick();
 
-    fake.state.activity = [entry(1)];
+    fake.recordActivity(entry(1));
     // The first file starts: nothing finished yet.
     fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, bytesPerSecond: 0 });
     await tick();
@@ -108,7 +114,7 @@ describe("ActivityController", () => {
     await tick();
     expect(controller.items.map((item) => item.id)).toEqual([1]);
 
-    fake.state.activity = [entry(2), entry(1)];
+    fake.recordActivity(entry(2));
     fake.setSyncStatus("offline");
     await tick();
     expect(controller.items.map((item) => item.id)).toEqual([2, 1]);
@@ -162,6 +168,7 @@ describe("ActivitySection", () => {
   it("lists every kind with a link only where there is a Document", async () => {
     await locale.set("en");
     const fake = demo();
+    const openedDocuments = spyOnOpenedDocuments(fake);
     await renderWith(fake);
 
     expect(screen.getByRole("heading", { name: en.activity_title })).toBeInTheDocument();
@@ -184,7 +191,7 @@ describe("ActivitySection", () => {
     expect(screen.getAllByTestId("activity-open")).toHaveLength(5);
 
     await fireEvent.click(within(rows[2]).getByRole("button", { name: "Open Kaufvertrag-Auto.pdf in Paperless-AI" }));
-    expect(fake.state.openedDocuments).toEqual([1102]);
+    expect(openedDocuments()).toEqual([1102]);
     // A Duplicate Copy exists only on Paperless-ngx; nothing about it for Paperless-AI.
     expect(screen.queryByTestId("activity-duplicate-copy")).not.toBeInTheDocument();
     expect(screen.queryByText(en.activity_open_ngx)).not.toBeInTheDocument();
@@ -193,13 +200,14 @@ describe("ActivitySection", () => {
   it("opens Documents in Paperless-ngx and points out the Duplicate Copy it kept", async () => {
     await locale.set("en");
     const fake = demo();
+    const openedDocuments = spyOnOpenedDocuments(fake);
     await renderWith(fake, "paperlessNgx");
 
     const rows = await screen.findAllByTestId("activity-entry");
     expect(within(rows[0]).getByTestId("activity-open")).toHaveTextContent(en.activity_open_ngx);
     expect(screen.queryByText(en.activity_open)).not.toBeInTheDocument();
     await fireEvent.click(within(rows[2]).getByRole("button", { name: "Open Kaufvertrag-Auto.pdf in Paperless-ngx" }));
-    expect(fake.state.openedDocuments).toEqual([1102]);
+    expect(openedDocuments()).toEqual([1102]);
 
     const copies = screen.getAllByTestId("activity-duplicate-copy");
     expect(copies).toHaveLength(1);
@@ -207,10 +215,10 @@ describe("ActivitySection", () => {
       "Paperless-ngx kept a copy (#1251). Set PAPERLESS_CONSUMER_DELETE_DUPLICATES=true to stop this.",
     );
     await fireEvent.click(within(rows[3]).getByRole("button", { name: "Open copy #1251" }));
-    expect(fake.state.openedDocuments).toEqual([1102, 1251]);
+    expect(openedDocuments()).toEqual([1102, 1251]);
     // The Duplicate's own link still opens the existing Document.
     await fireEvent.click(within(rows[3]).getByTestId("activity-open"));
-    expect(fake.state.openedDocuments).toEqual([1102, 1251, 1250]);
+    expect(openedDocuments()).toEqual([1102, 1251, 1250]);
   });
 
   it("names the Duplicate Copy in German", async () => {
@@ -243,7 +251,7 @@ describe("ActivitySection", () => {
   it("shows an error when the browser cannot be opened, and dismisses it", async () => {
     await locale.set("de");
     const fake = demo();
-    fake.openDocument = () => Promise.reject("kein Browser");
+    fake.failAlways("openDocument", "kein Browser");
     await renderWith(fake);
     await fireEvent.click((await screen.findAllByRole("button", { name: /in Paperless-AI öffnen/ }))[0]);
     expect(await screen.findByTestId("activity-error")).toHaveTextContent(

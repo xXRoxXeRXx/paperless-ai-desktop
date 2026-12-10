@@ -21,6 +21,7 @@ import type {
   Preferences,
   RevealOutcome,
   SignInOutcome,
+  StateCounts,
   SyncProgress,
   SyncStatus,
   WatchedFolder,
@@ -286,6 +287,8 @@ export interface FakeDesktopState {
   /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
   revealed: number[];
   missingFiles: number[];
+  /** "Show in folder" cannot open the file manager: it answers `failed` with this message. */
+  fileManagerFailure: string | null;
   /** The overall state; pausing and resuming change it, `setSyncStatus` too. */
   syncStatus: SyncStatus;
   watchedFolders: WatchedFolder[];
@@ -304,17 +307,19 @@ export interface FakeDesktopState {
  * - check what happened with adapter calls (`getPreferences`, `getAccount`, …), or with
  *   `vi.spyOn` for commands that answer nothing (`openLogFolder`);
  * - play a backend that fails with `failNext` / `failAlways`, or that answers late with
- *   `holdNext`;
- * - play what the backend does on its own with the test hooks (`setSyncStatus`,
- *   `emitSyncProgress`, `setFolderAvailable`, `storeInstanceInfo`, `expireTickets`).
+ *   `holdNext` / `holdAll`;
+ * - play what the backend or the user does on their own with the test hooks: `setSyncStatus`,
+ *   `emitSyncProgress`, `setFolderAvailable`, `setFolderCounts`, `storeInstanceInfo`,
+ *   `recordActivity`, `recordFailedSynchronizations`, `setPickedFolder`,
+ *   `setFileManagerFailure`, `expireTickets`.
  */
 export class FakeDesktopAdapter implements DesktopAdapter {
   /** The fake's internals: the browser demo uses them; tests should not (see above). */
   readonly state: FakeDesktopState;
   /** Methods that fail: once (`failNext`) or until the end of the test (`failAlways`). */
   readonly #failures = new Map<AdapterMethod, { error: unknown; once: boolean }>();
-  /** Methods whose next answer waits until the test releases it. */
-  readonly #holds = new Map<AdapterMethod, Promise<void>>();
+  /** Methods whose answers wait until the test releases them: the next one, or all. */
+  readonly #holds = new Map<AdapterMethod, { released: Promise<void>; once: boolean }>();
 
   constructor(initial: Partial<FakeDesktopState> = {}) {
     this.state = {
@@ -350,6 +355,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       updateSteps: [],
       revealed: [],
       missingFiles: [],
+      fileManagerFailure: null,
       watchedFolders: [],
       pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
@@ -384,9 +390,22 @@ export class FakeDesktopAdapter implements DesktopAdapter {
    * returned function is called: a slow backend, whose answer can arrive after newer events.
    */
   holdNext(method: AdapterMethod): () => void {
+    return this.#hold(method, true);
+  }
+
+  /** Like `holdNext`, for every call until the returned function is called. */
+  holdAll(method: AdapterMethod): () => void {
+    return this.#hold(method, false);
+  }
+
+  #hold(method: AdapterMethod, once: boolean): () => void {
     let release!: () => void;
-    this.#holds.set(method, new Promise<void>((resolve) => (release = resolve)));
-    return () => release();
+    const released = new Promise<void>((resolve) => (release = resolve));
+    this.#holds.set(method, { released, once });
+    return () => {
+      if (this.#holds.get(method)?.released === released) this.#holds.delete(method);
+      release();
+    };
   }
 
   #call(name: AdapterMethod, method: (...args: unknown[]) => Promise<unknown>, args: unknown[]): Promise<unknown> {
@@ -397,11 +416,41 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     }
     const hold = this.#holds.get(name);
     if (hold) {
-      this.#holds.delete(name);
+      if (hold.once) this.#holds.delete(name);
       const answer = method(...args);
-      return hold.then(() => answer);
+      return hold.released.then(() => answer);
     }
     return method(...args);
+  }
+
+  /** Test and demo hook: Synchronization wrote `entry` to the Activity log (newest first). */
+  recordActivity(entry: ActivityEntry): void {
+    this.state.activity = [structuredClone(entry), ...this.state.activity.filter((item) => item.id !== entry.id)];
+  }
+
+  /** Test and demo hook: Synchronization recorded these Failed Synchronizations. */
+  recordFailedSynchronizations(items: FailedSynchronization[]): void {
+    const ids = new Set(items.map((item) => item.id));
+    this.state.failedSynchronizations = [
+      ...this.state.failedSynchronizations.filter((item) => !ids.has(item.id)),
+      ...structuredClone(items),
+    ];
+  }
+
+  /** Test and demo hook: Synchronization moved the counts of a Watched Folder on. */
+  setFolderCounts(id: number, counts: StateCounts): void {
+    const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
+    if (folder) folder.counts = { ...counts };
+  }
+
+  /** Test and demo hook: what the user picks in the next folder picker; `null` cancels. */
+  setPickedFolder(path: string | null): void {
+    this.state.pickedFolder = path;
+  }
+
+  /** Test and demo hook: "Show in folder" cannot open the file manager (`null`: it can again). */
+  setFileManagerFailure(message: string | null): void {
+    this.state.fileManagerFailure = message;
   }
 
   /**
@@ -727,6 +776,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 
   async revealLocalFile(id: number): Promise<RevealOutcome> {
     if (this.state.missingFiles.includes(id)) return { kind: "notFound" };
+    if (this.state.fileManagerFailure !== null) return { kind: "failed", message: this.state.fileManagerFailure };
     this.state.revealed.push(id);
     return { kind: "shown" };
   }

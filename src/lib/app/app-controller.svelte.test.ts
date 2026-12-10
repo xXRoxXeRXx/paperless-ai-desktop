@@ -1,11 +1,18 @@
-import { describe, expect, it } from "vitest";
-import type { DesktopAdapter } from "../tauri/desktop-adapter";
+import { describe, expect, it, vi } from "vitest";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { AppController } from "./app-controller.svelte";
 
 const URL = "https://paperless.example.com";
 const anna = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
 const bob = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "2", displayName: "bob" };
+
+/**
+ * Which Account the local Synchronization state belongs to, seen through the adapter: signing in
+ * as that Account again answers `signedIn`, as anyone else `accountChanged`.
+ */
+async function signInAgainAs(fake: FakeDesktopAdapter, apiKey: "pai_demo_anna" | "pai_demo_bob") {
+  return (await fake.signInWithApiKey({ url: URL, apiKey })).kind;
+}
 
 /** A fake whose state belongs to Anna while Bob is in the keyring. */
 function bobAfterAnna() {
@@ -36,12 +43,9 @@ describe("AppController", () => {
   });
 
   it("treats an unreadable keyring as signed out", async () => {
-    const adapter = Object.assign(new FakeDesktopAdapter(), {
-      getAccount: async () => {
-        throw new Error("keyring");
-      },
-    });
-    const app = new AppController(adapter);
+    const fake = new FakeDesktopAdapter();
+    fake.failAlways("getAccount", new Error("keyring"));
+    const app = new AppController(fake);
     await app.load();
     expect(app.view).toBe("connect");
   });
@@ -57,13 +61,15 @@ describe("AppController", () => {
 
     it("resets the sync history on confirm and opens the main window", async () => {
       const fake = bobAfterAnna();
+      const reset = vi.spyOn(fake, "resetSyncHistory");
       const app = new AppController(fake);
       app.apply({ kind: "accountChanged", account: bob });
 
       await app.confirmReset();
 
-      expect(fake.state.syncHistoryResets).toBe(1);
-      expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "2", kind: "paperlessAi" });
+      expect(reset).toHaveBeenCalledOnce();
+      // The history now belongs to Bob.
+      expect(await fake.getAccount()).toEqual({ kind: "signedIn", account: bob });
       expect(app.pendingAccount).toBeNull();
       expect(app.view).toBe("main");
       expect(app.account).toEqual(bob);
@@ -71,25 +77,24 @@ describe("AppController", () => {
 
     it("signs out again on cancel and keeps the history", async () => {
       const fake = bobAfterAnna();
+      const reset = vi.spyOn(fake, "resetSyncHistory");
       const app = new AppController(fake);
       app.apply({ kind: "accountChanged", account: bob });
 
       await app.cancelReset();
 
-      expect(fake.state.account).toBeNull();
-      expect(fake.state.syncHistoryResets).toBe(0);
-      expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "1" });
+      expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
+      expect(reset).not.toHaveBeenCalled();
+      // The history still belongs to Anna.
+      expect(await signInAgainAs(fake, "pai_demo_anna")).toBe("signedIn");
       expect(app.pendingAccount).toBeNull();
       expect(app.view).toBe("connect");
     });
 
     it("keeps the question open when the reset fails", async () => {
-      const adapter = Object.assign(bobAfterAnna(), {
-        resetSyncHistory: async () => {
-          throw new Error("database locked");
-        },
-      }) as DesktopAdapter;
-      const app = new AppController(adapter);
+      const fake = bobAfterAnna();
+      fake.failAlways("resetSyncHistory", new Error("database locked"));
+      const app = new AppController(fake);
       app.apply({ kind: "accountChanged", account: bob });
 
       await app.confirmReset();
@@ -108,14 +113,12 @@ describe("AppController", () => {
 
     await app.signOut();
     expect(app.view).toBe("connect");
-    expect(fake.state.account).toBeNull();
-    expect(fake.state.binding).toEqual({ instanceUrl: URL, userId: "1", kind: "paperlessAi" });
+    expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
+    // Signing out keeps the history: it still belongs to Anna.
+    expect(await signInAgainAs(fake, "pai_demo_bob")).toBe("accountChanged");
 
-    const failing = Object.assign(new FakeDesktopAdapter({ account: anna }), {
-      signOut: async () => {
-        throw new Error("offline");
-      },
-    });
+    const failing = new FakeDesktopAdapter({ account: anna });
+    failing.failAlways("signOut", new Error("offline"));
     const offline = new AppController(failing);
     await offline.load();
     await offline.signOut();

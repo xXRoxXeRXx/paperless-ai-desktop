@@ -25,24 +25,37 @@ function manualTimers() {
   return { timers, fire: () => handlers.forEach((handler) => handler()), count: () => handlers.size };
 }
 
+/** The update steps the controller asked the backend for, in the order it asked. */
+function spyOnUpdateSteps(fake: FakeDesktopAdapter) {
+  const spies = (["prepareUpdate", "installUpdate", "abandonUpdate", "relaunch"] as const).map(
+    (name) => [name, vi.spyOn(fake, name)] as const,
+  );
+  return () =>
+    spies
+      .flatMap(([name, spy]) => spy.mock.invocationCallOrder.map((order) => [order, name] as const))
+      .sort(([a], [b]) => a - b)
+      .map(([, name]) => name);
+}
+
 describe("UpdateController", () => {
   it("checks at start and every 24 hours while enabled", async () => {
     const fake = new FakeDesktopAdapter();
+    const checks = vi.spyOn(fake, "checkForUpdate");
     const { timers, fire, count } = manualTimers();
     const controller = new UpdateController(fake, timers);
     let enabled = true;
     const stop = controller.start(() => enabled);
-    await waitFor(() => expect(fake.state.updateChecks).toBe(1));
-    expect(controller.lastCheck).toBe("current");
+    await waitFor(() => expect(controller.lastCheck).toBe("current"));
+    expect(checks).toHaveBeenCalledTimes(1);
     expect(controller.dialogOpen).toBe(false);
 
     fire();
-    await waitFor(() => expect(fake.state.updateChecks).toBe(2));
+    await waitFor(() => expect(checks).toHaveBeenCalledTimes(2));
 
     enabled = false;
     fire();
     await Promise.resolve();
-    expect(fake.state.updateChecks).toBe(2);
+    expect(checks).toHaveBeenCalledTimes(2);
 
     stop();
     expect(count()).toBe(0);
@@ -50,10 +63,11 @@ describe("UpdateController", () => {
 
   it("does not check at start when the setting is off", async () => {
     const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE });
+    const checks = vi.spyOn(fake, "checkForUpdate");
     const controller = new UpdateController(fake, manualTimers().timers);
     controller.start(() => false);
     await Promise.resolve();
-    expect(fake.state.updateChecks).toBe(0);
+    expect(checks).not.toHaveBeenCalled();
   });
 
   it("opens the dialog for a newer version; Later closes it until the next check", async () => {
@@ -78,6 +92,7 @@ describe("UpdateController", () => {
 
   it("pauses Synchronization, downloads with progress, installs and restarts", async () => {
     const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE });
+    const steps = spyOnUpdateSteps(fake);
     const controller = new UpdateController(fake, manualTimers().timers);
     await controller.check();
     const percentages: (number | null)[] = [];
@@ -88,39 +103,41 @@ describe("UpdateController", () => {
     expect(controller.dialogOpen, "Later is not possible while installing").toBe(true);
     await vi.waitFor(() => {
       percentages.push(controller.progress);
-      expect(fake.state.updateSteps).toContain("relaunched");
+      expect(steps()).toContain("relaunch");
     });
     await installing;
-    expect(fake.state.updateSteps).toEqual(["prepared", "installed", "relaunched"]);
-    expect(fake.state.syncPaused, "paused before the install").toBe(true);
+    expect(steps()).toEqual(["prepareUpdate", "installUpdate", "relaunch"]);
+    expect(await fake.getSyncPaused(), "paused before the install").toBe(true);
     expect(controller.progress).toBe(100);
     expect(controller.installState).toBe("installing");
   });
 
   it("does not install when an upload does not finish, and Synchronization keeps running", async () => {
     const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE, prepareUpdateFails: true });
+    const steps = spyOnUpdateSteps(fake);
     const controller = new UpdateController(fake, manualTimers().timers);
     await controller.check();
     await controller.install();
     expect(controller.installState).toBe("error");
     expect(controller.installError).toBe("uploadsRunning");
-    expect(fake.state.updateSteps).toEqual(["abandoned"]);
-    expect(fake.state.syncPaused).toBe(false);
+    expect(steps()).toEqual(["prepareUpdate", "abandonUpdate"]);
+    expect(await fake.getSyncPaused()).toBe(false);
   });
 
   it("resumes Synchronization when the download fails, and can try again", async () => {
-    const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE, updateInstallFails: true });
+    const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE });
+    fake.failNext("installUpdate", new Error("signature mismatch"));
+    const steps = spyOnUpdateSteps(fake);
     const controller = new UpdateController(fake, manualTimers().timers);
     await controller.check();
     await controller.install();
     expect(controller.installError).toBe("installFailed");
-    expect(fake.state.updateSteps).toEqual(["prepared", "abandoned"]);
-    expect(fake.state.syncPaused).toBe(false);
+    expect(steps()).toEqual(["prepareUpdate", "installUpdate", "abandonUpdate"]);
+    expect(await fake.getSyncPaused()).toBe(false);
 
-    fake.state.updateInstallFails = false;
     await controller.install();
     expect(controller.installError).toBeNull();
-    expect(fake.state.updateSteps.slice(-3)).toEqual(["prepared", "installed", "relaunched"]);
+    expect(steps().slice(-3)).toEqual(["prepareUpdate", "installUpdate", "relaunch"]);
   });
 
   it("keeps a paused Synchronization paused after a failed install", async () => {
@@ -128,7 +145,7 @@ describe("UpdateController", () => {
     const controller = new UpdateController(fake, manualTimers().timers);
     await controller.check();
     await controller.install();
-    expect(fake.state.syncPaused).toBe(true);
+    expect(await fake.getSyncPaused()).toBe(true);
   });
 });
 
@@ -156,13 +173,14 @@ describe("UpdateDialog", () => {
   it("installs from the dialog and shows the progress", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE, latencyMs: 20 });
+    const relaunch = vi.spyOn(fake, "relaunch");
     await renderDialog(fake);
     await fireEvent.click(screen.getByRole("button", { name: en.update_install }));
     expect(await screen.findByText(en.update_preparing)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: en.update_later })).toBeDisabled();
     expect(await screen.findByRole("progressbar")).toBeInTheDocument();
     expect(await screen.findByText(en.update_installing)).toBeInTheDocument();
-    await waitFor(() => expect(fake.state.updateSteps).toContain("relaunched"));
+    await waitFor(() => expect(relaunch).toHaveBeenCalledOnce());
   });
 
   it("explains a failed install in German and offers to try again", async () => {

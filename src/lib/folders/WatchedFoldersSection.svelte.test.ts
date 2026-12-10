@@ -75,12 +75,12 @@ describe("WatchedFoldersSection", () => {
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(fake.state.watchedFolders).toHaveLength(1);
+    expect(await fake.listWatchedFolders()).toHaveLength(1);
 
     await fireEvent.click(screen.getByRole("button", { name: `Remove ${paperless.path}` }));
     await fireEvent.click(screen.getByRole("button", { name: en.folders_remove_confirm }));
     expect(await screen.findByTestId("folders-empty")).toBeInTheDocument();
-    expect(fake.state.watchedFolders).toEqual([]);
+    expect(await fake.listWatchedFolders()).toEqual([]);
   });
 
   it("speaks German", async () => {
@@ -132,7 +132,7 @@ describe("WatchedFoldersSection", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Remove pattern *.draft.pdf" }));
     await waitFor(() => expect(screen.queryAllByTestId("exclusion-pattern")).toHaveLength(0));
-    expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual([]);
+    expect((await fake.listWatchedFolders())[0].exclusionPatterns).toEqual([]);
   });
 
   it("edits Exclusion Patterns in German", async () => {

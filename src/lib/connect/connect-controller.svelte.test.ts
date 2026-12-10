@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DesktopAdapter, InstanceCheck } from "../tauri/desktop-adapter";
+import type { InstanceCheck } from "../tauri/desktop-adapter";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { ConnectController, messageFor } from "./connect-controller.svelte";
 
@@ -75,15 +75,13 @@ describe("ConnectController", () => {
   });
 
   it("ignores the answer for an address that was edited meanwhile", async () => {
-    let answer!: (check: InstanceCheck) => void;
-    const adapter: DesktopAdapter = Object.assign(new FakeDesktopAdapter(), {
-      checkInstance: () => new Promise<InstanceCheck>((resolve) => (answer = resolve)),
-    });
-    const controller = new ConnectController(adapter);
+    const fake = new FakeDesktopAdapter({ instances: { [builtin.url]: builtin } });
+    const release = fake.holdNext("checkInstance");
+    const controller = new ConnectController(fake);
     controller.setUrl("paperless.example");
     const pending = controller.check();
     controller.setUrl("other.example");
-    answer(builtin);
+    release();
     await pending;
 
     expect(controller.result).toBeNull();
@@ -92,12 +90,9 @@ describe("ConnectController", () => {
   });
 
   it("treats a failing backend call as no Paperless-AI found", async () => {
-    const adapter: DesktopAdapter = Object.assign(new FakeDesktopAdapter(), {
-      checkInstance: async (): Promise<InstanceCheck> => {
-        throw new Error("backend unavailable");
-      },
-    });
-    const controller = new ConnectController(adapter);
+    const fake = new FakeDesktopAdapter();
+    fake.failAlways("checkInstance", new Error("backend unavailable"));
+    const controller = new ConnectController(fake);
     controller.setUrl("paperless.example");
     await controller.check();
     expect(controller.message?.key).toBe("connect_not_found");

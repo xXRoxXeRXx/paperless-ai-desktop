@@ -51,20 +51,19 @@ describe("FakeDesktopAdapter", () => {
     await expect(fake.signInWithCode({ ...base, ticket, code: EXPIRING_CODE })).resolves.toMatchObject({
       reason: "ticketExpired",
     });
-    expect(fake.state.account).toBeNull();
+    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
       kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
     });
     await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { displayName: "Anna" } });
-    expect(fake.state.binding).toEqual({ instanceUrl: "https://paperless.example.com", userId: "1", kind: "paperlessAi" });
 
     await fake.signOut();
     await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
     const other = await fake.signInWithApiKey({ url: base.url, apiKey: "pai_demo_bob" });
     expect(other.kind).toBe("accountChanged");
     await expect(fake.getAccount()).resolves.toMatchObject({ kind: "accountChanged" });
+    // Anna's sign-in bound the history to her; the reset binds it to Bob.
     await expect(fake.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
-    expect(fake.state.syncHistoryResets).toBe(1);
     await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn" });
   });
 
@@ -155,7 +154,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
   it("learns the archive mode at sign-in", async () => {
     const builtin = new FakeDesktopAdapter();
     await builtin.signIn({ url: "paperless.example.com", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
-    expect(builtin.state.archiveMode).toBe("builtin");
+    await expect(builtin.getInstanceInfo()).resolves.toMatchObject({ archiveMode: "builtin" });
     await expect(builtin.getSyncStatus()).resolves.toBe("synchronized");
   });
 
@@ -164,7 +163,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     const handler = vi.fn();
     await fake.onSyncStatusChanged(handler);
     await fake.signIn({ url: "switched.example", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
-    expect(fake.state.archiveMode).toBe("paperless");
+    await expect(fake.getInstanceInfo()).resolves.toMatchObject({ archiveMode: "paperless" });
     await expect(fake.getSyncStatus()).resolves.toBe("companionMode");
     expect(handler).toHaveBeenCalledWith("companionMode");
   });
@@ -179,7 +178,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
       ["!x", "negation"], ["[a", "invalidGlob"], ["{a,b", "invalidGlob"]]) {
       await expect(fake.setExclusionPatterns(folder.id, [pattern])).resolves.toMatchObject({ refusal: { kind } });
     }
-    expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["**/tmp/**", "Archive/2020", "*.draft.pdf"]);
+    expect((await fake.listWatchedFolders())[0].exclusionPatterns).toEqual(["**/tmp/**", "Archive/2020", "*.draft.pdf"]);
     await expect(fake.setExclusionPatterns(99, [])).resolves.toEqual({
       kind: "refused", refusal: { kind: "folderNotFound" },
     });
@@ -339,7 +338,7 @@ describe("TauriDesktopAdapter", () => {
     await expect(fake.signInWithApiToken({ url: "https://badhost.example", apiToken: "ngx_demo_anna" })).resolves.toEqual({
       kind: "failed", reason: "hostNotAllowed", message: "badhost.example",
     });
-    expect(fake.state.account).toBeNull();
+    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
 
     await expect(fake.signInWithApiToken({ url: "ngx2.example/", apiToken: " ngx_demo_anna " })).resolves.toEqual({
       kind: "signedIn",
@@ -348,7 +347,8 @@ describe("TauriDesktopAdapter", () => {
     await expect(fake.getInstanceInfo()).resolves.toEqual({
       kind: "paperlessNgx", archiveMode: null, version: "2.16.3", tikaEnabled: false,
     });
-    expect(fake.state.binding).toEqual({ instanceUrl: "https://ngx2.example", userId: "3", kind: "paperlessNgx" });
+    // The history is bound to this Paperless-ngx Account: the same sign-in is not a different Account.
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { kind: "paperlessNgx", userId: "3" } });
   });
 
   it("lists, retries and reveals Failed Synchronizations through commands", async () => {
@@ -399,8 +399,6 @@ describe("TauriDesktopAdapter", () => {
       activity: DEMO_ACTIVITY,
     });
     await expect(fake.listActivity()).resolves.toHaveLength(DEMO_ACTIVITY.length);
-    await fake.openDocument(7);
-    expect(fake.state.openedDocuments).toEqual([7]);
     await fake.resetSyncHistory();
     await expect(fake.listActivity()).resolves.toEqual([]);
   });

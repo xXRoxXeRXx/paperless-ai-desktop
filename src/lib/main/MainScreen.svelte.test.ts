@@ -106,11 +106,12 @@ describe("MainScreen", () => {
   it("opens the log folder from Logs and says when it could not", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter();
+    const openLogFolder = vi.spyOn(fake, "openLogFolder");
     render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app(fake), initialView: "logs" });
     await fireEvent.click(screen.getByRole("button", { name: en.logs_files_open }));
-    expect(fake.state.logFolderOpened).toBe(1);
+    expect(openLogFolder).toHaveBeenCalledOnce();
 
-    fake.openLogFolder = () => Promise.reject(new Error("no file manager"));
+    fake.failNext("openLogFolder", new Error("no file manager"));
     await fireEvent.click(screen.getByRole("button", { name: en.logs_files_open }));
     expect(await screen.findByTestId("logs-folder-failed")).toHaveTextContent(en.logs_files_failed);
   });
@@ -236,11 +237,11 @@ describe("SyncStatusPanel in the header", () => {
     await renderWith(fake);
     await fireEvent.click(screen.getByRole("button", { name: en.status_pause }));
     expect(await screen.findByText(en.status_paused)).toBeInTheDocument();
-    expect(fake.state.syncPaused).toBe(true);
+    expect(await fake.getSyncPaused()).toBe(true);
 
     await fireEvent.click(screen.getByRole("button", { name: en.status_resume }));
     expect(await screen.findByText(en.status_synchronized)).toBeInTheDocument();
-    expect(fake.state.syncPaused).toBe(false);
+    expect(await fake.getSyncPaused()).toBe(false);
   });
 
   it("offers to sign in again instead of pausing when the key was refused", async () => {

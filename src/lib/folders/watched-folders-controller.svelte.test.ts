@@ -34,7 +34,7 @@ describe("WatchedFoldersController", () => {
 
   it("reports a failed load", async () => {
     const { fake, controller } = setup();
-    fake.listWatchedFolders = vi.fn().mockRejectedValue(new Error("db"));
+    fake.failAlways("listWatchedFolders", new Error("db"));
     await controller.load();
     expect(controller.loaded).toBe(true);
     expect(controller.problem).toEqual({ kind: "loadFailed" });
@@ -84,7 +84,7 @@ describe("WatchedFoldersController", () => {
     await controller.add("title");
     expect(controller.problem).toMatchObject({ refusal: { kind: "containsWatchedFolder" } });
 
-    fake.state.pickedFolder = "/home/anna/Documents/Paperless/";
+    fake.setPickedFolder("/home/anna/Documents/Paperless/");
     await controller.add("title");
     expect(controller.problem).toMatchObject({ refusal: { kind: "alreadyWatched" } });
 
@@ -94,7 +94,7 @@ describe("WatchedFoldersController", () => {
 
   it("reports an add that fails unexpectedly", async () => {
     const { fake, controller } = setup();
-    fake.addWatchedFolder = vi.fn().mockRejectedValue(new Error("ipc"));
+    fake.failAlways("addWatchedFolder", new Error("ipc"));
     await controller.add("title");
     expect(controller.problem).toEqual({ kind: "addFailed" });
     expect(controller.adding).toBe(false);
@@ -108,19 +108,33 @@ describe("WatchedFoldersController", () => {
     expect(controller.removalCandidate?.id).toBe(1);
     controller.cancelRemove();
     expect(controller.removalCandidate).toBeNull();
-    expect(fake.state.watchedFolders).toHaveLength(1);
+    expect(await fake.listWatchedFolders()).toHaveLength(1);
 
     controller.askRemove(controller.folders[0]);
     await controller.confirmRemove();
-    expect(fake.state.watchedFolders).toEqual([]);
+    expect(await fake.listWatchedFolders()).toEqual([]);
     expect(controller.folders).toEqual([]);
     expect(controller.removalCandidate).toBeNull();
     expect(controller.removing).toBe(false);
   });
 
+  it("does not bring back a removed folder when an older read answers late", async () => {
+    const { fake, controller } = setup();
+    await controller.load();
+    const release = fake.holdNext("listWatchedFolders");
+    const reading = controller.load();
+
+    controller.askRemove(controller.folders[0]);
+    await controller.confirmRemove();
+    release();
+    await reading;
+
+    expect(controller.folders).toEqual([]);
+  });
+
   it("reports a failed removal and keeps the folder", async () => {
     const { fake, controller } = setup();
-    fake.removeWatchedFolder = vi.fn().mockRejectedValue(new Error("db"));
+    fake.failAlways("removeWatchedFolder", new Error("db"));
     await controller.load();
     controller.askRemove(controller.folders[0]);
     await controller.confirmRemove();
@@ -132,7 +146,7 @@ describe("WatchedFoldersController", () => {
   it("adds the picked folder without asking first", async () => {
     const { fake, controller } = setup({ archiveMode: "builtin" });
     await controller.add("title");
-    expect(fake.state.watchedFolders).toHaveLength(2);
+    expect(await fake.listWatchedFolders()).toHaveLength(2);
   });
 
   describe("Exclusion Patterns editor", () => {
@@ -160,7 +174,7 @@ describe("WatchedFoldersController", () => {
 
       expect(save).toHaveBeenLastCalledWith(1, ["**/tmp/**", "*.draft.pdf"]);
       expect(controller.folders[0].exclusionPatterns).toEqual(["**/tmp/**", "*.draft.pdf"]);
-      expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["**/tmp/**", "*.draft.pdf"]);
+      expect((await fake.listWatchedFolders())[0].exclusionPatterns).toEqual(["**/tmp/**", "*.draft.pdf"]);
       expect(controller.patternDraft).toBe("");
 
       await controller.removePattern("**/tmp/**");
@@ -196,7 +210,7 @@ describe("WatchedFoldersController", () => {
 
     it("reports a save that fails unexpectedly", async () => {
       const { fake, controller } = setup();
-      fake.setExclusionPatterns = vi.fn().mockRejectedValue(new Error("ipc"));
+      fake.failAlways("setExclusionPatterns", new Error("ipc"));
       await controller.load();
       controller.toggleExclusions(1);
       controller.patternDraft = "tmp";
@@ -209,9 +223,9 @@ describe("WatchedFoldersController", () => {
       const { fake, controller } = setup();
       await controller.load();
       controller.toggleExclusions(1);
-      const waiting: (() => void)[] = [];
-      const list = fake.listWatchedFolders.bind(fake);
-      fake.listWatchedFolders = () => new Promise((resolve) => waiting.push(() => resolve(list())));
+      const save = vi.spyOn(fake, "setExclusionPatterns");
+      // Every reload of the list answers only when released.
+      const release = fake.holdAll("listWatchedFolders");
 
       controller.patternDraft = "tmp";
       const first = controller.addPattern();
@@ -220,8 +234,8 @@ describe("WatchedFoldersController", () => {
 
       controller.patternDraft = "*.draft.pdf";
       const second = controller.addPattern();
-      await vi.waitFor(() => expect(fake.state.watchedFolders[0].exclusionPatterns).toEqual(["tmp", "*.draft.pdf"]));
-      waiting.forEach((release) => release());
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+      release();
       await Promise.all([first, second]);
       expect(controller.folders[0].exclusionPatterns).toEqual(["tmp", "*.draft.pdf"]);
     });
@@ -230,7 +244,7 @@ describe("WatchedFoldersController", () => {
       const { fake, controller } = setup();
       await controller.load();
       controller.toggleExclusions(1);
-      fake.state.watchedFolders[0].counts = { ...paperless.counts, pending: 0 };
+      fake.setFolderCounts(paperless.id, { ...paperless.counts, pending: 0 });
       controller.patternDraft = "tmp";
       await controller.addPattern();
       expect(controller.folders[0].counts.pending).toBe(0);
@@ -254,11 +268,13 @@ describe("WatchedFoldersController", () => {
 
   it("stops listening even when stopped before the listener was registered", async () => {
     const { fake, controller } = setup();
-    const unlisten = vi.fn();
-    fake.onWatchedFoldersChanged = vi.fn().mockResolvedValue(unlisten);
+    const list = vi.spyOn(fake, "listWatchedFolders");
     const stop = controller.watchChanges();
     stop();
-    await vi.waitFor(() => expect(unlisten).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    fake.setFolderAvailable(paperless.id, false);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(list).not.toHaveBeenCalled();
   });
 });
 

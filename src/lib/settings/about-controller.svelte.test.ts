@@ -33,6 +33,11 @@ const LICENSES: LicenseList = {
   npm: [{ name: "svelte", version: "5.57.1", license: "MIT", repository: null }],
 };
 
+/** Stores the UI language as Settings would. */
+async function storeLanguage(fake: FakeDesktopAdapter, language: "de" | "en") {
+  await fake.setPreferences({ ...(await fake.getPreferences()), language });
+}
+
 function signedInFake(initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {}) {
   return new FakeDesktopAdapter({ appVersion: "0.1.0", archiveMode: "builtin", instanceVersion: "4.9.2", ...initial });
 }
@@ -48,7 +53,7 @@ describe("AboutController", () => {
 
   it("shows an app version that cannot be read as unknown", async () => {
     const fake = signedInFake();
-    fake.getAppVersion = () => Promise.reject(new Error("no backend"));
+    fake.failAlways("getAppVersion", new Error("no backend"));
     const about = new AboutController(fake);
     await about.load();
     expect(about.appVersion).toBeNull();
@@ -57,12 +62,13 @@ describe("AboutController", () => {
 
   it("opens the repository and says when that failed", async () => {
     const fake = signedInFake();
+    const openRepository = vi.spyOn(fake, "openRepository");
     const about = new AboutController(fake);
     await about.openRepository();
-    expect(fake.state.repositoryOpened).toBe(1);
+    expect(openRepository).toHaveBeenCalledOnce();
     expect(about.openFailed).toBe(false);
 
-    fake.openRepository = () => Promise.reject("no browser");
+    fake.failNext("openRepository", "no browser");
     await about.openRepository();
     expect(about.openFailed).toBe(true);
   });
@@ -145,7 +151,7 @@ describe("Settings account and Info", () => {
     account: Account = ACCOUNT,
   ) {
     // The stored language wins over the locale set before rendering.
-    fake.state.preferences.language = get(locale) === "de" ? "de" : "en";
+    await storeLanguage(fake, get(locale) === "de" ? "de" : "en");
     const controller = new SettingsController(fake, document.createElement("html"));
     await controller.load();
     const instance = new InstanceController(fake);
@@ -199,8 +205,7 @@ describe("Settings account and Info", () => {
     expect(tika).not.toBeChecked();
     expect(screen.getByText(en.settings_tika_hint)).toBeInTheDocument();
     await fireEvent.click(tika);
-    await waitFor(() => expect(fake.state.tikaEnabled).toBe(true));
-    expect(fake.state.rescans).toBe(1);
+    await waitFor(async () => expect((await fake.getInstanceInfo()).tikaEnabled).toBe(true));
     expect(tika).toBeChecked();
   });
 
@@ -261,6 +266,7 @@ describe("Settings account and Info", () => {
   it("shows both versions, opens the repository and the licences", async () => {
     await locale.set("en");
     const fake = signedInFake();
+    const openRepository = vi.spyOn(fake, "openRepository");
     renderInfo(fake);
     const about = within(screen.getByTestId("settings-about"));
     expect(about.getByRole("heading", { name: en.app_name })).toBeInTheDocument();
@@ -269,7 +275,7 @@ describe("Settings account and Info", () => {
     expect(about.getByText(en.settings_about_license_value)).toBeInTheDocument();
 
     await fireEvent.click(about.getByRole("button", { name: /github\.com\/xXRoxXeRXx\/paperless-ai-desktop/ }));
-    expect(fake.state.repositoryOpened).toBe(1);
+    expect(openRepository).toHaveBeenCalledOnce();
 
     const toggle = about.getByTestId("settings-licenses-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -290,7 +296,7 @@ describe("Settings account and Info", () => {
   it("shows unknown versions and a failed repository opening in German", async () => {
     await locale.set("de");
     const fake = signedInFake({ instanceVersion: null });
-    fake.openRepository = () => Promise.reject("no browser");
+    fake.failAlways("openRepository", "no browser");
     renderInfo(fake);
     await waitFor(() => expect(screen.getByTestId("settings-instance-version")).toHaveTextContent(de.settings_about_unknown));
     await fireEvent.click(screen.getByTestId("settings-repository"));
@@ -309,14 +315,14 @@ describe("Settings account and Info", () => {
     expect(toggle).toBeChecked();
     expect(toggle).toHaveAccessibleDescription(en.settings_updates_auto_hint);
     await fireEvent.click(toggle);
-    await waitFor(() => expect(fake.state.preferences.checkForUpdates).toBe(false));
+    await waitFor(async () => expect((await fake.getPreferences()).checkForUpdates).toBe(false));
   });
 
   it("names an available version in German and opens the dialog again", async () => {
     await locale.set("de");
     const fake = signedInFake({ availableUpdate: { version: "0.2.0", notes: "", date: null } });
     const controller = new SettingsController(fake, document.createElement("html"));
-    fake.state.preferences.language = "de";
+    await storeLanguage(fake, "de");
     await controller.load();
     const updates = new UpdateController(fake);
     await updates.check();

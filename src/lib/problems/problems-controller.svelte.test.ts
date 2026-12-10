@@ -32,8 +32,8 @@ describe("ProblemsController", () => {
     await controller.retry(101);
 
     expect(controller.items.map((item) => item.id)).toEqual([102]);
-    expect(fake.state.failedSynchronizations.map((item) => item.id)).toEqual([102]);
-    expect(fake.state.watchedFolders[0].counts).toMatchObject({ failed: 1, pending: 8 });
+    expect((await fake.listFailedSynchronizations()).map((item) => item.id)).toEqual([102]);
+    expect((await fake.listWatchedFolders())[0].counts).toMatchObject({ failed: 1, pending: 8 });
     expect(onRetried).toHaveBeenCalledOnce();
     expect(controller.retrying).toEqual([]);
   });
@@ -53,7 +53,7 @@ describe("ProblemsController", () => {
 
   it("keeps the list and reports when retrying fails", async () => {
     const fake = demo();
-    fake.retryFailedSynchronizations = () => Promise.reject(new Error("db locked"));
+    fake.failAlways("retryFailedSynchronizations", new Error("db locked"));
     const onRetried = vi.fn();
     const controller = new ProblemsController(fake, onRetried);
     await controller.load();
@@ -66,19 +66,23 @@ describe("ProblemsController", () => {
   });
 
   it("reveals a file and reports a missing one", async () => {
-    const fake = demo();
-    fake.state.missingFiles = [102];
+    const fake = new FakeDesktopAdapter({
+      failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
+      watchedFolders: DEMO_WATCHED_FOLDERS,
+      missingFiles: [102],
+    });
+    const reveal = vi.spyOn(fake, "revealLocalFile");
     const controller = new ProblemsController(fake);
     await controller.load();
 
     await controller.reveal(controller.items[0]);
-    expect(fake.state.revealed).toEqual([101]);
+    expect(reveal).toHaveBeenLastCalledWith(101);
     expect(controller.error).toBeNull();
 
     await controller.reveal(controller.items[1]);
     expect(controller.error).toEqual({ kind: "revealNotFound", fileName: "2026-11-28_scan_0042.pdf" });
 
-    fake.revealLocalFile = async () => ({ kind: "failed", message: "no file manager" });
+    fake.setFileManagerFailure("no file manager");
     await controller.reveal(controller.items[0]);
     expect(controller.error).toEqual({
       kind: "revealFailed",
@@ -89,7 +93,7 @@ describe("ProblemsController", () => {
 
   it("reports a list that cannot be loaded", async () => {
     const fake = demo();
-    fake.listFailedSynchronizations = () => Promise.reject(new Error("db"));
+    fake.failAlways("listFailedSynchronizations", new Error("db"));
     const controller = new ProblemsController(fake);
     await controller.load();
     expect(controller.error).toEqual({ kind: "loadFailed" });
@@ -102,13 +106,14 @@ describe("ProblemsController", () => {
     const stop = controller.watch();
     await controller.load();
     await tick();
-    fake.state.failedSynchronizations = [];
+    // The run retried them and nothing failed again.
+    await fake.retryFailedSynchronizations();
     fake.setSyncStatus("synchronizing");
     await tick();
     expect(controller.items).toEqual([]);
 
     stop();
-    fake.state.failedSynchronizations = structuredClone(DEMO_FAILED_SYNCHRONIZATIONS);
+    fake.recordFailedSynchronizations(DEMO_FAILED_SYNCHRONIZATIONS);
     fake.setSyncStatus("synchronized");
     await tick();
     expect(controller.items).toEqual([]);
@@ -162,22 +167,26 @@ describe("ProblemsSection", () => {
     // One left: no "Retry all".
     expect(screen.queryByRole("button", { name: en.problems_retry_all })).not.toBeInTheDocument();
 
-    fake.state.failedSynchronizations = structuredClone(DEMO_FAILED_SYNCHRONIZATIONS);
+    fake.recordFailedSynchronizations(DEMO_FAILED_SYNCHRONIZATIONS);
     // A run ended (the overall state changed): the list is read again.
     fake.setSyncStatus("synchronizing");
     await fireEvent.click(await screen.findByRole("button", { name: en.problems_retry_all }));
     await vi.waitFor(() => expect(screen.queryByTestId("problems")).not.toBeInTheDocument());
-    expect(fake.state.failedSynchronizations).toEqual([]);
+    expect(await fake.listFailedSynchronizations()).toEqual([]);
   });
 
   it("shows a file in its folder and explains a missing one, in German", async () => {
     await locale.set("de");
-    const fake = demo();
-    fake.state.missingFiles = [102];
+    const fake = new FakeDesktopAdapter({
+      failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
+      watchedFolders: DEMO_WATCHED_FOLDERS,
+      missingFiles: [102],
+    });
+    const reveal = vi.spyOn(fake, "revealLocalFile");
     render(ProblemsSection, { controller: new ProblemsController(fake) });
     expect(await screen.findByRole("heading", { name: new RegExp(de.problems_title) })).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Mietvertrag-2026.docx im Ordner zeigen" }));
-    expect(fake.state.revealed).toEqual([101]);
+    expect(reveal).toHaveBeenCalledWith(101);
 
     await fireEvent.click(screen.getByRole("button", { name: "2026-11-28_scan_0042.pdf im Ordner zeigen" }));
     expect(await screen.findByTestId("problems-error")).toHaveTextContent(

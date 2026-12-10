@@ -70,18 +70,18 @@ describe("SyncStatusController", () => {
     const { fake, controller } = await watched();
     expect(controller.paused).toBe(false);
     await controller.togglePause();
-    expect(fake.state.syncPaused).toBe(true);
+    expect(await fake.getSyncPaused()).toBe(true);
     expect(controller.view.kind).toBe("paused");
     expect(controller.paused).toBe(true);
 
     await controller.togglePause();
-    expect(fake.state.syncPaused).toBe(false);
+    expect(await fake.getSyncPaused()).toBe(false);
     expect(controller.view.kind).toBe("synchronized");
   });
 
   it("keeps the state and reports when pausing fails", async () => {
     const fake = new FakeDesktopAdapter();
-    fake.pauseSync = () => Promise.reject(new Error("db locked"));
+    fake.failAlways("pauseSync", new Error("db locked"));
     const { controller } = await watched(fake);
     await controller.togglePause();
     expect(controller.toggleFailed).toBe(true);
@@ -104,21 +104,20 @@ describe("SyncStatusController", () => {
 
   it("an event that arrives while loading wins over the older answer", async () => {
     const fake = new FakeDesktopAdapter({ syncStatus: "synchronized" });
-    let answer!: (value: "synchronized") => void;
-    fake.getSyncStatus = () => new Promise((resolve) => (answer = resolve));
     const controller = new SyncStatusController(fake);
     controller.watch();
     await tick();
+    const release = fake.holdNext("getSyncStatus");
     const loading = controller.load();
     fake.setSyncStatus("offline");
-    answer("synchronized");
+    release();
     await loading;
     expect(controller.view.kind).toBe("offline");
   });
 
   it("falls back to synchronized when the status cannot be read", async () => {
     const fake = new FakeDesktopAdapter();
-    fake.getSyncStatus = () => Promise.reject(new Error("no backend"));
+    fake.failAlways("getSyncStatus", new Error("no backend"));
     const controller = new SyncStatusController(fake);
     await controller.load();
     expect(controller.view.kind).toBe("synchronized");

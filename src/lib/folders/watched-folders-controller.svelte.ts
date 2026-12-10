@@ -93,6 +93,8 @@ export class WatchedFoldersController {
   }
 
   readonly #adapter: DesktopAdapter;
+  /** Counts list reads and saved changes: a list read before a later one is out of date. */
+  #generation = 0;
 
   constructor(adapter: DesktopAdapter) {
     this.#adapter = adapter;
@@ -107,11 +109,15 @@ export class WatchedFoldersController {
   }
 
   async load(): Promise<void> {
+    const generation = ++this.#generation;
     try {
-      this.folders = await this.#adapter.listWatchedFolders();
+      const folders = await this.#adapter.listWatchedFolders();
+      // A newer read or a saved change came after this read started.
+      if (generation !== this.#generation) return;
+      this.folders = folders;
       if (this.problem?.kind === "loadFailed") this.problem = null;
     } catch {
-      this.problem = { kind: "loadFailed" };
+      if (generation === this.#generation) this.problem = { kind: "loadFailed" };
     } finally {
       this.loaded = true;
     }
@@ -158,6 +164,7 @@ export class WatchedFoldersController {
     this.removing = true;
     try {
       await this.#adapter.removeWatchedFolder(folder.id);
+      this.#generation += 1;
       this.folders = this.folders.filter((candidate) => candidate.id !== folder.id);
       this.removalCandidate = null;
       await this.load();
@@ -209,6 +216,7 @@ export class WatchedFoldersController {
         this.patternProblem = { kind: "refused", refusal: outcome.refusal };
         return;
       }
+      this.#generation += 1;
       this.folders = this.folders.map((folder) =>
         folder.id === folderId ? { ...folder, exclusionPatterns: outcome.patterns } : folder,
       );
