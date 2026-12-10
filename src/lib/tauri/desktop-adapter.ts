@@ -179,10 +179,36 @@ export interface FailedSynchronization {
   /** Path inside the Watched Folder, with `/`. */
   relativePath: string;
   fileName: string;
-  /** Why it failed, from the Instance or the client; empty when none was given. */
-  reason: string;
+  /** Why it failed; `null` when no reason was stored. */
+  reason: FailureReason | null;
   /** Unix milliseconds. */
   failedAt: number;
+}
+
+/** A reason the app gives itself (Rust `failure::FailureCode`); the UI translates it. */
+export type FailureCode =
+  | "rejected"
+  | "storeFailed"
+  | "noOutcome"
+  | "taskRevoked"
+  | "consumeFailed"
+  | "unreadable"
+  | "lookupFailed"
+  | "offline"
+  | "forbidden"
+  | "notSupported"
+  | "hostNotAllowed"
+  | "versionTooOld"
+  | "unexpected";
+
+/**
+ * Why a Local File failed (Rust `failure::FailureReason`): with a `code`, the app's own reason, and
+ * `detail` a technical line shown as it is (an OS error, a host name); without one, `detail` is the
+ * Instance's own message, shown as it is.
+ */
+export interface FailureReason {
+  code: FailureCode | null;
+  detail: string | null;
 }
 
 export type LanguageSetting = "system" | "de" | "en";
@@ -235,7 +261,7 @@ export interface ActivityEntry {
   /** The Duplicate Copy Paperless-ngx kept of a Duplicate (absent in the fake's older entries). */
   duplicateCopyDocumentId?: number | null;
   /** Why it failed. */
-  reason: string | null;
+  reason: FailureReason | null;
 }
 
 /** What the app last read about the signed-in Instance (Rust `instance_settings::InstanceInfo`). */

@@ -4,6 +4,7 @@ pub mod binding;
 mod commands;
 pub mod credentials;
 pub mod db;
+pub mod failure;
 pub mod file_types;
 pub mod hashing;
 pub mod instance;

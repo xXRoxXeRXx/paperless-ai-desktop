@@ -769,6 +769,7 @@ fn stored(document_id: i64) -> UploadResult {
         document_ids: vec![document_id],
         duplicate_copy: None,
         reason: None,
+        failure_code: None,
     }
 }
 
@@ -781,6 +782,7 @@ fn pending(task_id: &str) -> UploadResult {
         document_ids: Vec::new(),
         duplicate_copy: None,
         reason: None,
+        failure_code: None,
     }
 }
 
@@ -791,6 +793,7 @@ fn failed(reason: String) -> UploadResult {
         document_ids: Vec::new(),
         duplicate_copy: None,
         reason: Some(reason),
+        failure_code: None,
     }
 }
 

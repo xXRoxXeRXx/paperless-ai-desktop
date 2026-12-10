@@ -94,9 +94,13 @@ pub struct UploadResult {
     /// (flagged in its `duplicate_documents`), while `document_id` names the existing Document.
     #[serde(default)]
     pub duplicate_copy: Option<i64>,
-    /// Why the file was rejected or failed.
+    /// Why the file was rejected or failed: the Instance's own message.
     #[serde(default)]
     pub reason: Option<String>,
+    /// Why it failed when the Instance sent no message of its own (e.g. Paperless-ngx cancelled
+    /// the task); the frontend translates it. Never part of an answer's JSON.
+    #[serde(default, skip_serializing)]
+    pub failure_code: Option<crate::failure::FailureCode>,
 }
 
 /// Which checksum an Instance keeps of a Document's original, for looking it up before an upload.

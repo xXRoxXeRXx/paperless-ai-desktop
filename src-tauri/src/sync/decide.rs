@@ -140,6 +140,7 @@ mod tests {
             last_uploaded_sha256: row.last_uploaded.map(str::to_owned),
             task_id: None,
             failure_reason: None,
+            failure_code: None,
             attempts: 0,
             next_attempt_at: None,
             updated_at: 1,

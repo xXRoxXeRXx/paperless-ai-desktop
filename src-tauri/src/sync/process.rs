@@ -30,6 +30,7 @@
 use super::Action;
 use crate::db::activity::{self, ActivityKind, NewActivity};
 use crate::db::{local_files, local_files::LocalFile, now_ms, to_ms};
+use crate::failure::{FailureCode, FailureReason};
 use crate::hashing::{absolute_path, FileHash};
 use crate::instance::{
     InstanceClient, InstanceError, UploadFile, UploadResult, UploadStatus, VERSION_COMMENT,
@@ -59,7 +60,7 @@ pub enum Processed {
     /// the poller learns the outcome.
     AwaitingOutcome { task_id: String },
     /// A Failed Synchronization with the Instance's reason.
-    Failed { reason: String },
+    Failed { reason: FailureReason },
     /// The call did not get through (offline, 5xx, 429, 401). The row is unchanged.
     Interrupted(InstanceError),
     /// The file changed or vanished since it was hashed; nothing was sent. The row stays pending
@@ -341,13 +342,7 @@ pub(crate) async fn record_outcome(
             }
         },
         UploadStatus::Rejected | UploadStatus::Failed => {
-            let reason = result.reason.unwrap_or_else(|| {
-                if result.status == UploadStatus::Rejected {
-                    "The Instance rejected the file.".to_owned()
-                } else {
-                    "The Instance could not store the file.".to_owned()
-                }
-            });
+            let reason = failure_of(&result);
             local_files::mark_failed(pool, id, &reason).await?;
             Ok(Processed::Failed { reason })
         }
@@ -371,12 +366,26 @@ async fn record_error(
     {
         return Ok(Processed::Interrupted(error));
     }
-    let reason = match error {
-        InstanceError::UnsupportedFile { reason } => reason,
-        other => other.to_string(),
-    };
+    let reason = FailureReason::of_error(&error);
     local_files::mark_failed(pool, id, &reason).await?;
     Ok(Processed::Failed { reason })
+}
+
+/// Why a rejected or failed answer failed: the Instance's message when it sent one, else the code
+/// it came with, else rejected or could not store.
+pub(crate) fn failure_of(result: &UploadResult) -> FailureReason {
+    if let Some(message) = result.reason.as_deref().filter(|m| !m.trim().is_empty()) {
+        return FailureReason::instance(message);
+    }
+    FailureReason::code(
+        result
+            .failure_code
+            .unwrap_or(if result.status == UploadStatus::Rejected {
+                FailureCode::Rejected
+            } else {
+                FailureCode::StoreFailed
+            }),
+    )
 }
 
 /// Whether the file on disk still has the size and mtime it had when it was hashed, so the upload
@@ -513,6 +522,7 @@ mod tests {
             document_ids: Vec::new(),
             duplicate_copy: None,
             reason: None,
+            failure_code: None,
         }
     }
 
@@ -710,14 +720,12 @@ mod tests {
                 .fake
                 .answer_next_upload(answer(UploadStatus::Failed));
             let cases = [
-                ("locked.pdf", "Encrypted PDF".to_owned()),
-                (
-                    "broken.pdf",
-                    "The Instance could not store the file.".to_owned(),
-                ),
+                ("locked.pdf", FailureReason::instance("Encrypted PDF")),
+                // No message of the Instance's own: the app's code, no English text.
+                ("broken.pdf", FailureReason::code(FailureCode::StoreFailed)),
                 (
                     "letter.docx",
-                    "Office documents are switched off (letter.docx)".to_owned(),
+                    FailureReason::instance("Office documents are switched off (letter.docx)"),
                 ),
             ];
             for (name, reason) in cases {
@@ -734,7 +742,7 @@ mod tests {
                 );
                 let row = fixture.row(file.id).await;
                 assert_eq!(row.state, LocalFileState::Failed, "{name}");
-                assert_eq!(row.failure_reason.as_deref(), Some(reason.as_str()));
+                assert_eq!(row.failure(), Some(reason));
                 assert_eq!(row.next_attempt_at, None, "not retried on its own");
                 assert_eq!(row.last_uploaded_sha256, None);
             }
@@ -759,8 +767,20 @@ mod tests {
 
         let outcome = fixture.sync(&file, &hash).await;
 
-        assert!(matches!(outcome, Processed::Failed { .. }), "{outcome:?}");
-        assert_eq!(fixture.row(file.id).await.state, LocalFileState::Failed);
+        // The app's code; the Instance's message goes with it as it is.
+        let reason = FailureReason::with_detail(
+            FailureCode::Forbidden,
+            "The API key lacks the upload scope",
+        );
+        assert_eq!(
+            outcome,
+            Processed::Failed {
+                reason: reason.clone()
+            }
+        );
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.state, LocalFileState::Failed);
+        assert_eq!(row.failure(), Some(reason));
     }
 
     #[tokio::test]
@@ -1013,7 +1033,7 @@ mod tests {
         assert_eq!(
             outcome,
             Processed::Failed {
-                reason: "not a PDF".into()
+                reason: FailureReason::instance("not a PDF")
             }
         );
         let row = fixture.row(file.id).await;
@@ -1039,7 +1059,7 @@ mod tests {
     /// The Activity log as (kind, file, Document, reason), oldest first.
     async fn activity_log(
         fixture: &Fixture,
-    ) -> Vec<(ActivityKind, String, Option<i64>, Option<String>)> {
+    ) -> Vec<(ActivityKind, String, Option<i64>, Option<FailureReason>)> {
         let mut entries: Vec<_> = activity::list(&fixture.pool)
             .await
             .unwrap()
@@ -1116,7 +1136,7 @@ mod tests {
                     ActivityKind::Failed,
                     "broken.pdf".into(),
                     None,
-                    Some("Encrypted PDF".into())
+                    Some(FailureReason::instance("Encrypted PDF"))
                 ),
             ]
         );

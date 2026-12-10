@@ -1,6 +1,7 @@
 //! The Activity log: the newest [`KEEP`] things the client did, newest first.
 
 use super::now_ms;
+use crate::failure::{FailureCode, FailureReason};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
@@ -23,7 +24,7 @@ pub enum ActivityKind {
 }
 
 /// One entry of the Activity log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityEntry {
     pub id: i64,
@@ -39,7 +40,36 @@ pub struct ActivityEntry {
     /// The Duplicate Copy Paperless-ngx kept of a Duplicate.
     pub duplicate_copy_document_id: Option<i64>,
     /// Why it failed.
-    pub reason: Option<String>,
+    pub reason: Option<FailureReason>,
+}
+
+/// An `activity` row as stored: the reason in a code and a text column.
+#[derive(FromRow)]
+struct ActivityRow {
+    id: i64,
+    occurred_at: i64,
+    kind: ActivityKind,
+    folder_path: String,
+    relative_path: String,
+    document_id: Option<i64>,
+    duplicate_copy_document_id: Option<i64>,
+    reason_code: Option<FailureCode>,
+    reason: Option<String>,
+}
+
+impl From<ActivityRow> for ActivityEntry {
+    fn from(row: ActivityRow) -> Self {
+        ActivityEntry {
+            id: row.id,
+            occurred_at: row.occurred_at,
+            kind: row.kind,
+            folder_path: row.folder_path,
+            relative_path: row.relative_path,
+            document_id: row.document_id,
+            duplicate_copy_document_id: row.duplicate_copy_document_id,
+            reason: FailureReason::from_columns(row.reason_code, row.reason),
+        }
+    }
 }
 
 /// What to record; the time is taken when it is recorded.
@@ -50,7 +80,7 @@ pub struct NewActivity<'a> {
     pub relative_path: &'a str,
     pub document_id: Option<i64>,
     pub duplicate_copy_document_id: Option<i64>,
-    pub reason: Option<&'a str>,
+    pub reason: Option<&'a FailureReason>,
 }
 
 /// Records an entry and drops everything beyond the newest [`KEEP`].
@@ -58,7 +88,7 @@ pub async fn record(pool: &SqlitePool, entry: NewActivity<'_>) -> Result<(), sql
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO activity (occurred_at, kind, folder_path, relative_path, document_id, \
-         duplicate_copy_document_id, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         duplicate_copy_document_id, reason_code, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(now_ms())
     .bind(entry.kind)
@@ -66,7 +96,8 @@ pub async fn record(pool: &SqlitePool, entry: NewActivity<'_>) -> Result<(), sql
     .bind(entry.relative_path)
     .bind(entry.document_id)
     .bind(entry.duplicate_copy_document_id)
-    .bind(entry.reason)
+    .bind(entry.reason.and_then(|reason| reason.code))
+    .bind(entry.reason.and_then(|reason| reason.detail.as_deref()))
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -81,13 +112,14 @@ pub async fn record(pool: &SqlitePool, entry: NewActivity<'_>) -> Result<(), sql
 
 /// Every kept entry, newest first.
 pub async fn list(pool: &SqlitePool) -> Result<Vec<ActivityEntry>, sqlx::Error> {
-    sqlx::query_as(
+    let rows: Vec<ActivityRow> = sqlx::query_as(
         "SELECT id, occurred_at, kind, folder_path, relative_path, document_id, \
-         duplicate_copy_document_id, reason FROM activity ORDER BY id DESC LIMIT ?",
+         duplicate_copy_document_id, reason_code, reason FROM activity ORDER BY id DESC LIMIT ?",
     )
     .bind(KEEP)
     .fetch_all(pool)
-    .await
+    .await?;
+    Ok(rows.into_iter().map(ActivityEntry::from).collect())
 }
 
 /// Forgets every entry (e.g. when the Synchronization history is reset for another Account, whose
@@ -130,7 +162,7 @@ mod tests {
                 relative_path: "2026/b.pdf",
                 document_id: None,
                 duplicate_copy_document_id: Some(9),
-                reason: Some("too large"),
+                reason: Some(&FailureReason::instance("too large")),
             },
         )
         .await
@@ -141,7 +173,10 @@ mod tests {
         assert_eq!(entries[0].kind, ActivityKind::Failed);
         assert_eq!(entries[0].folder_path, "C:\\Scans");
         assert_eq!(entries[0].relative_path, "2026/b.pdf");
-        assert_eq!(entries[0].reason.as_deref(), Some("too large"));
+        assert_eq!(
+            entries[0].reason,
+            Some(FailureReason::instance("too large"))
+        );
         assert_eq!(entries[0].document_id, None);
         assert_eq!(entries[0].duplicate_copy_document_id, Some(9));
         assert_eq!(entries[1].relative_path, "a.pdf");

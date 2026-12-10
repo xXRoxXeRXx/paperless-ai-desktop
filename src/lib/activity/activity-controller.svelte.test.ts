@@ -231,6 +231,18 @@ describe("ActivitySection", () => {
     expect(screen.getByRole("button", { name: "file-9.pdf in Paperless-ngx öffnen" })).toBeInTheDocument();
   });
 
+  it("translates the app's reasons of failed entries", async () => {
+    await locale.set("de");
+    await renderWith(
+      new FakeDesktopAdapter({
+        activity: [entry(1, { kind: "failed", reason: { code: "lookupFailed", detail: "timed out" } })],
+      }),
+    );
+    const reason = await screen.findByTestId("activity-reason");
+    expect(reason).toHaveTextContent(de.failure_lookup_failed);
+    expect(within(reason).getByTestId("failure-detail")).toHaveTextContent("timed out");
+  });
+
   it("shows the empty state in German", async () => {
     await locale.set("de");
     await renderWith(new FakeDesktopAdapter());

@@ -408,9 +408,13 @@ mod tests {
         local_files::upsert_discovered(&pool, a.id, "two.pdf", 1, 1)
             .await
             .unwrap();
-        local_files::mark_failed(&pool, first.id, "too large")
-            .await
-            .unwrap();
+        local_files::mark_failed(
+            &pool,
+            first.id,
+            &crate::failure::FailureReason::instance("too large"),
+        )
+        .await
+        .unwrap();
 
         let listed = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(listed[0].id, a.id);

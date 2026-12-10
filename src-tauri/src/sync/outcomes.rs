@@ -7,15 +7,16 @@
 //! the time of the upload; it is not uploaded again. [`poll_due`] asks for every awaited outcome
 //! that is due: every [`FAST_POLL`] during the first [`FAST_PERIOD`], then every [`SLOW_POLL`].
 //! After [`GIVE_UP_AFTER`] without an outcome the file becomes a Failed Synchronization
-//! ([`NO_OUTCOME`]), unless it changed meanwhile: then its new content goes back into the queue.
+//! ([`FailureCode::NoOutcome`]), unless it changed meanwhile: then its new content goes back into the queue.
 //!
 //! The queue runner calls [`poll_due`] on each run, so pausing Synchronization stops polling too.
 //! The tasks are stored on the rows, so a restart resumes polling for every one of them.
 
-use super::process::{linked_document, record_activity, record_outcome};
+use super::process::{failure_of, linked_document, record_activity, record_outcome};
 use super::retry::Interruption;
 use super::Processed;
 use crate::db::{local_files, local_files::AwaitedUpload};
+use crate::failure::{FailureCode, FailureReason};
 use crate::instance::{InstanceClient, InstanceError, UploadStatus};
 use sqlx::SqlitePool;
 use std::time::Duration;
@@ -28,8 +29,6 @@ pub const FAST_PERIOD: Duration = Duration::from_secs(60);
 pub const SLOW_POLL: Duration = Duration::from_secs(30);
 /// Without an outcome this long after the upload, the file becomes a Failed Synchronization.
 pub const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-/// The reason of that Failed Synchronization.
-pub const NO_OUTCOME: &str = "Paperless-ngx did not report an outcome";
 
 /// Most awaited outcomes asked for in one call of [`poll_due`].
 const BATCH: i64 = 100;
@@ -145,10 +144,9 @@ async fn still_waiting(
         );
         return local_files::abandon_task_of_changed(pool, upload.id).await;
     }
-    local_files::mark_failed(pool, upload.id, NO_OUTCOME).await?;
-    let processed = Processed::Failed {
-        reason: NO_OUTCOME.to_owned(),
-    };
+    let reason = FailureReason::code(FailureCode::NoOutcome);
+    local_files::mark_failed(pool, upload.id, &reason).await?;
+    let processed = Processed::Failed { reason };
     record_activity(
         pool,
         &upload.folder_path,
@@ -171,13 +169,13 @@ async fn settle_changed(
 ) -> Result<Processed, sqlx::Error> {
     let document_id = linked_document(&result, upload.task_version_of);
     let (linked, uploaded, processed) = match result.status {
-        UploadStatus::Rejected | UploadStatus::Failed => {
-            let reason = result
-                .reason
-                .clone()
-                .unwrap_or_else(|| "The Instance could not store the file.".to_owned());
-            (None, None, Processed::Failed { reason })
-        }
+        UploadStatus::Rejected | UploadStatus::Failed => (
+            None,
+            None,
+            Processed::Failed {
+                reason: failure_of(&result),
+            },
+        ),
         UploadStatus::Duplicate if document_id.is_some() => (
             document_id,
             Some(upload.task_sha256.as_str()),
@@ -370,7 +368,14 @@ mod tests {
                 .unwrap()
         }
 
-        async fn activity(&self) -> Vec<(ActivityKind, Option<i64>, Option<i64>, Option<String>)> {
+        async fn activity(
+            &self,
+        ) -> Vec<(
+            ActivityKind,
+            Option<i64>,
+            Option<i64>,
+            Option<FailureReason>,
+        )> {
             let mut entries: Vec<_> = activity::list(&self.pool)
                 .await
                 .unwrap()
@@ -536,10 +541,14 @@ mod tests {
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("API {api}: {polled:?}"));
-            assert!(reason.contains("Encrypted PDF"), "{reason}");
+            assert_eq!(
+                reason,
+                FailureReason::instance("Encrypted PDF"),
+                "API {api}"
+            );
             let row = fixture.row(file.id).await;
             assert_eq!(row.state, LocalFileState::Failed);
-            assert_eq!(row.failure_reason.as_deref(), Some(reason.as_str()));
+            assert_eq!(row.failure(), Some(reason.clone()));
             assert_eq!(row.task_id, None);
             assert_eq!(row.task_sha256, None);
             assert_eq!(row.last_uploaded_sha256, None);
@@ -577,19 +586,20 @@ mod tests {
             assert_eq!(
                 polled.outcomes,
                 vec![Processed::Failed {
-                    reason: NO_OUTCOME.to_owned()
+                    reason: FailureReason::code(FailureCode::NoOutcome)
                 }]
             );
             let row = fixture.row(file.id).await;
             assert_eq!(row.state, LocalFileState::Failed);
-            assert_eq!(row.failure_reason.as_deref(), Some(NO_OUTCOME));
+            assert_eq!(row.failure_code, Some(FailureCode::NoOutcome));
+            assert_eq!(row.failure_reason, None, "no English text");
             assert_eq!(
                 fixture.activity().await,
                 vec![(
                     ActivityKind::Failed,
                     None,
                     None,
-                    Some(NO_OUTCOME.to_owned())
+                    Some(FailureReason::code(FailureCode::NoOutcome))
                 )]
             );
         }

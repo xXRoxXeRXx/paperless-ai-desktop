@@ -3,6 +3,7 @@ import { locale } from "svelte-i18n";
 import { describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
+import type { FailedSynchronization } from "../tauri/desktop-adapter";
 import { DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import ProblemsSection from "./ProblemsSection.svelte";
 import { formatFailedAt, locationOf, ProblemsController } from "./problems-controller.svelte";
@@ -145,8 +146,41 @@ describe("ProblemsSection", () => {
     expect(within(rows[0]).getByTestId("failed-folder")).toHaveTextContent("/home/anna/Documents/Paperless/Verträge");
     expect(within(rows[0]).getByTestId("failed-reason")).toHaveTextContent("password-protected");
     expect(within(rows[0]).getByTestId("failed-at")).toHaveAttribute("datetime", "2026-12-04T09:12:00.000Z");
-    expect(within(rows[1]).getByTestId("failed-reason")).toHaveTextContent(en.problems_no_reason);
+    expect(within(rows[1]).getByTestId("failed-reason")).toHaveTextContent(en.failure_no_outcome);
     expect(screen.getByTestId("problems-count")).toHaveTextContent("2");
+  });
+
+  it("translates the app's reasons and shows the Instance's messages and details as they are", async () => {
+    const failed = (id: number, reason: FailedSynchronization["reason"]): FailedSynchronization => ({
+      ...DEMO_FAILED_SYNCHRONIZATIONS[0],
+      id,
+      reason,
+    });
+    const items = [
+      failed(1, { code: "noOutcome", detail: null }),
+      failed(2, { code: "unreadable", detail: "Access is denied. (os error 5)" }),
+      failed(3, { code: null, detail: "Encrypted PDF" }),
+      failed(4, null),
+    ];
+    for (const [lang, messages] of [
+      ["en", en],
+      ["de", de],
+    ] as const) {
+      await locale.set(lang);
+      const { unmount } = render(ProblemsSection, {
+        controller: new ProblemsController(new FakeDesktopAdapter({ failedSynchronizations: items })),
+      });
+      const rows = await screen.findAllByTestId("failed-synchronization");
+      const reasons = rows.map((row) => within(row).getByTestId("failed-reason"));
+      expect(reasons[0]).toHaveTextContent(messages.failure_no_outcome);
+      expect(reasons[1]).toHaveTextContent(messages.failure_unreadable);
+      expect(within(reasons[1]).getByTestId("failure-detail")).toHaveTextContent("Access is denied. (os error 5)");
+      expect(reasons[2]).toHaveTextContent("Encrypted PDF");
+      expect(within(reasons[2]).queryByTestId("failure-detail")).not.toBeInTheDocument();
+      expect(reasons[3]).toHaveTextContent(messages.problems_no_reason);
+      unmount();
+    }
+    await locale.set("en");
   });
 
   it("is hidden when nothing failed", async () => {

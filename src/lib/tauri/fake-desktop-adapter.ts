@@ -100,7 +100,8 @@ export const DEMO_FAILED_SYNCHRONIZATIONS: FailedSynchronization[] = [
     folderPath: "/home/anna/Documents/Paperless",
     relativePath: "Verträge/Mietvertrag-2026.docx",
     fileName: "Mietvertrag-2026.docx",
-    reason: "The file is password-protected and cannot be read.",
+    // The Instance's own message.
+    reason: { code: null, detail: "The file is password-protected and cannot be read." },
     failedAt: Date.UTC(2026, 11, 4, 9, 12),
   },
   {
@@ -109,7 +110,8 @@ export const DEMO_FAILED_SYNCHRONIZATIONS: FailedSynchronization[] = [
     folderPath: "/home/anna/Documents/Paperless",
     relativePath: "Scans/2026-11-28_scan_0042.pdf",
     fileName: "2026-11-28_scan_0042.pdf",
-    reason: "",
+    // A reason the app gives itself, translated.
+    reason: { code: "noOutcome", detail: null },
     failedAt: Date.UTC(2026, 11, 3, 17, 40),
   },
 ];
@@ -134,7 +136,7 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
     folderPath: DEMO_FOLDER,
     relativePath: "Verträge/Mietvertrag-2026.docx",
     documentId: null,
-    reason: "The file is password-protected and cannot be read.",
+    reason: { code: null, detail: "The file is password-protected and cannot be read." },
   },
   {
     id: 4,

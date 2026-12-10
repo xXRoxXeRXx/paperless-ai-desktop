@@ -8,6 +8,8 @@
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
   import { _, locale } from "svelte-i18n";
+  import FailureReasonText from "../sync/FailureReasonText.svelte";
+  import { reasonView } from "../sync/failure-reason";
   import type { ActivityKind, InstanceKind } from "../tauri/desktop-adapter";
   import {
     fileNameOf,
@@ -117,8 +119,10 @@
                 </button>
               </p>
             {/if}
-            {#if entry.reason}
-              <p class="mt-1 text-[0.8rem] leading-relaxed break-words text-fg" data-testid="activity-reason">{entry.reason}</p>
+            {#if reasonView(entry.reason)}
+              <p class="mt-1 text-[0.8rem] leading-relaxed break-words text-fg" data-testid="activity-reason">
+                <FailureReasonText reason={entry.reason} />
+              </p>
             {/if}
           </div>
           {#if entry.documentId !== null}

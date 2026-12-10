@@ -29,6 +29,7 @@ use super::retry::{backoff, Interruption};
 use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
+use crate::failure::{FailureCode, FailureReason};
 use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
 use crate::instance::{
     ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind, UploadFile,
@@ -466,7 +467,7 @@ async fn process_file(
                 pool,
                 file.id,
                 later(UNREADABLE_DELAY),
-                &format!("The file could not be read: {error}"),
+                &FailureReason::with_detail(FailureCode::Unreadable, error.to_string()),
             )
             .await?;
             return Ok(FileOutcome::Deferred);
@@ -501,7 +502,7 @@ async fn process_file(
                 absolute_path(folder_path, &file.relative_path).display(),
                 wait.as_secs()
             );
-            let reason = format!("The Instance could not be asked for this file: {error}");
+            let reason = FailureReason::with_detail(FailureCode::LookupFailed, error.to_string());
             local_files::schedule_retry(pool, file.id, later(wait), &reason).await?;
             return Ok(FileOutcome::Deferred);
         }
@@ -529,7 +530,8 @@ async fn process_file(
                 absolute_path(folder_path, &file.relative_path).display(),
                 wait.as_secs()
             );
-            local_files::schedule_retry(pool, file.id, later(wait), &error.to_string()).await?;
+            let reason = FailureReason::of_error(error);
+            local_files::schedule_retry(pool, file.id, later(wait), &reason).await?;
         }
         _ => {}
     }
@@ -556,7 +558,8 @@ async fn lookup_interrupted(
             absolute_path(folder_path, &row.relative_path).display(),
             wait.as_secs()
         );
-        local_files::schedule_retry(pool, row.id, later(wait), &error.to_string()).await?;
+        let reason = FailureReason::of_error(&error);
+        local_files::schedule_retry(pool, row.id, later(wait), &reason).await?;
     }
     Ok(FileOutcome::Processed(
         Processed::Interrupted(error),

@@ -7,6 +7,7 @@
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
   import { _, locale } from "svelte-i18n";
+  import FailureReasonText from "../sync/FailureReasonText.svelte";
   import { formatFailedAt, locationOf, type ProblemsController, type ProblemsError } from "./problems-controller.svelte";
 
   let { controller }: { controller: ProblemsController } = $props();
@@ -101,7 +102,7 @@
                 {locationOf(item)}
               </p>
               <p class="mt-1.5 text-[0.83rem] leading-relaxed break-words text-fg" data-testid="failed-reason">
-                {item.reason || $_("problems_no_reason")}
+                <FailureReasonText reason={item.reason} fallback={$_("problems_no_reason")} />
               </p>
               <div class="mt-2.5 flex flex-wrap gap-2">
                 <button

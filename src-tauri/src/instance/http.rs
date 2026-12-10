@@ -878,7 +878,8 @@ mod tests {
                 document_id: Some(41),
                 document_ids: vec![41],
                 duplicate_copy: None,
-                reason: None
+                reason: None,
+                failure_code: None,
             }
         );
         assert_eq!(request.headers["idempotency-key"], "sha-of-file");

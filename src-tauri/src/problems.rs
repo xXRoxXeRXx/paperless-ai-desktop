@@ -1,6 +1,7 @@
 //! The Problems view: Failed Synchronizations, retrying them, and finding the Local File on disk.
 
 use crate::db::{folders, local_files};
+use crate::failure::FailureReason;
 use crate::hashing::absolute_path;
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -18,8 +19,8 @@ pub struct FailedSynchronization {
     pub relative_path: String,
     /// The last path segment.
     pub file_name: String,
-    /// Why it failed, from the Instance or the client.
-    pub reason: String,
+    /// Why it failed: the Instance's message or the client's code; `None` when none was stored.
+    pub reason: Option<FailureReason>,
     /// When it failed, Unix milliseconds.
     pub failed_at: i64,
 }
@@ -46,8 +47,8 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<FailedSynchronization>, sqlx:
                     .next()
                     .unwrap_or(&row.relative_path)
                     .to_owned(),
+                reason: row.failure(),
                 relative_path: row.relative_path,
-                reason: row.failure_reason.unwrap_or_default(),
                 failed_at: row.updated_at,
             })
         })
@@ -120,7 +121,9 @@ mod tests {
             .await
             .unwrap()
             .id;
-        local_files::mark_failed(pool, id, reason).await.unwrap();
+        local_files::mark_failed(pool, id, &FailureReason::instance(reason))
+            .await
+            .unwrap();
         id
     }
 
@@ -139,7 +142,10 @@ mod tests {
         assert_eq!(item.folder_path, dir.path().display().to_string());
         assert_eq!(item.relative_path, "2026/locked.docx");
         assert_eq!(item.file_name, "locked.docx");
-        assert_eq!(item.reason, "Encrypted Office file");
+        assert_eq!(
+            item.reason,
+            Some(FailureReason::instance("Encrypted Office file"))
+        );
         assert!(item.failed_at > 0);
         assert_eq!(
             serde_json::to_value(item).unwrap()["fileName"],

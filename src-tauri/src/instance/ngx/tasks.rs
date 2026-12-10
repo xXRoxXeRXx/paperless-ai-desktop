@@ -16,6 +16,7 @@
 //! recorded answers.
 
 use super::NgxInstanceClient;
+use crate::failure::FailureCode;
 use crate::instance::http::file_part;
 use crate::instance::{InstanceError, UploadResult, UploadStatus};
 use reqwest::multipart::Form;
@@ -99,6 +100,7 @@ fn result(status: UploadStatus, document_id: Option<i64>) -> UploadResult {
         document_ids: document_id.into_iter().collect(),
         duplicate_copy: None,
         reason: None,
+        failure_code: None,
     }
 }
 
@@ -111,9 +113,14 @@ pub(super) fn pending(task_id: &str) -> UploadResult {
     )
 }
 
-fn failed(reason: String) -> UploadResult {
+fn failed(reason: Result<String, FailureCode>) -> UploadResult {
+    let (reason, failure_code) = match reason {
+        Ok(message) => (Some(message), None),
+        Err(code) => (None, Some(code)),
+    };
     UploadResult {
-        reason: Some(reason),
+        reason,
+        failure_code,
         ..result(UploadStatus::Failed, None)
     }
 }
@@ -164,7 +171,8 @@ enum TaskState {
     Pending,
     Stored(Option<i64>),
     Duplicate(i64),
-    Failed(String),
+    /// Paperless-ngx's message, or the code when it sent none.
+    Failed(Result<String, FailureCode>),
 }
 
 /// Paperless-ngx 2.x's message for a refused Duplicate.
@@ -178,7 +186,7 @@ impl Task {
                 Some(existing) => TaskState::Duplicate(existing),
                 None => TaskState::Failed(self.failure_reason()),
             },
-            "revoked" => TaskState::Failed("Paperless-ngx cancelled the task.".to_owned()),
+            "revoked" => TaskState::Failed(Err(FailureCode::TaskRevoked)),
             // pending, started, received, retry: not done yet.
             _ => TaskState::Pending,
         }
@@ -222,14 +230,15 @@ impl Task {
         })
     }
 
-    fn failure_reason(&self) -> String {
+    /// Paperless-ngx's message, or [`FailureCode::ConsumeFailed`] when it sent none.
+    fn failure_reason(&self) -> Result<String, FailureCode> {
         self.data("error_message")
             .and_then(Value::as_str)
             .or(self.result.as_deref())
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
-            .unwrap_or("Paperless-ngx could not consume the file.")
-            .to_owned()
+            .map(str::to_owned)
+            .ok_or(FailureCode::ConsumeFailed)
     }
 }
 
@@ -458,7 +467,7 @@ mod tests {
                     let want = match expected {
                         Expected::Stored(id) => result(UploadStatus::Stored, Some(id)),
                         Expected::Duplicate(id, copy) => duplicate(id, copy),
-                        Expected::Failed(reason) => failed(reason.to_owned()),
+                        Expected::Failed(reason) => failed(Ok(reason.to_owned())),
                         Expected::Refused(_) => unreachable!(),
                     };
                     assert_eq!(outcome, want, "{name}");
@@ -562,11 +571,11 @@ mod tests {
         );
         assert_eq!(
             task(json!({"status": "REVOKED"})),
-            TaskState::Failed("Paperless-ngx cancelled the task.".into())
+            TaskState::Failed(Err(FailureCode::TaskRevoked))
         );
         assert_eq!(
             task(json!({"status": "failure", "result_data": null})),
-            TaskState::Failed("Paperless-ngx could not consume the file.".into())
+            TaskState::Failed(Err(FailureCode::ConsumeFailed))
         );
     }
 

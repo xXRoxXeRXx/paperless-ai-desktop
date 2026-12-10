@@ -1,6 +1,7 @@
 //! The `local_files` table: one row per discovered Local File and its Synchronization outcome.
 
 use super::time::now_ms;
+use crate::failure::{FailureCode, FailureReason};
 use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use std::collections::HashMap;
@@ -52,12 +53,22 @@ pub struct LocalFile {
     /// The content whose upload was started and not answered yet (crash safety without
     /// Idempotency-Key); `None` once the Instance answered.
     pub upload_started_sha256: Option<String>,
+    /// The Instance's message, or the detail that goes with `failure_code` (see [`Self::failure`]).
     pub failure_reason: Option<String>,
+    /// Why it failed or waits, when the app gives the reason itself.
+    pub failure_code: Option<FailureCode>,
     pub attempts: i64,
     /// When a scheduled retry is due, Unix milliseconds.
     pub next_attempt_at: Option<i64>,
     /// Unix milliseconds.
     pub updated_at: i64,
+}
+
+impl LocalFile {
+    /// Why it failed or waits for a retry; `None` when no reason is stored.
+    pub fn failure(&self) -> Option<FailureReason> {
+        FailureReason::from_columns(self.failure_code, self.failure_reason.clone())
+    }
 }
 
 /// Number of Local Files per state.
@@ -73,7 +84,7 @@ pub struct StateCounts {
 const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, md5, state, \
      linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
      next_attempt_at, updated_at, task_sha256, task_started_at, task_version_of, \
-     duplicate_copy_document_id, upload_started_sha256";
+     duplicate_copy_document_id, upload_started_sha256, failure_code";
 
 /// A pending row that the queue takes: not waiting for the outcome of an upload.
 const IN_QUEUE: &str = "state = 'pending' AND task_sha256 IS NULL";
@@ -103,7 +114,7 @@ pub async fn upsert_discovered_on(
     mtime: i64,
 ) -> Result<LocalFile, sqlx::Error> {
     let changed = sqlx::query_as::<_, LocalFile>(&format!(
-        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, md5 = NULL, upload_started_sha256 = NULL, state = 'pending',            failure_reason = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
+        "INSERT INTO local_files (watched_folder_id, relative_path, size, mtime, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5)          ON CONFLICT (watched_folder_id, relative_path) DO UPDATE SET            size = excluded.size, mtime = excluded.mtime, sha256 = NULL, md5 = NULL, upload_started_sha256 = NULL, state = 'pending',            failure_reason = NULL, failure_code = NULL, attempts = 0, next_attempt_at = NULL,            updated_at = excluded.updated_at          WHERE local_files.size != excluded.size OR local_files.mtime != excluded.mtime          RETURNING {COLUMNS}"
     ))
     .bind(watched_folder_id)
     .bind(relative_path)
@@ -259,7 +270,7 @@ pub async fn mark_synchronized(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'synchronized', linked_document_id = ?, \
-         last_uploaded_sha256 = ?, task_id = NULL, failure_reason = NULL, attempts = 0, \
+         last_uploaded_sha256 = ?, task_id = NULL, failure_reason = NULL, failure_code = NULL, attempts = 0, \
          next_attempt_at = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, duplicate_copy_document_id = NULL, updated_at = ? WHERE id = ?",
     )
@@ -277,7 +288,7 @@ pub async fn mark_synchronized(
 /// are not pending or failed stay as they are.
 pub async fn settle_unchanged(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE local_files SET state = 'synchronized', failure_reason = NULL, attempts = 0,          next_attempt_at = NULL, updated_at = ? WHERE id = ? AND state IN ('pending', 'failed')",
+        "UPDATE local_files SET state = 'synchronized', failure_reason = NULL, failure_code = NULL, attempts = 0,          next_attempt_at = NULL, updated_at = ? WHERE id = ? AND state IN ('pending', 'failed')",
     )
     .bind(now_ms())
     .bind(id)
@@ -298,7 +309,7 @@ pub async fn mark_duplicate(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'duplicate', linked_document_id = ?, \
-         last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), failure_reason = NULL, \
+         last_uploaded_sha256 = COALESCE(?, last_uploaded_sha256), failure_reason = NULL, failure_code = NULL, \
          attempts = 0, next_attempt_at = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
          task_version_of = NULL, duplicate_copy_document_id = ?, updated_at = ? WHERE id = ?",
     )
@@ -313,13 +324,19 @@ pub async fn mark_duplicate(
 }
 
 /// A Failed Synchronization with `reason`. It is not retried until the user asks.
-pub async fn mark_failed(pool: &SqlitePool, id: i64, reason: &str) -> Result<(), sqlx::Error> {
+pub async fn mark_failed(
+    pool: &SqlitePool,
+    id: i64,
+    reason: &FailureReason,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE local_files SET state = 'failed', failure_reason = ?, attempts = attempts + 1, \
-         next_attempt_at = NULL, task_id = NULL, task_sha256 = NULL, upload_started_sha256 = NULL, task_started_at = NULL, \
-         task_version_of = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE local_files SET state = 'failed', failure_code = ?, failure_reason = ?, \
+         attempts = attempts + 1, next_attempt_at = NULL, task_id = NULL, task_sha256 = NULL, \
+         upload_started_sha256 = NULL, task_started_at = NULL, task_version_of = NULL, \
+         updated_at = ? WHERE id = ?",
     )
-    .bind(reason)
+    .bind(reason.code)
+    .bind(reason.detail.as_deref())
     .bind(now_ms())
     .bind(id)
     .execute(pool)
@@ -359,7 +376,7 @@ pub async fn await_outcome(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'pending', task_id = ?, task_sha256 = ?, upload_started_sha256 = NULL, \
-         task_version_of = ?, task_started_at = ?, next_attempt_at = ?, failure_reason = NULL, \
+         task_version_of = ?, task_started_at = ?, next_attempt_at = ?, failure_reason = NULL, failure_code = NULL, \
          updated_at = ? WHERE id = ?",
     )
     .bind(task_id)
@@ -482,13 +499,14 @@ pub async fn schedule_retry(
     pool: &SqlitePool,
     id: i64,
     next_attempt_at: i64,
-    reason: &str,
+    reason: &FailureReason,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE local_files SET state = 'pending', failure_reason = ?, attempts = attempts + 1, \
-         next_attempt_at = ?, updated_at = ? WHERE id = ?",
+        "UPDATE local_files SET state = 'pending', failure_code = ?, failure_reason = ?, \
+         attempts = attempts + 1, next_attempt_at = ?, updated_at = ? WHERE id = ?",
     )
-    .bind(reason)
+    .bind(reason.code)
+    .bind(reason.detail.as_deref())
     .bind(next_attempt_at)
     .bind(now_ms())
     .bind(id)
@@ -517,7 +535,7 @@ pub async fn count_failed(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
 /// `ids` is `None`. Returns how many were reset.
 pub async fn retry_failed(pool: &SqlitePool, ids: Option<&[i64]>) -> Result<u64, sqlx::Error> {
     let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "UPDATE local_files SET state = 'pending', failure_reason = NULL, attempts = 0, \
+        "UPDATE local_files SET state = 'pending', failure_reason = NULL, failure_code = NULL, attempts = 0, \
          next_attempt_at = NULL, updated_at = ",
     );
     query.push_bind(now_ms());
@@ -740,9 +758,14 @@ mod tests {
             .await
             .unwrap();
 
-        schedule_retry(&pool, waiting.id, 5_000, "HTTP 503")
-            .await
-            .unwrap();
+        schedule_retry(
+            &pool,
+            waiting.id,
+            5_000,
+            &FailureReason::instance("HTTP 503"),
+        )
+        .await
+        .unwrap();
         let waiting_row = get(&pool, waiting.id).await.unwrap().unwrap();
         assert_eq!(waiting_row.state, LocalFileState::Pending);
         assert_eq!(waiting_row.attempts, 1);
@@ -777,8 +800,12 @@ mod tests {
         let b = upsert_discovered(&pool, folder_id, "b.docx", 1, 1)
             .await
             .unwrap();
-        mark_failed(&pool, a.id, "encrypted").await.unwrap();
-        mark_failed(&pool, b.id, "unsupported").await.unwrap();
+        mark_failed(&pool, a.id, &FailureReason::instance("encrypted"))
+            .await
+            .unwrap();
+        mark_failed(&pool, b.id, &FailureReason::instance("unsupported"))
+            .await
+            .unwrap();
 
         let failed = list_failed(&pool).await.unwrap();
         assert_eq!(failed.len(), 2);
@@ -810,7 +837,9 @@ mod tests {
         let d = upsert_discovered(&pool, two, "d.pdf", 1, 1).await.unwrap();
         mark_synchronized(&pool, a.id, Some(1), "x").await.unwrap();
         mark_duplicate(&pool, b.id, 2, None, None).await.unwrap();
-        mark_failed(&pool, d.id, "nope").await.unwrap();
+        mark_failed(&pool, d.id, &FailureReason::code(FailureCode::Rejected))
+            .await
+            .unwrap();
 
         let counts = counts_by_folder(&pool).await.unwrap();
         assert_eq!(

@@ -192,11 +192,11 @@ describe("FakeDesktopAdapter Watched Folders", () => {
 
   it("forgets a removed folder's Failed Synchronizations and keeps its Activity", async () => {
     const failed = (id: number, watchedFolderId: number, folderPath: string) => ({
-      id, watchedFolderId, folderPath, relativePath: "a.pdf", fileName: "a.pdf", reason: "", failedAt: 1,
+      id, watchedFolderId, folderPath, relativePath: "a.pdf", fileName: "a.pdf", reason: null, failedAt: 1,
     });
     const activity = {
       id: 1, occurredAt: 1, kind: "failed" as const, folderPath: DEMO_WATCHED_FOLDERS[0].path,
-      relativePath: "a.pdf", documentId: null, reason: "",
+      relativePath: "a.pdf", documentId: null, reason: null,
     };
     const [removed, kept] = DEMO_WATCHED_FOLDERS;
     const fake = new FakeDesktopAdapter({
