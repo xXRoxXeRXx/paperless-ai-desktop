@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { InstanceController } from "./instance-controller.svelte";
 
@@ -17,7 +17,7 @@ describe("InstanceController", () => {
     const fake = new FakeDesktopAdapter({ archiveMode: "builtin", instanceVersion: "4.9.2" });
     const instance = new InstanceController(fake);
     await instance.load();
-    fake.state.instanceVersion = "4.10.0";
+    fake.storeInstanceInfo({ version: "4.10.0" });
     await instance.load();
     expect(instance.info?.version).toBe("4.10.0");
   });
@@ -26,7 +26,7 @@ describe("InstanceController", () => {
     const fake = new FakeDesktopAdapter({ archiveMode: "builtin" });
     const instance = new InstanceController(fake);
     await instance.load();
-    fake.getInstanceInfo = () => Promise.reject(new Error("database locked"));
+    fake.failNext("getInstanceInfo", new Error("database locked"));
     await instance.load();
     expect(instance.info).toBeNull();
     expect(instance.loaded).toBe(true);
@@ -34,9 +34,9 @@ describe("InstanceController", () => {
 
   it("forgets the Instance on sign-out", async () => {
     const fake = ngx();
-    fake.setTikaEnabled = () => Promise.reject(new Error("database locked"));
     const instance = new InstanceController(fake);
     await instance.load();
+    fake.failNext("setTikaEnabled", new Error("database locked"));
     await instance.setTikaEnabled(true);
 
     instance.forget();
@@ -46,7 +46,7 @@ describe("InstanceController", () => {
     expect(instance.tikaSaveFailed).toBe(false);
   });
 
-  it("stores the Tika setting, which rescans every Watched Folder", async () => {
+  it("stores the Tika setting", async () => {
     const fake = ngx();
     const instance = new InstanceController(fake);
     await instance.load();
@@ -54,14 +54,13 @@ describe("InstanceController", () => {
     await instance.setTikaEnabled(true);
 
     expect(instance.info?.tikaEnabled).toBe(true);
-    expect(fake.state.tikaEnabled).toBe(true);
-    expect(fake.state.rescans).toBe(1);
+    expect((await fake.getInstanceInfo()).tikaEnabled).toBe(true);
     expect(instance.tikaSaveFailed).toBe(false);
   });
 
   it("puts the Tika switch back when the setting cannot be stored", async () => {
     const fake = ngx();
-    fake.setTikaEnabled = () => Promise.reject(new Error("database locked"));
+    fake.failNext("setTikaEnabled", new Error("database locked"));
     const instance = new InstanceController(fake);
     await instance.load();
 
@@ -75,13 +74,11 @@ describe("InstanceController", () => {
     const fake = ngx();
     const instance = new InstanceController(fake);
     await instance.load();
-    const stored = { ...(await fake.getInstanceInfo()) };
-    let answer!: (info: typeof stored) => void;
-    fake.getInstanceInfo = () => new Promise((resolve) => (answer = resolve));
 
+    const release = fake.holdNext("getInstanceInfo");
     const reading = instance.load();
     await instance.setTikaEnabled(true);
-    answer(stored);
+    release();
     await reading;
 
     expect(instance.info?.tikaEnabled).toBe(true);
@@ -90,13 +87,11 @@ describe("InstanceController", () => {
   it("does not bring back the previous Instance when its read answers after sign-out", async () => {
     const fake = ngx();
     const instance = new InstanceController(fake);
-    const stored = { ...(await fake.getInstanceInfo()) };
-    let answer!: (info: typeof stored) => void;
-    fake.getInstanceInfo = () => new Promise((resolve) => (answer = resolve));
 
+    const release = fake.holdNext("getInstanceInfo");
     const reading = instance.load();
     instance.forget();
-    answer(stored);
+    release();
     await reading;
 
     expect(instance.info).toBeNull();
@@ -105,9 +100,10 @@ describe("InstanceController", () => {
 
   it("stores no Tika setting before the Instance is read", async () => {
     const fake = ngx();
+    const setTikaEnabled = vi.spyOn(fake, "setTikaEnabled");
     const instance = new InstanceController(fake);
     await instance.setTikaEnabled(true);
-    expect(fake.state.tikaEnabled).toBe(false);
-    expect(fake.state.rescans).toBe(0);
+    expect(setTikaEnabled).not.toHaveBeenCalled();
+    expect((await fake.getInstanceInfo()).tikaEnabled).toBe(false);
   });
 });

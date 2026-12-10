@@ -96,7 +96,7 @@ describe("SignInController", () => {
 
     const account = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
     expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
-    expect(fake.state.account).toEqual(account);
+    expect(await fake.getAccount()).toEqual({ kind: "signedIn", account });
     expect(fake.deviceNames).toEqual(["Paperless-AI Desktop (fake-pc)"]);
     expect(controller.password).toBe("");
     expect(controller.failure).toBeNull();
@@ -254,7 +254,7 @@ describe("SignInController", () => {
     await controller.submit();
 
     expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
-    expect(fake.state.account?.userId).toBe("2");
+    expect(await fake.getAccount()).toMatchObject({ account: { userId: "2" } });
     expect(controller.apiKey).toBe("");
   });
 
@@ -329,7 +329,7 @@ describe("SignInController and the checked Instance", () => {
     await controller.submit();
     expect(controller.busy).toBe(false);
     expect(signedIn).not.toHaveBeenCalled();
-    expect(fake.state.account).toBeNull();
+    expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
   });
 
   it("leaves the code step when the checked address changes or is discarded", async () => {

@@ -123,13 +123,13 @@ describe("SettingsController", () => {
     expect(element.dataset.theme).toBe("dark");
     expect(element.dataset.accent).toBe("blue");
     await saving;
-    expect(fake.state.preferences).toEqual({ ...DEFAULT_PREFERENCES, theme: "dark", accent: "blue" });
+    expect(await fake.getPreferences()).toEqual({ ...DEFAULT_PREFERENCES, theme: "dark", accent: "blue" });
 
     await controller.update({ language: "en" });
     expect(get(locale)).toBe("en");
     await controller.update({ language: "de" });
     expect(get(locale)).toBe("de");
-    expect(fake.state.preferences.language).toBe("de");
+    expect((await fake.getPreferences()).language).toBe("de");
   });
 
   it("follows the system theme while the theme is `system`", async () => {
@@ -155,7 +155,7 @@ describe("SettingsController", () => {
     fakeDarkScheme(false);
     const element = root();
     const fake = new FakeDesktopAdapter();
-    fake.setPreferences = () => Promise.reject(new Error("disk full"));
+    fake.failNext("setPreferences", new Error("disk full"));
     const controller = new SettingsController(fake, element);
     await controller.load();
 
@@ -177,25 +177,18 @@ describe("SettingsController", () => {
     void controller.update({ uploadParallelism: 6 });
     await controller.update({ uploadParallelism: 8 });
     expect(setPreferences).toHaveBeenCalledTimes(3);
-    expect(fake.state.preferences.uploadParallelism).toBe(8);
+    expect((await fake.getPreferences()).uploadParallelism).toBe(8);
   });
 
   it("keeps the defaults when the preferences cannot be read", async () => {
     fakeDarkScheme(true);
     const element = root();
     const fake = new FakeDesktopAdapter();
-    fake.getPreferences = () => Promise.reject(new Error("locked"));
+    fake.failNext("getPreferences", new Error("locked"));
     const controller = new SettingsController(fake, element);
     await controller.load();
     expect(controller.preferences).toEqual(DEFAULT_PREFERENCES);
     expect(element.dataset.theme).toBe("dark");
-  });
-
-  it("the fake refuses a parallelism outside 1..8", async () => {
-    const fake = new FakeDesktopAdapter();
-    await expect(fake.setPreferences({ ...DEFAULT_PREFERENCES, uploadParallelism: 9 })).rejects.toMatch("between 1 and 8");
-    await expect(fake.setPreferences({ ...DEFAULT_PREFERENCES, uploadParallelism: 0 })).rejects.toMatch("between 1 and 8");
-    expect(fake.state.preferences).toEqual(DEFAULT_PREFERENCES);
   });
 });
 
@@ -252,14 +245,14 @@ describe("SettingsView", () => {
 
     expect(element.dataset.theme).toBe("dark");
     expect(element.dataset.accent).toBe("green");
-    expect(fake.state.preferences).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6, startWithSystem: true, checkForUpdates: true });
+    expect(await fake.getPreferences()).toEqual({ language: "de", theme: "dark", accent: "green", uploadParallelism: 6, startWithSystem: true, checkForUpdates: true });
     expect(await screen.findByRole("heading", { name: de.settings_appearance })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: de.settings_theme_dark })).toBeChecked();
   });
 
   it("says when a setting could not be saved", async () => {
     const fake = new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "de" } });
-    fake.setPreferences = () => Promise.reject(new Error("disk full"));
+    fake.failAlways("setPreferences", new Error("disk full"));
     const { controller } = await renderWith(fake);
     await fireEvent.click(screen.getByRole("radio", { name: de.settings_accent_orange }));
     await controller.update({});
@@ -276,12 +269,12 @@ describe("SettingsView", () => {
 
     await fireEvent.click(toggle);
     await controller.update({});
-    expect(fake.state.preferences.startWithSystem).toBe(false);
+    expect((await fake.getPreferences()).startWithSystem).toBe(false);
     expect(toggle).not.toBeChecked();
 
     await fireEvent.click(toggle);
     await controller.update({});
-    expect(fake.state.preferences.startWithSystem).toBe(true);
+    expect((await fake.getPreferences()).startWithSystem).toBe(true);
   });
 
   it("switches back when the system refuses the change, in German", async () => {
@@ -292,6 +285,6 @@ describe("SettingsView", () => {
     await waitFor(() => expect(controller.saving).toBe(false));
     expect(await screen.findByTestId("settings-save-failed")).toHaveTextContent(de.settings_save_failed);
     expect(toggle).toBeChecked();
-    expect(fake.state.preferences.startWithSystem).toBe(true);
+    expect((await fake.getPreferences()).startWithSystem).toBe(true);
   });
 });

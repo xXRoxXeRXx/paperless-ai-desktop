@@ -175,6 +175,53 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
   },
 ];
 
+/**
+ * Every `DesktopAdapter` method, so the fake can make any of them fail or wait. A method added to
+ * the interface fails to compile here until it is listed.
+ */
+const ADAPTER_METHODS: Record<keyof DesktopAdapter, true> = {
+  getAppVersion: true,
+  checkInstance: true,
+  getDefaultDeviceName: true,
+  getAccount: true,
+  signIn: true,
+  signInWithCode: true,
+  signInWithApiKey: true,
+  signInWithApiToken: true,
+  resetSyncHistory: true,
+  signOut: true,
+  pickFolder: true,
+  listWatchedFolders: true,
+  addWatchedFolder: true,
+  removeWatchedFolder: true,
+  onWatchedFoldersChanged: true,
+  setExclusionPatterns: true,
+  getSyncPaused: true,
+  pauseSync: true,
+  resumeSync: true,
+  getSyncStatus: true,
+  onSyncStatusChanged: true,
+  onSyncProgress: true,
+  getInstanceInfo: true,
+  setTikaEnabled: true,
+  openRepository: true,
+  openLogFolder: true,
+  checkForUpdate: true,
+  prepareUpdate: true,
+  installUpdate: true,
+  abandonUpdate: true,
+  relaunch: true,
+  listFailedSynchronizations: true,
+  retryFailedSynchronizations: true,
+  revealLocalFile: true,
+  listActivity: true,
+  openDocument: true,
+  getPreferences: true,
+  setPreferences: true,
+};
+
+export type AdapterMethod = keyof DesktopAdapter;
+
 /** State the fake starts from; tests override what they need. */
 export interface FakeDesktopState {
   appVersion: string;
@@ -248,9 +295,26 @@ export interface FakeDesktopState {
   latencyMs: number;
 }
 
-/** An in-memory backend for `npm run dev` in a browser and for tests. */
+/**
+ * An in-memory backend for `npm run dev` in a browser and for tests.
+ *
+ * Tests talk to it as the app does, through the `DesktopAdapter` methods, and do not read or
+ * write `state`:
+ * - set up with the constructor's options, or with adapter calls (`setPreferences`, a sign-in);
+ * - check what happened with adapter calls (`getPreferences`, `getAccount`, …), or with
+ *   `vi.spyOn` for commands that answer nothing (`openLogFolder`);
+ * - play a backend that fails with `failNext` / `failAlways`, or that answers late with
+ *   `holdNext`;
+ * - play what the backend does on its own with the test hooks (`setSyncStatus`,
+ *   `emitSyncProgress`, `setFolderAvailable`, `storeInstanceInfo`, `expireTickets`).
+ */
 export class FakeDesktopAdapter implements DesktopAdapter {
+  /** The fake's internals: the browser demo uses them; tests should not (see above). */
   readonly state: FakeDesktopState;
+  /** Methods that fail: once (`failNext`) or until the end of the test (`failAlways`). */
+  readonly #failures = new Map<AdapterMethod, { error: unknown; once: boolean }>();
+  /** Methods whose next answer waits until the test releases it. */
+  readonly #holds = new Map<AdapterMethod, Promise<void>>();
 
   constructor(initial: Partial<FakeDesktopState> = {}) {
     this.state = {
@@ -295,6 +359,58 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     this.state.watchedFolders = structuredClone(this.state.watchedFolders);
     this.state.failedSynchronizations = structuredClone(this.state.failedSynchronizations);
     this.state.activity = structuredClone(this.state.activity);
+    for (const name of Object.keys(ADAPTER_METHODS) as AdapterMethod[]) {
+      const method = (this[name] as (...args: unknown[]) => Promise<unknown>).bind(this);
+      Object.defineProperty(this, name, {
+        configurable: true,
+        writable: true,
+        value: (...args: unknown[]) => this.#call(name, method, args),
+      });
+    }
+  }
+
+  /** The next call of `method` fails with `error`, as the backend would; later calls work. */
+  failNext(method: AdapterMethod, error: unknown = new Error(`${method} failed`)): void {
+    this.#failures.set(method, { error, once: true });
+  }
+
+  /** Every call of `method` fails with `error`. */
+  failAlways(method: AdapterMethod, error: unknown = new Error(`${method} failed`)): void {
+    this.#failures.set(method, { error, once: false });
+  }
+
+  /**
+   * The next call of `method` does its work at once (a read reads now) but answers only when the
+   * returned function is called: a slow backend, whose answer can arrive after newer events.
+   */
+  holdNext(method: AdapterMethod): () => void {
+    let release!: () => void;
+    this.#holds.set(method, new Promise<void>((resolve) => (release = resolve)));
+    return () => release();
+  }
+
+  #call(name: AdapterMethod, method: (...args: unknown[]) => Promise<unknown>, args: unknown[]): Promise<unknown> {
+    const failure = this.#failures.get(name);
+    if (failure) {
+      if (failure.once) this.#failures.delete(name);
+      return Promise.reject(failure.error);
+    }
+    const hold = this.#holds.get(name);
+    if (hold) {
+      this.#holds.delete(name);
+      const answer = method(...args);
+      return hold.then(() => answer);
+    }
+    return method(...args);
+  }
+
+  /**
+   * Test and demo hook: Synchronization stored newer facts about the signed-in Instance (its
+   * version after an upgrade, or its archive mode), as the queue runner does while the app runs.
+   */
+  storeInstanceInfo(info: Partial<Pick<InstanceInfo, "version" | "archiveMode">>): void {
+    if (info.version !== undefined) this.state.instanceVersion = info.version;
+    if (info.archiveMode !== undefined) this.state.archiveMode = info.archiveMode;
   }
 
   /** Open two-factor tickets: ticket -> user. */
