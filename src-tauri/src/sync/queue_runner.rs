@@ -2174,23 +2174,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_401_from_paperless_ngx_asks_to_sign_in_again() {
-        use crate::instance::NgxInstanceClient;
-        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
-        // A token that was regenerated in My Profile: every request answers 401.
-        let server = MockServer::start().await;
-        Mock::given(any())
-            .respond_with(
-                ResponseTemplate::new(401)
-                    .insert_header("www-authenticate", "Token")
-                    .set_body_json(serde_json::json!({ "detail": "Invalid token." })),
-            )
-            .mount(&server)
-            .await;
-        let client = NgxInstanceClient::new(&server.uri(), "regenerated").unwrap();
-        let error = client.find_document_by_checksum("abc").await.unwrap_err();
+        // A token regenerated in My Profile: the checksum lookup answers 401.
+        for api in [9, 10] {
+            let fixture = Fixture::new(FakeInstance::ngx(api)).await;
+            let id = fixture.add("scan.pdf", b"after a new token").await;
+            let unauthorized = InstanceError::Unauthorized {
+                code: None,
+                message: Some("Invalid token.".into()),
+            };
+            fixture
+                .fake
+                .fail_next(CallKind::FindDocumentByChecksum, unauthorized.clone());
 
-        let outcome = RunOutcome::Interrupted(error, RunSummary::default());
-        assert_eq!(after_run(&outcome, &mut 0).0, SyncStatus::SignInRequired);
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+            assert_eq!(
+                outcome,
+                RunOutcome::Interrupted(unauthorized, RunSummary::default()),
+                "API {api}"
+            );
+            assert_eq!(after_run(&outcome, &mut 0).0, SyncStatus::SignInRequired);
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 0, "API {api}");
+            let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+            assert_eq!(row.state, LocalFileState::Pending, "API {api}");
+            assert_eq!(row.failure(), None, "API {api}");
+        }
     }
 
     #[tokio::test]

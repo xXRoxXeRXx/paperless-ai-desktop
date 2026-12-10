@@ -664,6 +664,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_regenerated_token_is_unauthorized() {
+        // A token regenerated in My Profile: Django REST framework answers 401 with
+        // `WWW-Authenticate: Token` to every request, the checksum lookup included.
+        let server = answering(
+            ResponseTemplate::new(401)
+                .insert_header("WWW-Authenticate", "Token")
+                .set_body_json(json!({ "detail": "Invalid token." })),
+        )
+        .await;
+        assert_eq!(
+            client(&server).find_document_by_checksum("abc").await,
+            Err(InstanceError::Unauthorized {
+                code: None,
+                message: Some("Invalid token.".into()),
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn django_host_check_gives_the_allowed_hosts_hint() {
         let production = ResponseTemplate::new(400)
             .insert_header("Content-Type", "text/html")
