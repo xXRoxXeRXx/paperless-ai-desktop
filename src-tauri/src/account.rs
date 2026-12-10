@@ -300,7 +300,7 @@ async fn check_api_token(
     let account = StoredAccount {
         kind: InstanceKind::PaperlessNgx,
         instance_url: instance_url.to_owned(),
-        api_key: api_token.trim().to_owned(),
+        credential: api_token.trim().to_owned(),
         user_id: id.to_string(),
         display_name: Some(display_name.unwrap_or(username)),
     };
@@ -379,7 +379,7 @@ async fn save(
     let account = StoredAccount {
         kind: InstanceKind::PaperlessAi,
         instance_url: instance_url.to_owned(),
-        api_key,
+        credential: api_key,
         user_id: user.id.to_string(),
         display_name: Some(display_name),
     };
@@ -459,7 +459,7 @@ mod tests {
             assert_eq!(agreed.version.as_deref(), Some(version));
             let saved = store.load().unwrap().unwrap();
             assert_eq!(saved.kind, InstanceKind::PaperlessNgx);
-            assert_eq!(saved.api_key, "tok-123");
+            assert_eq!(saved.credential, "tok-123");
             assert_eq!(fake.call_count(CallKind::NgxConnect), 1);
             assert_eq!(fake.call_count(CallKind::NgxCurrentUser), 1);
         }
@@ -597,7 +597,7 @@ mod tests {
             }
         );
         let saved = store.load().unwrap().unwrap();
-        assert_eq!(saved.api_key, fake.api_key().unwrap());
+        assert_eq!(saved.credential, fake.api_key().unwrap());
         assert_eq!(saved.instance_url, URL);
         assert!(!store.raw().unwrap().contains(FAKE_PASSWORD));
         assert!(fake.calls().iter().any(|call| matches!(
@@ -820,7 +820,7 @@ mod tests {
                 }
             }
         );
-        assert_eq!(store.load().unwrap().unwrap().api_key, "pai_pasted");
+        assert_eq!(store.load().unwrap().unwrap().credential, "pai_pasted");
         assert_eq!(fake.call_count(CallKind::ListDocumentIds), 1);
         assert_eq!(fake.call_count(CallKind::SignIn), 0);
     }
@@ -898,7 +898,7 @@ mod tests {
         StoredAccount {
             kind: InstanceKind::PaperlessAi,
             instance_url: URL.into(),
-            api_key: "pai_fake_0".into(),
+            credential: "pai_fake_0".into(),
             user_id: "1".into(),
             display_name: Some("Anna".into()),
         }

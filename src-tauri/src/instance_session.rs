@@ -188,7 +188,7 @@ impl InstanceSession {
         match stored.kind {
             InstanceKind::PaperlessAi => {
                 let client =
-                    HttpInstanceClient::new(&stored.instance_url, Some(stored.api_key.clone()))
+                    HttpInstanceClient::new(&stored.instance_url, Some(stored.credential.clone()))
                         .ok()?;
                 Some(ConnectedClient::PaperlessAi(Arc::new(client)))
             }
@@ -211,18 +211,18 @@ impl InstanceSession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((url, token, client)) = cached.as_ref() {
-            if *url == stored.instance_url && *token == stored.api_key {
+            if *url == stored.instance_url && *token == stored.credential {
                 return Some(client.clone());
             }
         }
-        let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.api_key).ok()?;
+        let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.credential).ok()?;
         if let Some(api_version) = api_version {
             client = client.with_api_version(api_version);
         }
         let client = Arc::new(client);
         *cached = Some((
             stored.instance_url.clone(),
-            stored.api_key.clone(),
+            stored.credential.clone(),
             client.clone(),
         ));
         Some(client)
@@ -289,7 +289,7 @@ mod tests {
         StoredAccount {
             kind,
             instance_url: "https://paperless.example".into(),
-            api_key: token.into(),
+            credential: token.into(),
             user_id: user_id.into(),
             display_name: Some("Anna".into()),
         }

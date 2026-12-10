@@ -19,8 +19,10 @@ pub struct StoredAccount {
     #[serde(default)]
     pub kind: InstanceKind,
     pub instance_url: String,
-    /// The API Key of a Paperless-AI Instance or the API Token of a Paperless-ngx Instance.
-    pub api_key: String,
+    /// The API Key of a Paperless-AI Instance or the API Token of a Paperless-ngx Instance,
+    /// depending on `kind`. Stored as `api_key`, the name v1 entries already use.
+    #[serde(rename = "api_key")]
+    pub credential: String,
     /// The Instance's user id, as text (as in `account_binding`).
     pub user_id: String,
     pub display_name: Option<String>,
@@ -31,7 +33,7 @@ impl fmt::Debug for StoredAccount {
         f.debug_struct("StoredAccount")
             .field("kind", &self.kind)
             .field("instance_url", &self.instance_url)
-            .field("api_key", &"<redacted>")
+            .field("credential", &"<redacted>")
             .field("user_id", &self.user_id)
             .field("display_name", &self.display_name)
             .finish()
@@ -161,7 +163,7 @@ mod tests {
         StoredAccount {
             kind: InstanceKind::PaperlessAi,
             instance_url: "https://paperless.example".into(),
-            api_key: "pai_secret".into(),
+            credential: "pai_secret".into(),
             user_id: "3".into(),
             display_name: Some("Anna".into()),
         }
@@ -179,7 +181,7 @@ mod tests {
         assert_eq!(store.load().unwrap(), Some(account()));
 
         let other = StoredAccount {
-            api_key: "pai_other".into(),
+            credential: "pai_other".into(),
             display_name: None,
             ..account()
         };
@@ -241,7 +243,7 @@ mod tests {
         let store = MemoryStore::default();
         let ngx = StoredAccount {
             kind: InstanceKind::PaperlessNgx,
-            api_key: "0123456789abcdef".into(),
+            credential: "0123456789abcdef".into(),
             ..account()
         };
         store.save(&ngx).unwrap();
@@ -250,7 +252,20 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_hides_the_api_key() {
+    fn an_entry_written_before_the_rename_loads_and_is_written_back_unchanged() {
+        // The JSON an earlier version wrote for a Paperless-ngx Account.
+        let raw = r#"{"kind":"paperlessNgx","instance_url":"https://ngx.example","api_key":"0123456789abcdef","user_id":"3","display_name":"Anna"}"#;
+        let loaded = MemoryStore::with_raw(raw).load().unwrap().unwrap();
+        assert_eq!(loaded.kind, InstanceKind::PaperlessNgx);
+        assert_eq!(loaded.credential, "0123456789abcdef");
+
+        let store = MemoryStore::default();
+        store.save(&loaded).unwrap();
+        assert_eq!(store.raw().unwrap(), raw);
+    }
+
+    #[test]
+    fn debug_output_hides_the_credential() {
         let debug = format!("{:?}", account());
         assert!(!debug.contains("pai_secret"), "{debug}");
     }

@@ -495,15 +495,16 @@ async fn process_file(
             return lookup_interrupted(pool, folder_path, &row, &hash, error).await;
         }
         Err(error) => {
-            let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
-            let wait = backoff(failures);
-            log::warn!(
-                "{}: checksum lookup failed, retry in {} s: {error}",
-                absolute_path(folder_path, &file.relative_path).display(),
-                wait.as_secs()
-            );
             let reason = FailureReason::with_detail(FailureCode::LookupFailed, error.to_string());
-            local_files::schedule_retry(pool, file.id, later(wait), &reason).await?;
+            schedule_backoff(
+                pool,
+                folder_path,
+                &row,
+                &reason,
+                log::Level::Warn,
+                "checksum lookup failed",
+            )
+            .await?;
             return Ok(FileOutcome::Deferred);
         }
     };
@@ -523,15 +524,16 @@ async fn process_file(
         }
         Processed::Interrupted(error) if Interruption::of(error) == Some(Interruption::Offline) => {
             // Network error or 5xx: due again after the back-off, never failed (FR-26).
-            let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
-            let wait = backoff(failures);
-            log::info!(
-                "{}: retry {failures} in {} s",
-                absolute_path(folder_path, &file.relative_path).display(),
-                wait.as_secs()
-            );
             let reason = FailureReason::of_error(error);
-            local_files::schedule_retry(pool, file.id, later(wait), &reason).await?;
+            schedule_backoff(
+                pool,
+                folder_path,
+                &row,
+                &reason,
+                log::Level::Info,
+                "upload offline",
+            )
+            .await?;
         }
         _ => {}
     }
@@ -551,20 +553,43 @@ async fn lookup_interrupted(
     error: InstanceError,
 ) -> Result<FileOutcome, sqlx::Error> {
     if Interruption::of(&error) == Some(Interruption::Offline) {
-        let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
-        let wait = backoff(failures);
-        log::info!(
-            "{}: checksum lookup offline, retry {failures} in {} s",
-            absolute_path(folder_path, &row.relative_path).display(),
-            wait.as_secs()
-        );
         let reason = FailureReason::of_error(&error);
-        local_files::schedule_retry(pool, row.id, later(wait), &reason).await?;
+        schedule_backoff(
+            pool,
+            folder_path,
+            row,
+            &reason,
+            log::Level::Info,
+            "checksum lookup offline",
+        )
+        .await?;
     }
     Ok(FileOutcome::Processed(
         Processed::Interrupted(error),
         u64::try_from(hash.size).unwrap_or_default(),
     ))
+}
+
+/// Puts `row` aside until the back-off for its next attempt has passed, with `reason`, and logs
+/// `what` happened at `level`. Returns the wait.
+async fn schedule_backoff(
+    pool: &SqlitePool,
+    folder_path: &FolderPath,
+    row: &LocalFile,
+    reason: &FailureReason,
+    level: log::Level,
+    what: &str,
+) -> Result<Duration, sqlx::Error> {
+    let failures = u32::try_from(row.attempts.saturating_add(1)).unwrap_or(u32::MAX);
+    let wait = backoff(failures);
+    log::log!(
+        level,
+        "{}: {what}, retry {failures} in {} s: {reason}",
+        absolute_path(folder_path, &row.relative_path).display(),
+        wait.as_secs()
+    );
+    local_files::schedule_retry(pool, row.id, later(wait), reason).await?;
+    Ok(wait)
 }
 
 /// One line per Local File in the log: path, what happened, Document id.
