@@ -10,11 +10,14 @@
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
-  import type { StateCounts } from "../tauri/desktop-adapter";
+  import { instanceNameKey } from "../instance/instance-name";
+  import type { InstanceKind, StateCounts } from "../tauri/desktop-adapter";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
   import type { WatchedFoldersController } from "./watched-folders-controller.svelte";
 
-  let { controller }: { controller: WatchedFoldersController } = $props();
+  let { controller, instanceKind }: { controller: WatchedFoldersController; instanceKind: InstanceKind } = $props();
+
+  const instance = $derived($_(instanceNameKey(instanceKind)));
 
   onMount(() => {
     void controller.load();
@@ -68,7 +71,7 @@
   {:else if controller.folders.length === 0}
     <div class="mt-3 rounded-xl border border-dashed border-border-strong bg-sheet px-5 py-8 text-center" data-testid="folders-empty">
       <Folder class="mx-auto size-6 text-faint" aria-hidden="true" />
-      <p class="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">{$_("folders_empty")}</p>
+      <p class="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">{$_("folders_empty", { values: { instance } })}</p>
     </div>
   {:else}
     <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet shadow-card">
@@ -199,7 +202,7 @@
                     {$_(message.key, { values: message.values })}
                   </p>
                 {/if}
-                <p class="hint" id="exclusion-hint-{folder.id}">{$_("exclusions_hint")}</p>
+                <p class="hint" id="exclusion-hint-{folder.id}">{$_("exclusions_hint", { values: { instance } })}</p>
               </div>
             {/if}
           </div>
@@ -221,6 +224,7 @@
 {#if controller.removalCandidate}
   <RemoveFolderDialog
     folder={controller.removalCandidate}
+    {instance}
     busy={controller.removing}
     onConfirm={() => controller.confirmRemove()}
     onCancel={() => controller.cancelRemove()}

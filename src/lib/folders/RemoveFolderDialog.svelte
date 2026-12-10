@@ -5,10 +5,18 @@
 
   let {
     folder,
+    instance,
     busy,
     onConfirm,
     onCancel,
-  }: { folder: WatchedFolder; busy: boolean; onConfirm: () => void; onCancel: () => void } = $props();
+  }: {
+    folder: WatchedFolder;
+    /** The product name of the Instance, e.g. "Paperless-ngx". */
+    instance: string;
+    busy: boolean;
+    onConfirm: () => void;
+    onCancel: () => void;
+  } = $props();
 
   let cancelButton = $state<HTMLButtonElement | null>(null);
 
@@ -40,7 +48,7 @@
     <div class="px-6 pt-5 pb-4">
       <h2 id="remove-folder-title" class="text-base font-semibold tracking-tight text-fg">{$_("folders_remove_title")}</h2>
       <p class="mt-2 font-mono text-[0.8rem] break-all text-fg">{folder.path}</p>
-      <p id="remove-folder-text" class="mt-3 text-sm leading-relaxed text-muted">{$_("folders_remove_text")}</p>
+      <p id="remove-folder-text" class="mt-3 text-sm leading-relaxed text-muted">{$_("folders_remove_text", { values: { instance } })}</p>
     </div>
     <div class="flex justify-end gap-2 rounded-b-3xl border-t border-border bg-surface-2/70 px-6 py-3.5">
       <button class="btn btn-ghost" type="button" disabled={busy} bind:this={cancelButton} onclick={onCancel}>

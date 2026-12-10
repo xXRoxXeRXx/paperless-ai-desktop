@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
-import type { WatchedFolder } from "../tauri/desktop-adapter";
+import type { InstanceKind, WatchedFolder } from "../tauri/desktop-adapter";
 import { WatchedFoldersController } from "./watched-folders-controller.svelte";
 import WatchedFoldersSection from "./WatchedFoldersSection.svelte";
 
@@ -16,11 +16,24 @@ const paperless: WatchedFolder = {
   available: true,
 };
 
-function setup(initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {}) {
+function setup(
+  initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {},
+  instanceKind: InstanceKind = "paperlessAi",
+) {
   const fake = new FakeDesktopAdapter({ watchedFolders: [paperless], ...initial });
   const controller = new WatchedFoldersController(fake);
-  render(WatchedFoldersSection, { controller });
+  render(WatchedFoldersSection, { controller, instanceKind });
   return { fake, controller };
+}
+
+/** `text` with `{instance}` filled in. */
+function named(text: string, instance: string): string {
+  return text.replace("{instance}", instance);
+}
+
+function renderEmpty(instanceKind: InstanceKind) {
+  const controller = new WatchedFoldersController(new FakeDesktopAdapter({ watchedFolders: [] }));
+  return render(WatchedFoldersSection, { controller, instanceKind });
 }
 
 describe("WatchedFoldersSection", () => {
@@ -35,10 +48,36 @@ describe("WatchedFoldersSection", () => {
     expect(within(row).getByTestId("folder-count-pending")).toHaveTextContent(`${en.folders_count_pending} 3`);
   });
 
-  it("shows an empty state", async () => {
+  it("shows an empty state naming the kind of Instance", async () => {
+    for (const [instanceKind, instance] of [
+      ["paperlessAi", "Paperless-AI"],
+      ["paperlessNgx", "Paperless-ngx"],
+    ] as const) {
+      for (const [lang, messages] of [
+        ["en", en],
+        ["de", de],
+      ] as const) {
+        await locale.set(lang);
+        const { unmount } = renderEmpty(instanceKind);
+        const empty = await screen.findByTestId("folders-empty");
+        expect(empty).toHaveTextContent(named(messages.folders_empty, instance));
+        if (instanceKind === "paperlessNgx") expect(empty).not.toHaveTextContent("Paperless-AI");
+        unmount();
+      }
+    }
     await locale.set("en");
-    setup({ watchedFolders: [] });
-    expect(await screen.findByTestId("folders-empty")).toHaveTextContent(en.folders_empty);
+  });
+
+  it("tells a Paperless-ngx Account that removing keeps its Documents in Paperless-ngx", async () => {
+    await locale.set("en");
+    setup({}, "paperlessNgx");
+    await screen.findByTestId("watched-folder");
+    await fireEvent.click(screen.getByRole("button", { name: "Exclusions (0)" }));
+    expect(await screen.findByText(named(en.exclusions_hint, "Paperless-ngx"))).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: `Remove ${paperless.path}` }));
+    const dialog = await screen.findByTestId("remove-folder-dialog");
+    expect(dialog).toHaveTextContent(named(en.folders_remove_text, "Paperless-ngx"));
+    expect(dialog).not.toHaveTextContent("Paperless-AI");
   });
 
   it("adds the picked folder", async () => {
@@ -70,7 +109,7 @@ describe("WatchedFoldersSection", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: `Remove ${paperless.path}` }));
     const dialog = screen.getByRole("alertdialog");
-    expect(dialog).toHaveTextContent(en.folders_remove_text);
+    expect(dialog).toHaveTextContent(named(en.folders_remove_text, "Paperless-AI"));
     expect(within(dialog).getByRole("button", { name: en.folders_remove_cancel })).toHaveFocus();
 
     await fireEvent.keyDown(window, { key: "Escape" });

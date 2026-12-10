@@ -72,9 +72,9 @@
       </div>
     </div>
     <div class="px-4 py-3.5">
-      <SyncStatusPanel controller={syncStatus} instanceUrl={account.instanceUrl} {onSignInAgain} />
+      <SyncStatusPanel controller={syncStatus} instanceUrl={account.instanceUrl} instanceKind={account.kind} {onSignInAgain} />
     </div>
   </section>
   <ProblemsSection controller={problems} />
-  <WatchedFoldersSection controller={folders} />
+  <WatchedFoldersSection controller={folders} instanceKind={account.kind} />
 </div>

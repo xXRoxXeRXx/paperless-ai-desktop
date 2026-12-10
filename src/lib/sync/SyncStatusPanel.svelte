@@ -5,15 +5,18 @@
   import Play from "lucide-svelte/icons/play";
   import { onMount } from "svelte";
   import { _, locale } from "svelte-i18n";
+  import type { InstanceKind } from "../tauri/desktop-adapter";
   import { formatRate, instanceHost, type SyncStatusController } from "./sync-status-controller.svelte";
 
   let {
     controller,
     instanceUrl,
+    instanceKind,
     onSignInAgain,
   }: {
     controller: SyncStatusController;
     instanceUrl: string;
+    instanceKind: InstanceKind;
     onSignInAgain?: () => void;
   } = $props();
 
@@ -24,6 +27,10 @@
 
   const view = $derived(controller.view);
   const host = $derived(instanceHost(instanceUrl));
+  /** A Paperless-AI Instance refused this device's API Key, a Paperless-ngx Instance the user's API Token. */
+  const signInRequiredHint = $derived(
+    instanceKind === "paperlessNgx" ? "status_sign_in_required_hint_ngx" : "status_sign_in_required_hint",
+  );
 
   /** Dot and text colour per state (tokens --success, --info, --warn, --danger). */
   const TONE: Record<string, { dot: string; text: string }> = {
@@ -87,7 +94,9 @@
         {$_("status_offline_hint", { values: { host } })}
       </p>
     {:else if view.kind === "signInRequired"}
-      <p class="mt-0.5 text-[0.8rem] text-muted">{$_("status_sign_in_required_hint", { values: { host } })}</p>
+      <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-sign-in-required-hint">
+        {$_(signInRequiredHint, { values: { host } })}
+      </p>
     {:else if view.kind === "companionMode"}
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-companion-mode">{$_("status_companion_mode_hint")}</p>
     {/if}

@@ -126,7 +126,7 @@ describe("ConnectScreen", () => {
     [{ kind: "archiveNotSetUp" }, en.connect_archive_not_set_up],
     [
       { kind: "hostNotAllowed", host: "nas.example" },
-      "Paperless-ngx refuses the host name nas.example. Add it to PAPERLESS_ALLOWED_HOSTS on the server.",
+      "Paperless-ngx refuses the host name nas.example. Add it to PAPERLESS_ALLOWED_HOSTS in your Paperless-ngx configuration.",
     ],
     [{ kind: "httpRefused" }, en.connect_http_refused],
     [{ kind: "notFound" }, en.connect_not_found],
