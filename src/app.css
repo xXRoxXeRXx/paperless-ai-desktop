@@ -48,6 +48,8 @@
   --accent-text: #4a2fdb;
   --accent-2: #0ea5e9;
   --on-accent: #ffffff;
+  /* Behind a Modal. */
+  --backdrop: rgb(10 10 20 / 0.35);
 }
 
 [data-theme='dark'] {
@@ -81,6 +83,7 @@
   --accent-text: #b3a8ff;
   --accent-2: #38bdf8;
   --on-accent: #0c0824;
+  --backdrop: rgb(0 0 0 / 0.6);
 }
 
 /* Iris named explicitly, so an element (e.g. a swatch in the accent setting) can show it inside
@@ -175,6 +178,7 @@
   --color-info-soft: var(--info-soft);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
+  --color-backdrop: var(--backdrop);
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --shadow-xs: var(--shadow-sm);
