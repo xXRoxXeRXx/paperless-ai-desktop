@@ -252,7 +252,8 @@
   "settings_updates_show": "Anzeigen",
   "settings_updates_failed": "Konnte nicht nach Updates suchen. Bist du online?",
   "logs_files": "Protokolldateien",
-  "logs_files_hint": "Jeder Schritt der Synchronisierung wird zusätzlich in rotierende Protokolldateien auf diesem Computer geschrieben, zur Fehlersuche. API-Schlüssel, API-Tokens und Passwörter werden nie protokolliert.",
+  "logs_files_hint": "Jeder Schritt der Synchronisierung wird zusätzlich in rotierende Protokolldateien auf diesem Computer geschrieben, zur Fehlersuche. API-Schlüssel und Passwörter werden nie protokolliert.",
+  "logs_files_hint_ngx": "Jeder Schritt der Synchronisierung wird zusätzlich in rotierende Protokolldateien auf diesem Computer geschrieben, zur Fehlersuche. API-Tokens werden nie protokolliert.",
   "logs_files_open": "Protokollordner öffnen",
   "logs_files_failed": "Der Protokollordner konnte nicht geöffnet werden."
 }

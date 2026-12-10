@@ -252,7 +252,8 @@
   "settings_updates_show": "Show",
   "settings_updates_failed": "Could not check for updates. Are you online?",
   "logs_files": "Log files",
-  "logs_files_hint": "Each step of the synchronization is also written to rotating log files on this computer, for troubleshooting. API keys, API tokens and passwords are never logged.",
+  "logs_files_hint": "Each step of the synchronization is also written to rotating log files on this computer, for troubleshooting. API keys and passwords are never logged.",
+  "logs_files_hint_ngx": "Each step of the synchronization is also written to rotating log files on this computer, for troubleshooting. API tokens are never logged.",
   "logs_files_open": "Open log folder",
   "logs_files_failed": "The log folder could not be opened."
 }
