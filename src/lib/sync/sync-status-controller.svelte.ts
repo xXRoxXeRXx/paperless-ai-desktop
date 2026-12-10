@@ -1,4 +1,5 @@
 import type { DesktopAdapter, SyncProgress, SyncStatus } from "../tauri/desktop-adapter";
+import { subscribeAll } from "../tauri/subscriptions";
 
 /** What the status header shows. */
 export type StatusView =
@@ -74,11 +75,10 @@ export class SyncStatusController {
 
   /** Follows the backend's status and progress events. Returns a function that stops it. */
   watch(): () => void {
-    const stops = [
-      subscribe(this.#adapter.onSyncStatusChanged((status) => this.#applyStatus(status))),
-      subscribe(this.#adapter.onSyncProgress((progress) => (this.progress = progress))),
-    ];
-    return () => stops.forEach((stop) => stop());
+    return subscribeAll([
+      this.#adapter.onSyncStatusChanged((status) => this.#applyStatus(status)),
+      this.#adapter.onSyncProgress((progress) => (this.progress = progress)),
+    ]);
   }
 
   /** Pauses a running Synchronization or resumes a paused one. */
@@ -108,22 +108,6 @@ export class SyncStatusController {
     if (status !== "synchronizing") this.progress = null;
     this.status = status;
   }
-}
-
-/** Registers a listener; stopping before the registration finished still removes it. */
-function subscribe(registration: Promise<() => void>): () => void {
-  let stopped = false;
-  let stop: (() => void) | null = null;
-  registration
-    .then((unlisten) => {
-      if (stopped) unlisten();
-      else stop = unlisten;
-    })
-    .catch(() => {});
-  return () => {
-    stopped = true;
-    stop?.();
-  };
 }
 
 /** A transfer rate in the user's language, e.g. "1.2 MB/s" / "1,2 MB/s". */

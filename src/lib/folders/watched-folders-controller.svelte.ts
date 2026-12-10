@@ -1,4 +1,5 @@
 import type { AddFolderRefusal, DesktopAdapter, ExclusionRefusal, WatchedFolder } from "../tauri/desktop-adapter";
+import { subscribeAll } from "../tauri/subscriptions";
 
 /** What went wrong last: a refused folder (shown with its reason) or a call that failed. */
 export type FolderProblem =
@@ -102,19 +103,7 @@ export class WatchedFoldersController {
    * or not). Returns the function that stops listening.
    */
   watchChanges(): () => void {
-    let stopped = false;
-    let stop: (() => void) | null = null;
-    void this.#adapter
-      .onWatchedFoldersChanged(() => void this.load())
-      .then((unlisten) => {
-        if (stopped) unlisten();
-        else stop = unlisten;
-      })
-      .catch(() => {});
-    return () => {
-      stopped = true;
-      stop?.();
-    };
+    return subscribeAll([this.#adapter.onWatchedFoldersChanged(() => void this.load())]);
   }
 
   async load(): Promise<void> {

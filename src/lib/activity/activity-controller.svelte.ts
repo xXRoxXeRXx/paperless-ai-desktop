@@ -1,4 +1,5 @@
 import type { ActivityEntry, DesktopAdapter } from "../tauri/desktop-adapter";
+import { subscribeAll } from "../tauri/subscriptions";
 
 export { locationOf } from "../problems/problems-controller.svelte";
 
@@ -66,31 +67,17 @@ export class ActivityController {
 
   /** Reloads when a file has been processed or the overall state changes. Returns a stop function. */
   watch(): () => void {
-    let stopped = false;
-    const stops: (() => void)[] = [];
     let lastDone: number | null = null;
-    const keep = (unlisten: () => void) => {
-      if (stopped) unlisten();
-      else stops.push(unlisten);
-    };
-    void this.#adapter
-      .onSyncStatusChanged(() => void this.load())
-      .then(keep)
-      .catch(() => {});
-    void this.#adapter
-      .onSyncProgress((progress) => {
+    return subscribeAll([
+      this.#adapter.onSyncStatusChanged(() => void this.load()),
+      this.#adapter.onSyncProgress((progress) => {
         // A finished file raises `done`; the start of the next file alone changes nothing here.
         if (progress.done !== lastDone) {
           lastDone = progress.done;
           if (progress.done > 0) void this.load();
         }
-      })
-      .then(keep)
-      .catch(() => {});
-    return () => {
-      stopped = true;
-      for (const stop of stops.splice(0)) stop();
-    };
+      }),
+    ]);
   }
 
   showMore(): void {

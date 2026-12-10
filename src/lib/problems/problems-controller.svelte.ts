@@ -1,4 +1,5 @@
 import type { DesktopAdapter, FailedSynchronization } from "../tauri/desktop-adapter";
+import { subscribeAll } from "../tauri/subscriptions";
 
 /** What went wrong in the Problems view itself. */
 export type ProblemsError =
@@ -42,19 +43,7 @@ export class ProblemsController {
 
   /** Reloads on each change of the overall state. Returns a function that stops it. */
   watch(): () => void {
-    let stopped = false;
-    let stop: (() => void) | null = null;
-    void this.#adapter
-      .onSyncStatusChanged(() => void this.load())
-      .then((unlisten) => {
-        if (stopped) unlisten();
-        else stop = unlisten;
-      })
-      .catch(() => {});
-    return () => {
-      stopped = true;
-      stop?.();
-    };
+    return subscribeAll([this.#adapter.onSyncStatusChanged(() => void this.load())]);
   }
 
   isRetrying(id: number): boolean {
