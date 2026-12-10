@@ -5,6 +5,7 @@
 //!   counts as Offline and the runner waits with the same schedule.
 //! - 429: every upload waits the `Retry-After` seconds; the file is not charged an attempt.
 //! - 401: the runner stops until the user signs in again; no row changes.
+//! - Signed out while running: the run stops; no row changes.
 
 use crate::instance::InstanceError;
 use std::time::Duration;
@@ -37,6 +38,8 @@ pub enum Interruption {
     RateLimited(Duration),
     /// 401: wait for the user to sign in again.
     SignInRequired,
+    /// The user signed out: the run ends; nothing is sent with the old credentials.
+    SignedOut,
 }
 
 impl Interruption {
@@ -50,6 +53,7 @@ impl Interruption {
                     .unwrap_or(DEFAULT_RETRY_AFTER),
             )),
             InstanceError::Unauthorized { .. } => Some(Self::SignInRequired),
+            InstanceError::SignedOut => Some(Self::SignedOut),
             _ => None,
         }
     }
@@ -100,6 +104,10 @@ mod tests {
                 message: None
             }),
             Some(Interruption::SignInRequired)
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::SignedOut),
+            Some(Interruption::SignedOut)
         );
         for error in [
             InstanceError::NotFound,

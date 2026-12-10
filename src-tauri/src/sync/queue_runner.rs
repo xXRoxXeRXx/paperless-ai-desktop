@@ -19,6 +19,9 @@
 //! - A call that does not get through stops the run (see `super::retry`): network errors and
 //!   5xx back the file off and make the state Offline, 429 waits `Retry-After`, 401 waits for a
 //!   new sign-in. None of them is a Failed Synchronization.
+//! - A sign-out stops the run: no file and no call to the Instance starts after it began
+//!   ([`SyncControl::begin_sign_out`]; the run's client refuses with
+//!   [`InstanceError::SignedOut`]). The rows stay as they are.
 
 use super::control::{StartRefresh, SyncControl};
 use super::progress::{ProgressSink, ProgressTracker};
@@ -27,7 +30,10 @@ use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
 use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
-use crate::instance::{ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind};
+use crate::instance::{
+    ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind, UploadFile,
+    UploadResult, UploadTasks,
+};
 use crate::instance_settings;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
@@ -88,6 +94,88 @@ pub struct QueueContext {
     pub availability: FolderAvailability,
     pub progress: ProgressSink,
     pub control: SyncControl,
+    /// [`SyncControl::sign_outs`] when the run took its client; a later sign-out stops it.
+    pub sign_outs: u64,
+}
+
+impl QueueContext {
+    /// Whether a sign-out began since the run took its client.
+    fn signed_out(&self) -> bool {
+        self.control.signed_out_since(self.sign_outs)
+    }
+}
+
+/// The client of one run: refuses every call with [`InstanceError::SignedOut`] once a sign-out
+/// began, so nothing is sent with the old credentials from a run that was still working.
+struct StopsAtSignOut {
+    client: Arc<dyn InstanceClient>,
+    control: SyncControl,
+    sign_outs: u64,
+}
+
+impl StopsAtSignOut {
+    fn check(&self) -> Result<(), InstanceError> {
+        if self.control.signed_out_since(self.sign_outs) {
+            Err(InstanceError::SignedOut)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl InstanceClient for StopsAtSignOut {
+    fn capabilities(&self) -> Capabilities {
+        self.client.capabilities()
+    }
+
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        self.check()?;
+        self.client.refresh_capabilities().await
+    }
+
+    async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
+        self.check()?;
+        self.client.upload(file).await
+    }
+
+    async fn upload_version(
+        &self,
+        document_id: i64,
+        path: &std::path::Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.check()?;
+        self.client
+            .upload_version(document_id, path, filename, comment)
+            .await
+    }
+
+    fn upload_tasks(&self) -> Option<&dyn UploadTasks> {
+        self.client.upload_tasks().map(|_| self as &dyn UploadTasks)
+    }
+
+    async fn find_document_by_checksum(
+        &self,
+        checksum: &str,
+    ) -> Result<Option<i64>, InstanceError> {
+        self.check()?;
+        self.client.find_document_by_checksum(checksum).await
+    }
+}
+
+#[async_trait::async_trait]
+impl UploadTasks for StopsAtSignOut {
+    async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError> {
+        self.check()?;
+        match self.client.upload_tasks() {
+            Some(tasks) => tasks.upload_outcome(task_id).await,
+            None => Err(InstanceError::NotSupported(
+                "this Instance answers every upload at once".to_owned(),
+            )),
+        }
+    }
 }
 
 /// Counts of one run.
@@ -173,6 +261,11 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
     // A run that finds nothing due (every few seconds while idle) logs nothing.
     let mut started = false;
     loop {
+        if context.signed_out() {
+            progress.idle();
+            log::info!("Synchronization stopped by the sign-out: {summary}");
+            return Ok(RunOutcome::Interrupted(InstanceError::SignedOut, summary));
+        }
         if context.control.is_paused() || sync_state::get(pool).await?.paused {
             progress.idle();
             if started {
@@ -270,6 +363,7 @@ async fn run_block(
         while interruption.is_none()
             && database_error.is_none()
             && !context.control.is_paused()
+            && !context.signed_out()
             && running.len() < parallelism
         {
             let Some(file) = pending.next() else { break };
@@ -533,10 +627,17 @@ pub struct ServiceContext {
 }
 
 impl ServiceContext {
-    fn with_client(&self, client: Arc<dyn InstanceClient>) -> QueueContext {
+    /// The context of one run; `sign_outs` is [`SyncControl::sign_outs`] from before `client` was
+    /// taken.
+    fn with_client(&self, client: Arc<dyn InstanceClient>, sign_outs: u64) -> QueueContext {
         QueueContext {
             pool: self.pool.clone(),
-            client,
+            client: Arc::new(StopsAtSignOut {
+                client,
+                control: self.control.clone(),
+                sign_outs,
+            }),
+            sign_outs,
             hasher: self.hasher.clone(),
             cancellations: self.cancellations.clone(),
             availability: self.availability.clone(),
@@ -570,6 +671,11 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
                 (SyncStatus::Synchronizing, wait)
             }
             Some(Interruption::SignInRequired) => (SyncStatus::SignInRequired, IDLE_POLL),
+            // The sign-out sets the state shown; the next run finds no client.
+            Some(Interruption::SignedOut) => {
+                *offline_runs = 0;
+                (SyncStatus::Synchronized, IDLE_POLL)
+            }
             // Not an error that stops a run; nothing to wait for.
             None => (SyncStatus::Synchronized, IDLE_POLL),
         },
@@ -609,9 +715,11 @@ where
     Fut: Future<Output = Option<Arc<dyn InstanceClient>>>,
 {
     let status = &service.status;
-    if status.get() == SyncStatus::SignInRequired {
+    if status.get() == SyncStatus::SignInRequired || service.control.is_signing_out() {
         return IDLE_POLL;
     }
+    // Taken before the client, so a sign-out that begins in between stops this run.
+    let sign_outs = service.control.sign_outs();
     if service.control.is_paused() {
         // Companion Mode shows while paused too: resuming would not synchronize anything.
         let companion_mode = client_for().await.is_some()
@@ -632,7 +740,12 @@ where
     if due > 0 && status.get() != SyncStatus::Offline {
         status.set(SyncStatus::Synchronizing);
     }
-    match run_until_idle(&service.with_client(client)).await {
+    match run_until_idle(&service.with_client(client, sign_outs)).await {
+        Ok(RunOutcome::Interrupted(InstanceError::SignedOut, _)) => {
+            // `SyncEngine::sign_out` sets the state shown once the credentials are gone.
+            *offline_runs = 0;
+            IDLE_POLL
+        }
         Ok(outcome) => {
             let (mut next, wait) = after_run(&outcome, offline_runs);
             // A file counts as synchronized only once Paperless-ngx has stored it.
@@ -719,6 +832,7 @@ mod tests {
                 availability: self.availability.clone(),
                 progress: Arc::new(move |event| events.lock().unwrap().push(event)),
                 control: self.control.clone(),
+                sign_outs: self.control.sign_outs(),
             }
         }
 
@@ -785,6 +899,20 @@ mod tests {
         /// Starts the service with the fake as client.
         fn spawn_service(&self, status: SyncStatusBoard) -> tokio::task::JoinHandle<()> {
             self.spawn_service_after(status, StartRefresh::finished())
+        }
+
+        /// Starts the service with the fake as client while `signed_in` holds.
+        fn spawn_service_while(
+            &self,
+            status: SyncStatusBoard,
+            signed_in: Arc<std::sync::atomic::AtomicBool>,
+        ) -> tokio::task::JoinHandle<()> {
+            let client: Arc<dyn InstanceClient> = self.fake.clone();
+            tokio::spawn(run_service(self.service(status), move || {
+                let client = client.clone();
+                let signed_in = signed_in.load(std::sync::atomic::Ordering::SeqCst);
+                async move { signed_in.then_some(client) }
+            }))
         }
 
         /// Starts the service with the fake as client; its first run waits for `start`.
@@ -1099,6 +1227,112 @@ mod tests {
         let calls = fixture.fake.calls();
         run_until_idle(&fixture.context()).await.unwrap();
         assert_eq!(fixture.fake.calls(), calls);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_out_during_a_block_stops_it_and_sends_nothing_more() {
+        use crate::sync::SyncEngine;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let fixture =
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(30)))
+                .await;
+        fixture.add_many(40).await;
+        let status = SyncStatusBoard::default();
+        let engine = SyncEngine::from_parts(
+            fixture.pool.clone(),
+            fixture.control.clone(),
+            status.clone(),
+        );
+        let signed_in = Arc::new(AtomicBool::new(true));
+        let service = fixture.spawn_service_while(status.clone(), signed_in.clone());
+        wait_for("the first uploads", Duration::from_secs(5), || {
+            fixture.fake.call_count(CallKind::Upload) >= 3
+        })
+        .await;
+        assert_eq!(status.get(), SyncStatus::Synchronizing);
+
+        let fake = fixture.fake.clone();
+        engine
+            .sign_out(async {
+                // Running files have finished; while the credentials are removed nothing starts.
+                let calls = fake.calls().len();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(fake.calls().len(), calls, "a call during the sign-out");
+                signed_in.store(false, Ordering::SeqCst);
+            })
+            .await;
+
+        let calls = fixture.fake.calls().len();
+        let uploads = fixture.fake.call_count(CallKind::Upload);
+        assert!(uploads < 40, "the block was stopped: {uploads}");
+        assert_eq!(status.get(), SyncStatus::Synchronized);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            fixture.fake.calls().len(),
+            calls,
+            "a call after the sign-out"
+        );
+        assert_eq!(status.get(), SyncStatus::Synchronized);
+        // The files not sent stay as they were: pending, not failed, not charged an attempt.
+        let rows = fixture.rows().await;
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.state == LocalFileState::Synchronized)
+                .count(),
+            uploads
+        );
+        assert!(rows
+            .iter()
+            .filter(|row| row.state != LocalFileState::Synchronized)
+            .all(|row| row.state == LocalFileState::Pending
+                && row.attempts == 0
+                && row.failure_reason.is_none()));
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn the_client_of_a_run_refuses_every_call_after_a_sign_out() {
+        let fake = Arc::new(FakeInstance::ngx(10));
+        let control = SyncControl::default();
+        let client = StopsAtSignOut {
+            client: fake.clone(),
+            control: control.clone(),
+            sign_outs: control.sign_outs(),
+        };
+        assert_eq!(client.find_document_by_checksum("abc").await, Ok(None));
+        let _signing_out = control.begin_sign_out();
+        let calls = fake.calls();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.pdf");
+        fs::write(&path, b"scan").unwrap();
+        let file = UploadFile {
+            path: &path,
+            filename: "scan.pdf",
+            sha256: "abc",
+        };
+        assert_eq!(client.upload(&file).await, Err(InstanceError::SignedOut));
+        assert_eq!(
+            client.upload_version(1, &path, "scan.pdf", "comment").await,
+            Err(InstanceError::SignedOut)
+        );
+        assert_eq!(
+            client.find_document_by_checksum("abc").await,
+            Err(InstanceError::SignedOut)
+        );
+        assert_eq!(
+            client.refresh_capabilities().await,
+            Err(InstanceError::SignedOut)
+        );
+        let tasks = client
+            .upload_tasks()
+            .expect("Paperless-ngx answers with tasks");
+        assert_eq!(
+            tasks.upload_outcome("task-1").await,
+            Err(InstanceError::SignedOut)
+        );
+        assert_eq!(fake.calls(), calls, "nothing reached the Instance");
     }
 
     #[tokio::test]
@@ -1525,6 +1759,7 @@ mod tests {
                 availability: FolderAvailability::default(),
                 progress: Arc::new(|_| {}),
                 control: SyncControl::default(),
+                sign_outs: 0,
             };
             let pool = crate::db::open(&database).await.unwrap();
             instance_settings::store_kind(&pool, InstanceKind::PaperlessNgx, Some(api)).await;
@@ -2277,6 +2512,7 @@ mod tests {
                 availability: FolderAvailability::default(),
                 progress: Arc::new(|_| {}),
                 control,
+                sign_outs: 0,
             };
             for _ in 0..CRASHES {
                 let context = start(&pool, SyncControl::load(&pool).await.unwrap());

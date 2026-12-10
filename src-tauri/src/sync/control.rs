@@ -13,7 +13,7 @@
 
 use crate::db::sync_state;
 use sqlx::SqlitePool;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -72,6 +72,24 @@ struct Inner {
     running: AtomicUsize,
     /// Signalled when `running` drops to zero.
     idle: Notify,
+    /// Sign-outs since the app started; a run stops when it changes (see [`SyncControl::begin_sign_out`]).
+    sign_outs: AtomicU64,
+    /// Sign-outs in progress; no run starts meanwhile.
+    signing_out: AtomicUsize,
+}
+
+/// A sign-out in progress, until dropped (see [`SyncControl::begin_sign_out`]).
+pub struct SigningOut {
+    inner: Arc<Inner>,
+}
+
+impl Drop for SigningOut {
+    fn drop(&mut self) {
+        // Counted again, so a run that started while the credentials were removed stops too.
+        self.inner.sign_outs.fetch_add(1, Ordering::SeqCst);
+        self.inner.signing_out.fetch_sub(1, Ordering::SeqCst);
+        self.inner.wake.notify_one();
+    }
 }
 
 /// Counts one running Local File until dropped (see [`SyncControl::track_file`]).
@@ -120,6 +138,31 @@ impl SyncControl {
     /// Lets a waiting runner look for work now.
     pub fn wake(&self) {
         self.inner.wake.notify_one();
+    }
+
+    /// A sign-out begins: the running run stops (no new file or call starts) and no run starts
+    /// until the returned guard is dropped.
+    pub fn begin_sign_out(&self) -> SigningOut {
+        self.inner.signing_out.fetch_add(1, Ordering::SeqCst);
+        self.inner.sign_outs.fetch_add(1, Ordering::SeqCst);
+        SigningOut {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Whether a sign-out is in progress.
+    pub fn is_signing_out(&self) -> bool {
+        self.inner.signing_out.load(Ordering::SeqCst) > 0
+    }
+
+    /// The sign-outs so far; a run takes it before it takes its client.
+    pub fn sign_outs(&self) -> u64 {
+        self.inner.sign_outs.load(Ordering::SeqCst)
+    }
+
+    /// Whether a sign-out began since [`Self::sign_outs`] answered `seen`.
+    pub fn signed_out_since(&self, seen: u64) -> bool {
+        self.sign_outs() != seen
     }
 
     /// Marks a Local File as running until the returned guard is dropped.
@@ -257,5 +300,24 @@ mod tests {
     async fn start_refresh_that_does_not_finish_holds_back_only_until_the_timeout() {
         let start = StartRefresh::pending();
         assert!(!start.wait(Duration::from_secs(30)).await);
+    }
+
+    #[test]
+    fn a_sign_out_stops_runs_that_took_their_client_before_and_while_it_ran() {
+        let control = SyncControl::default();
+        let before = control.sign_outs();
+        assert!(!control.signed_out_since(before));
+
+        let signing_out = control.begin_sign_out();
+        assert!(control.is_signing_out());
+        assert!(control.signed_out_since(before));
+        // A run that took its client while the credentials were still being removed.
+        let during = control.sign_outs();
+
+        drop(signing_out);
+        assert!(!control.is_signing_out());
+        assert!(control.signed_out_since(during));
+        let after = control.sign_outs();
+        assert!(!control.signed_out_since(after));
     }
 }

@@ -353,7 +353,12 @@ async fn record_error(
     id: i64,
     error: InstanceError,
 ) -> Result<Processed, sqlx::Error> {
-    if error.is_transient() || matches!(error, InstanceError::Unauthorized { .. }) {
+    if error.is_transient()
+        || matches!(
+            error,
+            InstanceError::Unauthorized { .. } | InstanceError::SignedOut
+        )
+    {
         return Ok(Processed::Interrupted(error));
     }
     let reason = match error {

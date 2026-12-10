@@ -48,6 +48,9 @@ pub enum InstanceError {
         "Paperless-ngx does not accept the host name {host}: add it to PAPERLESS_ALLOWED_HOSTS"
     )]
     HostNotAllowed { host: String },
+    /// The Account was signed out while Synchronization ran: the call was not sent.
+    #[error("signed out: the call was not sent")]
+    SignedOut,
     /// Any other answer the client cannot use.
     #[error("{0}")]
     Other(String),

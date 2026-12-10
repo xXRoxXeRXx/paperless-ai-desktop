@@ -344,14 +344,18 @@ pub fn get_sync_status(app: AppHandle) -> SyncStatus {
     app.state::<SyncEngine>().status()
 }
 
-/// Signs out (also to cancel signing in to a different Account): revokes the API Key on a
+/// Signs out (also to cancel signing in to a different Account): stops the running
+/// Synchronization first (`SyncEngine::sign_out`), then revokes the API Key on a
 /// Paperless-AI Instance when it can be reached and removes it from the keyring. A Paperless-ngx
 /// Instance is not asked at all: it has no API to revoke a token. Watched Folders, Local Files
 /// and the binding stay.
 #[tauri::command]
 pub async fn sign_out(app: AppHandle) -> Result<(), String> {
     let session = app.state::<InstanceSession>().inner().clone();
-    session.sign_out().await.map_err(|error| error.to_string())
+    app.state::<SyncEngine>()
+        .sign_out(session.sign_out())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Signs in with username and password. Answers `twoFactor` when a code is needed.

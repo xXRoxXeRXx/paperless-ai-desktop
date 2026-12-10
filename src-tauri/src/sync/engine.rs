@@ -15,6 +15,9 @@ use crate::watched_folders::cancel::FolderCancellations;
 use sqlx::SqlitePool;
 use std::time::Duration;
 
+/// How long a sign-out waits for the Local Files being worked on (an upload already sent) to finish.
+pub const SIGN_OUT_WAIT: Duration = Duration::from_secs(10);
+
 /// Facade over `SyncControl`, `SyncStatusBoard` and the database pool. Cheap to clone.
 #[derive(Clone)]
 pub struct SyncEngine {
@@ -141,6 +144,29 @@ impl SyncEngine {
             self.control.wake();
         }
         cleared
+    }
+
+    /// Signs out with `sign_out` (revoke, remove the credentials, drop the cached client) after
+    /// stopping the running Synchronization: no new file or call to the Instance starts once this
+    /// is called, and running files get [`SIGN_OUT_WAIT`] to finish first. No run starts until
+    /// `sign_out` is done. The state shown becomes neutral (Synchronized, or Paused).
+    pub async fn sign_out<T>(&self, sign_out: impl std::future::Future<Output = T>) -> T {
+        let signing_out = self.control.begin_sign_out();
+        if !self.control.wait_until_idle(SIGN_OUT_WAIT).await {
+            log::warn!(
+                "sign-out: {} Local File(s) still running after {} s",
+                self.control.running_files(),
+                SIGN_OUT_WAIT.as_secs()
+            );
+        }
+        let result = sign_out.await;
+        drop(signing_out);
+        self.status.set(if self.control.is_paused() {
+            SyncStatus::Paused
+        } else {
+            SyncStatus::Synchronized
+        });
+        result
     }
 
     /// Lets a waiting runner look for work now.
