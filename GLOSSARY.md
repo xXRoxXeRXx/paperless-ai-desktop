@@ -51,7 +51,7 @@ A supported file in a Watched Folder, eligible to become a Document.
 _Avoid_: Document (before it is archived), scan, upload file
 
 **Linked Document**:
-The Document a Local File was brought into by Synchronization; for a Duplicate, the Document that already held its content. The client remembers this link for every synchronized Local File.
+The Document a Local File was brought into by Synchronization; for a Duplicate, the Document that already held its content. A Local File that changes keeps its Linked Document, even when the Instance already holds the new content in another Document. The client remembers this link for every synchronized Local File.
 _Avoid_: Remote file, uploaded document, server copy
 
 **Document Version**:

@@ -12,7 +12,7 @@
 //! The queue runner calls [`poll_due`] on each run, so pausing Synchronization stops polling too.
 //! The tasks are stored on the rows, so a restart resumes polling for every one of them.
 
-use super::process::{record_activity, record_outcome};
+use super::process::{linked_document, record_activity, record_outcome};
 use super::retry::Interruption;
 use super::Processed;
 use crate::db::{local_files, local_files::AwaitedUpload};
@@ -169,10 +169,7 @@ async fn settle_changed(
     upload: &AwaitedUpload,
     result: crate::instance::UploadResult,
 ) -> Result<Processed, sqlx::Error> {
-    let document_id = upload
-        .task_version_of
-        .or(result.document_id)
-        .or_else(|| result.document_ids.first().copied());
+    let document_id = linked_document(&result, upload.task_version_of);
     let (linked, uploaded, processed) = match result.status {
         UploadStatus::Rejected | UploadStatus::Failed => {
             let reason = result
@@ -327,6 +324,27 @@ mod tests {
                 "{processed:?}"
             );
             (self.row(file.id).await, hash)
+        }
+
+        /// Uploads changed content of `relative` as a Document Version of `document_id`;
+        /// Paperless-ngx answers with a task.
+        async fn upload_version(&self, relative: &str, content: &[u8], document_id: i64) {
+            let (file, hash) = self.add(relative, content).await;
+            let processed = process(
+                &self.pool,
+                self.fake.as_ref(),
+                &self.folder_path(),
+                &file,
+                &hash,
+                Action::UploadVersion(document_id),
+                &CancelToken::default(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(processed, Processed::AwaitingOutcome { .. }),
+                "{processed:?}"
+            );
         }
 
         /// Writes new content to `relative` and records it as the scanner does.
@@ -609,6 +627,80 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    fn sha256_hex(content: &[u8]) -> String {
+        format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(content))
+    }
+
+    /// Paperless-ngx 3.x deleting Duplicates, with `contract.pdf` synchronized as one Document and
+    /// `other.pdf` (content `signed`) as another. Answers the fixture and both Documents.
+    async fn two_documents_deleting_duplicates() -> (Fixture, i64, i64, i64) {
+        let fixture = Fixture::new(FakeInstance::ngx(10).with_delete_duplicates()).await;
+        let (contract, _) = fixture.upload("contract.pdf", b"draft").await;
+        fixture.upload("other.pdf", b"signed").await;
+        fixture.poll_after(FAST_POLL).await;
+        let documents = fixture.fake.documents();
+        assert_eq!(documents.len(), 2);
+        let linked = fixture.row(contract.id).await.linked_document_id.unwrap();
+        let other = documents.iter().find(|d| d.id != linked).unwrap().id;
+        (fixture, contract.id, linked, other)
+    }
+
+    #[tokio::test]
+    async fn a_document_version_answered_as_a_duplicate_keeps_its_linked_document() {
+        // The new content is another Document's, or the Linked Document's own first upload.
+        for (content, named_other) in [(&b"signed"[..], true), (&b"draft"[..], false)] {
+            let (fixture, contract, linked, other) = two_documents_deleting_duplicates().await;
+            fixture
+                .upload_version("contract.pdf", content, linked)
+                .await;
+
+            let polled = fixture.poll_after(FAST_POLL).await;
+
+            assert_eq!(
+                polled.outcomes,
+                vec![Processed::Duplicate {
+                    document_id: linked,
+                    uploaded: true,
+                    duplicate_copy: None,
+                }],
+                "other: {named_other}"
+            );
+            let row = fixture.row(contract).await;
+            assert_eq!(row.state, LocalFileState::Duplicate);
+            assert_eq!(row.linked_document_id, Some(linked), "not {other}");
+            assert_eq!(row.last_uploaded_sha256, Some(sha256_hex(content)));
+            assert_eq!(row.task_sha256, None);
+            assert_eq!(fixture.fake.document(linked).unwrap().versions, 1);
+            assert_eq!(fixture.fake.documents().len(), 2, "nothing stored");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_document_version_answered_as_a_duplicate_after_a_change_keeps_its_linked_document() {
+        let (fixture, contract, linked, other) = two_documents_deleting_duplicates().await;
+        fixture
+            .upload_version("contract.pdf", b"signed", linked)
+            .await;
+        // Changed again before the outcome arrives.
+        fixture.change("contract.pdf", b"signed and stamped").await;
+
+        let polled = fixture.poll_after(FAST_POLL).await;
+
+        assert_eq!(
+            polled.outcomes,
+            vec![Processed::Duplicate {
+                document_id: linked,
+                uploaded: true,
+                duplicate_copy: None,
+            }]
+        );
+        let row = fixture.row(contract).await;
+        assert_eq!(row.state, LocalFileState::Pending, "the new content is due");
+        assert_eq!(row.linked_document_id, Some(linked), "not {other}");
+        assert_eq!(row.last_uploaded_sha256, Some(sha256_hex(b"signed")));
+        assert_eq!(row.task_sha256, None);
     }
 
     #[test]

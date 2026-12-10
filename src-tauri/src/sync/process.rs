@@ -284,10 +284,15 @@ async fn record_upload(
     record_outcome(pool, id, sha256, result, version_of).await
 }
 
-/// The Document an answer links the Local File to: for a Document Version the Document it was
-/// added to (Paperless-ngx names the new version row instead), else the one the answer names. A
-/// file split at separator pages becomes several Documents: the first one is linked.
-fn linked_document(result: &UploadResult, version_of: Option<i64>) -> Option<i64> {
+/// The Document an answer links the Local File to, for every answer (also the outcome of a file
+/// that changed meanwhile):
+/// - A Document Version (`version_of`): always the Document it was uploaded to. When stored,
+///   Paperless-ngx names the new version row instead. When Paperless-ngx answers a Duplicate
+///   (`PAPERLESS_CONSUMER_DELETE_DUPLICATES`), the file keeps its Linked Document too, so later
+///   changes stay versions of it (ADR-0004).
+/// - Else the Document the answer names. A file split at separator pages becomes several
+///   Documents: the first one is linked.
+pub(crate) fn linked_document(result: &UploadResult, version_of: Option<i64>) -> Option<i64> {
     version_of
         .or(result.document_id)
         .or_else(|| result.document_ids.first().copied())
@@ -310,6 +315,11 @@ pub(crate) async fn record_outcome(
         }
         UploadStatus::Duplicate => match document_id {
             Some(document_id) => {
+                if let Some(named) = result.document_id.filter(|named| *named != document_id) {
+                    log::info!(
+                        "Document Version is a Duplicate of Document {named}; kept linked to Document {document_id}"
+                    );
+                }
                 local_files::mark_duplicate(
                     pool,
                     id,

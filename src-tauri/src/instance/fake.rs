@@ -159,6 +159,7 @@ enum TaskWork {
     Version {
         document_id: i64,
         filename: String,
+        checksums: Checksums,
     },
     Fail(String),
 }
@@ -176,6 +177,8 @@ struct State {
     session_mode: ArchiveMode,
     /// `Some(api_version)` for a Paperless-ngx Instance.
     ngx_api: Option<u32>,
+    /// Paperless-ngx 3.x with `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`.
+    delete_duplicates: bool,
     /// Paperless-ngx: the API version the client agreed on when it last asked. It stays when the
     /// server is upgraded ([`FakeInstance::upgrade_ngx`]) until
     /// [`InstanceClient::refresh_capabilities`] or `connect` asks again, like the real client.
@@ -230,6 +233,7 @@ impl FakeInstance {
             state: Mutex::new(State {
                 session_mode: ArchiveMode::Builtin,
                 ngx_api: None,
+                delete_duplicates: false,
                 agreed_ngx_api: None,
                 tasks: BTreeMap::new(),
                 next_task: 1,
@@ -294,6 +298,14 @@ impl FakeInstance {
         assert!(state.ngx_api.is_some(), "not a Paperless-ngx Instance");
         state.ngx_api = Some(api_version);
         state.version = if api_version >= 10 { "3.0.0" } else { "2.16.0" }.to_owned();
+    }
+
+    /// Paperless-ngx 3.x with `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`: an upload or a Document
+    /// Version whose content a Document already holds (its first upload) fails as a Duplicate of
+    /// it; nothing is stored and there is no Duplicate Copy.
+    pub fn with_delete_duplicates(mut self) -> Self {
+        self.state_mut().delete_duplicates = true;
+        self
     }
 
     /// Paperless-ngx: each task answers `Pending` to the first `polls` calls of `upload_outcome`.
@@ -647,6 +659,10 @@ impl State {
                         status: UploadStatus::Duplicate,
                         ..stored(existing)
                     },
+                    Some(existing) if self.delete_duplicates => UploadResult {
+                        status: UploadStatus::Duplicate,
+                        ..stored(existing)
+                    },
                     // 3.x keeps a Duplicate Copy and flags it.
                     Some(existing) => {
                         let copy = self.create_document(filename, &checksums);
@@ -665,7 +681,18 @@ impl State {
             TaskWork::Version {
                 document_id,
                 filename,
+                checksums,
             } => {
+                // Paperless-ngx checks versions for Duplicates too; it keeps them unless told to
+                // delete them.
+                if self.delete_duplicates {
+                    if let Some(existing) = self.find_by_ngx_checksum(&checksums.sha256) {
+                        return UploadResult {
+                            status: UploadStatus::Duplicate,
+                            ..stored(existing)
+                        };
+                    }
+                }
                 let modified = self.tick();
                 // As in Paperless-ngx 3.x, the outcome names the new version row (its own id, not
                 // a Document of its own), not the Document the version was added to.
@@ -1109,13 +1136,15 @@ impl FakeInstance {
             return Err(InstanceError::NotFound);
         }
         state.check_file_type(filename)?;
-        let sha256 = read_checksums(path)?.sha256;
+        let checksums = read_checksums(path)?;
         if state.ngx_api.is_some() {
             return Ok(state.start_task(TaskWork::Version {
                 document_id,
                 filename: filename.to_owned(),
+                checksums,
             }));
         }
+        let sha256 = checksums.sha256;
         let modified = state.tick();
         let document = state
             .documents
