@@ -16,6 +16,7 @@ import {
   loadLicenseList,
   REPOSITORY_URL,
 } from "./about-controller.svelte";
+import { InstanceController } from "../instance/instance-controller.svelte";
 import { UpdateController } from "../update/update-controller.svelte";
 import InfoView from "./InfoView.svelte";
 import SettingsView from "./SettingsView.svelte";
@@ -37,47 +38,20 @@ function signedInFake(initial: ConstructorParameters<typeof FakeDesktopAdapter>[
 }
 
 describe("AboutController", () => {
-  it("reads the app version and the Instance's mode and version", async () => {
+  it("reads the app version", async () => {
     const about = new AboutController(signedInFake());
     expect(about.loaded).toBe(false);
     await about.load();
     expect(about.appVersion).toBe("0.1.0");
-    expect(about.instance).toEqual({ kind: null, archiveMode: "builtin", version: "4.9.2", tikaEnabled: false });
     expect(about.loaded).toBe(true);
   });
 
-  it("stores the Tika setting, which rescans every Watched Folder", async () => {
-    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" });
-    const about = new AboutController(fake);
-    await about.load();
-
-    await about.setTikaEnabled(true);
-
-    expect(about.instance?.tikaEnabled).toBe(true);
-    expect(fake.state.tikaEnabled).toBe(true);
-    expect(fake.state.rescans).toBe(1);
-    expect(about.tikaSaveFailed).toBe(false);
-  });
-
-  it("puts the Tika switch back when the setting cannot be stored", async () => {
-    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null });
-    fake.setTikaEnabled = () => Promise.reject(new Error("database locked"));
-    const about = new AboutController(fake);
-    await about.load();
-
-    await about.setTikaEnabled(true);
-
-    expect(about.instance?.tikaEnabled).toBe(false);
-    expect(about.tikaSaveFailed).toBe(true);
-  });
-
-  it("keeps the other version when one cannot be read", async () => {
+  it("shows an app version that cannot be read as unknown", async () => {
     const fake = signedInFake();
-    fake.getInstanceInfo = () => Promise.reject(new Error("database locked"));
+    fake.getAppVersion = () => Promise.reject(new Error("no backend"));
     const about = new AboutController(fake);
     await about.load();
-    expect(about.appVersion).toBe("0.1.0");
-    expect(about.instance).toBeNull();
+    expect(about.appVersion).toBeNull();
     expect(about.loaded).toBe(true);
   });
 
@@ -174,15 +148,15 @@ describe("Settings account and Info", () => {
     fake.state.preferences.language = get(locale) === "de" ? "de" : "en";
     const controller = new SettingsController(fake, document.createElement("html"));
     await controller.load();
-    const about = new AboutController(fake, async () => licenses);
+    const instance = new InstanceController(fake);
     const onSignOut = vi.fn();
     const updates = new UpdateController(fake);
-    render(SettingsView, { controller, about, updates, account, signingOut, onSignOut });
-    return { about, onSignOut };
+    render(SettingsView, { controller, instance, updates, account, signingOut, onSignOut });
+    return { instance, onSignOut };
   }
 
   function renderInfo(fake: FakeDesktopAdapter, licenses: LicenseList = LICENSES) {
-    render(InfoView, { about: new AboutController(fake, async () => licenses) });
+    render(InfoView, { about: new AboutController(fake, async () => licenses), instance: new InstanceController(fake) });
   }
 
   it("shows the Account with Instance, archive mode and user, and signs out", async () => {
@@ -347,7 +321,7 @@ describe("Settings account and Info", () => {
     const updates = new UpdateController(fake);
     await updates.check();
     updates.later();
-    render(SettingsView, { controller, about: new AboutController(fake), updates, account: ACCOUNT });
+    render(SettingsView, { controller, instance: new InstanceController(fake), updates, account: ACCOUNT });
     expect(screen.getByTestId("settings-updates-status")).toHaveTextContent("Version 0.2.0 ist verfügbar.");
     await fireEvent.click(screen.getByRole("button", { name: de.settings_updates_show }));
     expect(updates.dialogOpen).toBe(true);

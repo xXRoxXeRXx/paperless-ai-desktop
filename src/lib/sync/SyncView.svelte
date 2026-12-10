@@ -1,9 +1,11 @@
 <script lang="ts">
   import LockOpen from "lucide-svelte/icons/lock-open";
+  import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import WatchedFoldersSection from "../folders/WatchedFoldersSection.svelte";
   import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
   import ProblemsSection from "../problems/ProblemsSection.svelte";
+  import type { InstanceController } from "../instance/instance-controller.svelte";
   import type { ProblemsController } from "../problems/problems-controller.svelte";
   import type { Account } from "../tauri/desktop-adapter";
   import SyncStatusPanel from "./SyncStatusPanel.svelte";
@@ -12,16 +14,21 @@
   let {
     account,
     folders,
+    instance,
     syncStatus,
     problems,
     onSignInAgain,
   }: {
     account: Account;
     folders: WatchedFoldersController;
+    instance: InstanceController;
     syncStatus: SyncStatusController;
     problems: ProblemsController;
     onSignInAgain?: () => void;
   } = $props();
+
+  // The kind, archive mode and version are read each time the page opens.
+  onMount(() => void instance.load());
 
   const encrypted = $derived(!account.instanceUrl.toLowerCase().startsWith("http://"));
 </script>
@@ -35,16 +42,16 @@
         {account.instanceUrl}
       </p>
       <div class="flex flex-wrap gap-1.5">
-        {#if syncStatus.instanceKind === "paperlessNgx"}
+        {#if instance.info?.kind === "paperlessNgx"}
           <span
             class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
             data-testid="account-mode"
           >
-            {syncStatus.instanceVersion
-              ? $_("main_kind_ngx", { values: { version: syncStatus.instanceVersion } })
+            {instance.info.version
+              ? $_("main_kind_ngx", { values: { version: instance.info.version } })
               : $_("main_kind_ngx_unknown")}
           </span>
-        {:else if syncStatus.archiveMode === "builtin"}
+        {:else if instance.info?.archiveMode === "builtin"}
           <span
             class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
             data-testid="account-mode"

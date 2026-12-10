@@ -1,4 +1,4 @@
-import type { ArchiveMode, DesktopAdapter, InstanceKind, SyncProgress, SyncStatus } from "../tauri/desktop-adapter";
+import type { DesktopAdapter, SyncProgress, SyncStatus } from "../tauri/desktop-adapter";
 
 /** What the status header shows. */
 export type StatusView =
@@ -24,10 +24,6 @@ export type StatusView =
  */
 export class SyncStatusController {
   status = $state<SyncStatus | null>(null);
-  archiveMode = $state<ArchiveMode | null>(null);
-  /** The kind and version of the signed-in Instance, as last read; `null` when unknown. */
-  instanceKind = $state<InstanceKind | null>(null);
-  instanceVersion = $state<string | null>(null);
   progress = $state<SyncProgress | null>(null);
   /** Pause or resume is running. */
   toggling = $state(false);
@@ -66,16 +62,12 @@ export class SyncStatusController {
   }
 
   async load(): Promise<void> {
-    const [status, instance] = await Promise.allSettled([
-      this.#adapter.getSyncStatus(),
-      this.#adapter.getInstanceInfo(),
-    ]);
-    // An event that arrived meanwhile is newer than the answer.
-    if (status.status === "fulfilled" && this.status === null) this.status = status.value;
-    if (instance.status === "fulfilled") {
-      this.archiveMode = instance.value.archiveMode;
-      this.instanceKind = instance.value.kind;
-      this.instanceVersion = instance.value.version;
+    try {
+      const status = await this.#adapter.getSyncStatus();
+      // An event that arrived meanwhile is newer than the answer.
+      if (this.status === null) this.status = status;
+    } catch {
+      // Shown as synchronized below; the next event corrects it.
     }
     if (this.status === null) this.status = "synchronized";
   }

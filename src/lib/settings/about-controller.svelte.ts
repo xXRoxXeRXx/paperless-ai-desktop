@@ -1,4 +1,4 @@
-import type { DesktopAdapter, InstanceInfo } from "../tauri/desktop-adapter";
+import type { DesktopAdapter } from "../tauri/desktop-adapter";
 
 /** The app's source repository; the backend opens the same address (`Cargo.toml` `repository`). */
 export const REPOSITORY_URL = "https://github.com/xXRoxXeRXx/paperless-ai-desktop";
@@ -36,21 +36,15 @@ export function displayUrl(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
-/**
- * Settings → About: the app version, the Paperless-AI version of the Instance, the repository, the
- * log folder and the open-source licences.
- */
+/** Info: the app version, the repository and the open-source licences. */
 export class AboutController {
   appVersion = $state<string | null>(null);
-  instance = $state<InstanceInfo | null>(null);
   loaded = $state(false);
   openFailed = $state(false);
-  logFolderFailed = $state(false);
   licenses = $state<LicenseList | null>(null);
   licensesOpen = $state(false);
   licensesFailed = $state(false);
   licenseQuery = $state("");
-  tikaSaveFailed = $state(false);
 
   readonly #adapter: DesktopAdapter;
   readonly #loadLicenses: () => Promise<LicenseList>;
@@ -60,29 +54,14 @@ export class AboutController {
     this.#loadLicenses = loadLicenses;
   }
 
-  /** Reads both versions; one that cannot be read stays `null` and shows as unknown. */
+  /** Reads the app version; when it cannot be read it stays `null` and shows as unknown. */
   async load(): Promise<void> {
-    const [app, instance] = await Promise.allSettled([this.#adapter.getAppVersion(), this.#adapter.getInstanceInfo()]);
-    this.appVersion = app.status === "fulfilled" ? app.value : null;
-    this.instance = instance.status === "fulfilled" ? instance.value : null;
-    this.loaded = true;
-  }
-
-  /**
-   * Paperless-ngx: "Tika is enabled in Paperless-ngx". Shown at once; when it cannot be stored, the
-   * switch goes back and `tikaSaveFailed` says so.
-   */
-  async setTikaEnabled(enabled: boolean): Promise<void> {
-    const instance = this.instance;
-    if (!instance) return;
-    this.tikaSaveFailed = false;
-    this.instance = { ...instance, tikaEnabled: enabled };
     try {
-      await this.#adapter.setTikaEnabled(enabled);
+      this.appVersion = await this.#adapter.getAppVersion();
     } catch {
-      if (this.instance) this.instance = { ...this.instance, tikaEnabled: !enabled };
-      this.tikaSaveFailed = true;
+      this.appVersion = null;
     }
+    this.loaded = true;
   }
 
   async openRepository(): Promise<void> {
@@ -91,15 +70,6 @@ export class AboutController {
       await this.#adapter.openRepository();
     } catch {
       this.openFailed = true;
-    }
-  }
-
-  async openLogFolder(): Promise<void> {
-    this.logFolderFailed = false;
-    try {
-      await this.#adapter.openLogFolder();
-    } catch {
-      this.logFolderFailed = true;
     }
   }
 

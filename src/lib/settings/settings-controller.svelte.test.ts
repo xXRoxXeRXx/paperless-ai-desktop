@@ -6,7 +6,7 @@ import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { UpdateController } from "../update/update-controller.svelte";
-import { AboutController } from "./about-controller.svelte";
+import { InstanceController } from "../instance/instance-controller.svelte";
 import { applyAppearance, DEFAULT_PREFERENCES, effectiveTheme } from "./preferences";
 import SettingsView from "./SettingsView.svelte";
 import { SettingsController, uiLocaleFor } from "./settings-controller.svelte";
@@ -171,10 +171,10 @@ describe("SettingsView", () => {
     const element = root();
     const controller = new SettingsController(fake, element);
     await controller.load();
-    const about = new AboutController(fake, async () => ({ rust: [], npm: [] }));
+    const instance = new InstanceController(fake);
     const account = { kind: "paperlessAi" as const, instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
     const updates = new UpdateController(fake);
-    render(SettingsView, { controller, about, updates, account });
+    render(SettingsView, { controller, instance, updates, account });
     return { element, controller };
   }
 

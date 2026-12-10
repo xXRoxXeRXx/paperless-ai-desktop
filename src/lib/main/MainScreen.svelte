@@ -2,8 +2,10 @@
   import { _ } from "svelte-i18n";
   import LogsView from "../activity/LogsView.svelte";
   import type { ActivityController } from "../activity/activity-controller.svelte";
+  import type { LogsController } from "../activity/logs-controller.svelte";
   import logo from "../assets/logo.png";
   import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
+  import type { InstanceController } from "../instance/instance-controller.svelte";
   import type { ProblemsController } from "../problems/problems-controller.svelte";
   import type { AboutController } from "../settings/about-controller.svelte";
   import InfoView from "../settings/InfoView.svelte";
@@ -18,9 +20,11 @@
   let {
     account,
     folders,
+    instance,
     syncStatus,
     problems,
     activity,
+    logs,
     settings,
     about,
     updates,
@@ -30,9 +34,11 @@
   }: {
     account: Account;
     folders: WatchedFoldersController;
+    instance: InstanceController;
     syncStatus: SyncStatusController;
     problems: ProblemsController;
     activity: ActivityController;
+    logs: LogsController;
     settings: SettingsController;
     about: AboutController;
     updates: UpdateController;
@@ -111,13 +117,13 @@
     <main bind:this={content} class="min-h-0 flex-1 overflow-y-auto px-8 pt-2 pb-10">
       <div class="mx-auto w-full max-w-[760px]">
         {#if view === "sync"}
-          <SyncView {account} {folders} {syncStatus} {problems} onSignInAgain={() => onSignOut?.()} />
+          <SyncView {account} {folders} {instance} {syncStatus} {problems} onSignInAgain={() => onSignOut?.()} />
         {:else if view === "logs"}
-          <LogsView {activity} {about} instanceKind={account.kind} />
+          <LogsView {activity} {logs} instanceKind={account.kind} />
         {:else if view === "settings"}
-          <SettingsView controller={settings} {about} {updates} {account} {signingOut} {onSignOut} />
+          <SettingsView controller={settings} {instance} {updates} {account} {signingOut} {onSignOut} />
         {:else}
-          <InfoView {about} />
+          <InfoView {about} {instance} />
         {/if}
       </div>
     </main>

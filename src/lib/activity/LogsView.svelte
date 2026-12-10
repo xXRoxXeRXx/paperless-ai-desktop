@@ -2,16 +2,16 @@
   import CircleX from "lucide-svelte/icons/circle-x";
   import FolderOpen from "lucide-svelte/icons/folder-open";
   import { _ } from "svelte-i18n";
-  import type { AboutController } from "../settings/about-controller.svelte";
-  import type { InstanceKind } from "../tauri/desktop-adapter";
+    import type { InstanceKind } from "../tauri/desktop-adapter";
   import ActivitySection from "./ActivitySection.svelte";
   import type { ActivityController } from "./activity-controller.svelte";
+  import type { LogsController } from "./logs-controller.svelte";
 
   let {
     activity,
-    about,
+    logs,
     instanceKind,
-  }: { activity: ActivityController; about: AboutController; instanceKind: InstanceKind } = $props();
+  }: { activity: ActivityController; logs: LogsController; instanceKind: InstanceKind } = $props();
 </script>
 
 <!-- Logs: the Activity of the Synchronization, and the application log files on disk. -->
@@ -22,13 +22,13 @@
         <h2 id="logs-files" class="text-[0.88rem] font-medium text-fg">{$_("logs_files")}</h2>
         <p class="hint mt-0.5">{$_("logs_files_hint")}</p>
       </div>
-      <button class="btn btn-secondary" type="button" onclick={() => about.openLogFolder()} data-testid="logs-open-folder">
+      <button class="btn btn-secondary" type="button" onclick={() => logs.openFolder()} data-testid="logs-open-folder">
         <FolderOpen class="size-4" aria-hidden="true" />
         {$_("logs_files_open")}
       </button>
     </div>
   </section>
-  {#if about.logFolderFailed}
+  {#if logs.folderFailed}
     <div class="alert alert-danger mt-3" role="alert" data-testid="logs-folder-failed">
       <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <div class="min-w-0 flex-1 font-medium text-fg">{$_("logs_files_failed")}</div>

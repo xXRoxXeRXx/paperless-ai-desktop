@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ActivityController } from "#lib/activity/activity-controller.svelte.ts";
+  import { LogsController } from "#lib/activity/logs-controller.svelte.ts";
   import AccountChangeDialog from "#lib/app/AccountChangeDialog.svelte";
   import { AppController } from "#lib/app/app-controller.svelte.ts";
   import ConnectScreen from "#lib/connect/ConnectScreen.svelte";
   import { ConnectController } from "#lib/connect/connect-controller.svelte.ts";
   import { SignInController } from "#lib/connect/sign-in-controller.svelte.ts";
   import { WatchedFoldersController } from "#lib/folders/watched-folders-controller.svelte.ts";
+  import { InstanceController } from "#lib/instance/instance-controller.svelte.ts";
   import MainScreen from "#lib/main/MainScreen.svelte";
   import { ProblemsController } from "#lib/problems/problems-controller.svelte.ts";
   import { AboutController } from "#lib/settings/about-controller.svelte.ts";
@@ -20,13 +22,20 @@
   const connect = new ConnectController(desktopAdapter);
   const signIn = new SignInController(desktopAdapter, (status) => app.apply(status));
   const folders = new WatchedFoldersController(desktopAdapter);
+  const instance = new InstanceController(desktopAdapter);
   const syncStatus = new SyncStatusController(desktopAdapter);
   // Retried files move from "failed" to "pending" in the folder counts.
   const problems = new ProblemsController(desktopAdapter, () => void folders.load());
   const activity = new ActivityController(desktopAdapter);
+  const logs = new LogsController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
+
+  // Signed out: a later sign-in must not show this Instance until its own is read.
+  $effect(() => {
+    if (!app.account) instance.forget();
+  });
 
   onMount(() => {
     let stopped = false;
@@ -51,9 +60,11 @@
   <MainScreen
     account={app.account}
     {folders}
+    {instance}
     {syncStatus}
     {problems}
     {activity}
+    {logs}
     {settings}
     {about}
     {updates}

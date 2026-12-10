@@ -5,13 +5,17 @@
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import logo from "../assets/logo.png";
+  import type { InstanceController } from "../instance/instance-controller.svelte";
   import { type AboutController, displayUrl, REPOSITORY_URL } from "./about-controller.svelte";
   import LicenseList from "./LicenseList.svelte";
 
-  let { about }: { about: AboutController } = $props();
+  let { about, instance }: { about: AboutController; instance: InstanceController } = $props();
 
   // Versions are read each time the page opens.
-  onMount(() => void about.load());
+  onMount(() => {
+    void about.load();
+    void instance.load();
+  });
 
   const row = "grid gap-1 px-4 py-3 sm:grid-cols-[180px_1fr] sm:items-center sm:gap-4";
   const term = "text-[0.83rem] text-muted";
@@ -46,7 +50,7 @@
       <div class={row}>
         <dt class={term}>{$_("settings_about_instance_version")}</dt>
         <dd class="{value} font-mono tabular-nums" data-testid="settings-instance-version">
-          {about.loaded ? (about.instance?.version ?? $_("settings_about_unknown")) : "…"}
+          {instance.loaded ? (instance.info?.version ?? $_("settings_about_unknown")) : "…"}
         </dd>
       </div>
       <div class={row}>

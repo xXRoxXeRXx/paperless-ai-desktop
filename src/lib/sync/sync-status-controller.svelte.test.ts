@@ -13,13 +13,12 @@ async function watched(fake = new FakeDesktopAdapter()) {
 }
 
 describe("SyncStatusController", () => {
-  it("is loading until the status is read, then shows it with the archive mode", async () => {
-    const fake = new FakeDesktopAdapter({ syncStatus: "offline", archiveMode: "paperless" });
+  it("is loading until the status is read, then shows it", async () => {
+    const fake = new FakeDesktopAdapter({ syncStatus: "offline" });
     const controller = new SyncStatusController(fake);
     expect(controller.view).toEqual({ kind: "loading" });
     await controller.load();
     expect(controller.view).toEqual({ kind: "offline" });
-    expect(controller.archiveMode).toBe("paperless");
   });
 
   it("shows n of m, the current file, the rate and the remaining count from progress events", async () => {

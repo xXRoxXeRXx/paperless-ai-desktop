@@ -5,6 +5,8 @@ import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
 import { ActivityController } from "../activity/activity-controller.svelte";
+import { LogsController } from "../activity/logs-controller.svelte";
+import { InstanceController } from "../instance/instance-controller.svelte";
 import { ProblemsController } from "../problems/problems-controller.svelte";
 import { SyncStatusController } from "../sync/sync-status-controller.svelte";
 import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
@@ -16,10 +18,12 @@ import MainScreen from "./MainScreen.svelte";
 const account = { kind: "paperlessAi" as const, instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob" };
 const folders = () => new WatchedFoldersController(new FakeDesktopAdapter());
 const syncStatus = (fake = new FakeDesktopAdapter()) => new SyncStatusController(fake);
+const instance = (fake = new FakeDesktopAdapter()) => new InstanceController(fake);
 const problems = (fake = new FakeDesktopAdapter()) => new ProblemsController(fake);
 const activity = (fake = new FakeDesktopAdapter()) => new ActivityController(fake);
 /** The controllers only Settings, Logs and Info read; every test gets fresh ones. */
 const app = (fake = new FakeDesktopAdapter()) => ({
+  logs: new LogsController(fake),
   settings: new SettingsController(fake, document.createElement("html")),
   about: new AboutController(fake, async () => ({ rust: [], npm: [] })),
   updates: new UpdateController(fake),
@@ -28,7 +32,7 @@ const app = (fake = new FakeDesktopAdapter()) => ({
 describe("MainScreen", () => {
   it("shows the Account's name and Instance URL", async () => {
     await locale.set("en");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
     expect(screen.getByTestId("account-name")).toHaveTextContent("bob");
     expect(screen.getByTestId("account-instance")).toHaveTextContent("https://paperless.example.com");
     expect(screen.getByText(en.main_signed_in_as)).toBeInTheDocument();
@@ -37,7 +41,7 @@ describe("MainScreen", () => {
   it("signs out from Settings", async () => {
     await locale.set("en");
     const onSignOut = vi.fn();
-    const props = { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app(), onSignOut, initialView: "settings" as const };
+    const props = { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app(), onSignOut, initialView: "settings" as const };
     const { rerender } = render(MainScreen, props);
     await fireEvent.click(screen.getByRole("button", { name: en.main_sign_out }));
     expect(onSignOut).toHaveBeenCalledOnce();
@@ -48,20 +52,20 @@ describe("MainScreen", () => {
 
   it("shows the Watched Folders section", async () => {
     await locale.set("en");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
     expect(screen.getByRole("heading", { name: en.folders_title })).toBeInTheDocument();
     expect(await screen.findByTestId("folders-empty")).toBeInTheDocument();
   });
 
   it("speaks German", async () => {
     await locale.set("de");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
     expect(screen.getByText(de.main_signed_in_as)).toBeInTheDocument();
   });
 
   it("opens each view from the sidebar and titles the page with its label", async () => {
     await locale.set("en");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
     const nav = within(screen.getByRole("navigation", { name: en.nav_label }));
     expect(nav.getAllByRole("button").map((button) => button.textContent?.trim())).toEqual([
       en.nav_sync,
@@ -89,7 +93,7 @@ describe("MainScreen", () => {
 
   it("names the views in German", async () => {
     await locale.set("de");
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app() });
     const nav = within(screen.getByRole("navigation", { name: de.nav_label }));
     expect(nav.getAllByRole("button").map((button) => button.textContent?.trim())).toEqual([
       de.nav_sync,
@@ -102,7 +106,7 @@ describe("MainScreen", () => {
   it("opens the log folder from Logs and says when it could not", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter();
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app(fake), initialView: "logs" });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(), activity: activity(), ...app(fake), initialView: "logs" });
     await fireEvent.click(screen.getByRole("button", { name: en.logs_files_open }));
     expect(fake.state.logFolderOpened).toBe(1);
 
@@ -117,6 +121,7 @@ describe("MainScreen", () => {
     render(MainScreen, {
       account,
       folders: folders(),
+      instance: instance(),
       syncStatus: syncStatus(),
       problems: problems(),
       activity: activity(fake),
@@ -130,7 +135,7 @@ describe("MainScreen", () => {
   it("shows the Problems section only while there are Failed Synchronizations", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS });
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(), problems: problems(fake), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(), syncStatus: syncStatus(), problems: problems(fake), activity: activity(), ...app() });
     expect(await screen.findByRole("heading", { name: /Problems/ })).toBeInTheDocument();
     expect(screen.getAllByTestId("failed-synchronization")).toHaveLength(2);
   });
@@ -138,7 +143,7 @@ describe("MainScreen", () => {
   it("names the archive mode and warns about http://", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ archiveMode: "builtin" });
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
     expect(await screen.findByTestId("account-mode")).toHaveTextContent(en.main_mode_builtin);
     expect(screen.queryByTestId("account-not-encrypted")).not.toBeInTheDocument();
   });
@@ -147,7 +152,7 @@ describe("MainScreen", () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ instanceKind: "paperlessNgx", instanceVersion: "2.16.3" });
     const ngx = { ...account, kind: "paperlessNgx" as const, instanceUrl: "https://ngx2.example" };
-    render(MainScreen, { account: ngx, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account: ngx, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
     expect(await screen.findByTestId("account-mode")).toHaveTextContent("Paperless-ngx 2.16.3");
     expect(screen.getByTestId("account-instance")).toHaveTextContent("https://ngx2.example");
   });
@@ -156,7 +161,7 @@ describe("MainScreen", () => {
     await locale.set("de");
     const fake = new FakeDesktopAdapter({ archiveMode: "builtin" });
     const plain = { ...account, instanceUrl: "http://192.168.1.20:3000" };
-    render(MainScreen, { account: plain, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account: plain, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
     expect(await screen.findByTestId("account-mode")).toHaveTextContent(de.main_mode_builtin);
     expect(screen.getByTestId("account-not-encrypted")).toHaveTextContent(de.connect_not_encrypted);
   });
@@ -164,7 +169,7 @@ describe("MainScreen", () => {
 
 describe("SyncStatusPanel in the header", () => {
   const renderWith = async (fake: FakeDesktopAdapter, onSignOut = vi.fn()) => {
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app(), onSignOut });
+    render(MainScreen, { account, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app(), onSignOut });
     await screen.findByText(en.status_synchronized);
     return onSignOut;
   };
@@ -216,7 +221,7 @@ describe("SyncStatusPanel in the header", () => {
   it("speaks German while running", async () => {
     await locale.set("de");
     const fake = new FakeDesktopAdapter();
-    render(MainScreen, { account, folders: folders(), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
+    render(MainScreen, { account, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app() });
     await screen.findByText(de.status_synchronized);
     fake.setSyncStatus("synchronizing");
     fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, bytesPerSecond: 2_500 });

@@ -8,9 +8,9 @@
   import Sun from "lucide-svelte/icons/sun";
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
+  import type { InstanceController } from "../instance/instance-controller.svelte";
   import type { Account, AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
   import type { UpdateController } from "../update/update-controller.svelte";
-  import type { AboutController } from "./about-controller.svelte";
   import SignOutDialog from "./SignOutDialog.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, MAX_PARALLELISM, MIN_PARALLELISM, THEME_OPTIONS } from "./preferences";
@@ -18,14 +18,14 @@
 
   let {
     controller,
-    about,
+    instance,
     updates,
     account,
     signingOut = false,
     onSignOut,
   }: {
     controller: SettingsController;
-    about: AboutController;
+    instance: InstanceController;
     updates: UpdateController;
     account: Account;
     signingOut?: boolean;
@@ -33,9 +33,9 @@
   } = $props();
 
   // The archive mode is read each time the page opens.
-  onMount(() => void about.load());
+  onMount(() => void instance.load());
 
-  const archiveMode = $derived(about.instance?.archiveMode ?? null);
+  const archiveMode = $derived(instance.info?.archiveMode ?? null);
 
   /** Signing out of Paperless-ngx asks first: its API Token stays valid there. */
   let confirmingSignOut = $state(false);
@@ -49,7 +49,7 @@
     confirmingSignOut = false;
     onSignOut?.();
   }
-  const ngxVersion = $derived(about.instance?.kind === "paperlessNgx" ? (about.instance.version ?? "") : null);
+  const ngxVersion = $derived(instance.info?.kind === "paperlessNgx" ? (instance.info.version ?? "") : null);
 
   const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
   const parallelismOptions = Array.from(
@@ -101,7 +101,7 @@
             {$_(account.kind === "paperlessNgx" ? "settings_account_archive" : "settings_account_mode")}
           </dt>
           <dd class={value} data-testid="settings-account-mode">
-            {#if !about.loaded}
+            {#if !instance.loaded}
               <span class="text-faint">…</span>
             {:else if ngxVersion !== null}
               <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
@@ -117,16 +117,16 @@
           </dd>
         </div>
       </dl>
-      {#if about.instance?.kind === "paperlessNgx"}
+      {#if instance.info?.kind === "paperlessNgx"}
         <SwitchRow
           class="border-t border-border"
           id="settings-tika"
           title={$_("settings_tika")}
           hint={$_("settings_tika_hint")}
-          checked={about.instance.tikaEnabled}
-          onChange={(checked) => about.setTikaEnabled(checked)}
+          checked={instance.info.tikaEnabled}
+          onChange={(checked) => instance.setTikaEnabled(checked)}
         />
-        {#if about.tikaSaveFailed}
+        {#if instance.tikaSaveFailed}
           <div class="alert alert-danger mx-4 mb-4" role="alert" data-testid="settings-tika-failed">
             <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <div class="min-w-0 flex-1 font-medium text-fg">{$_("settings_tika_failed")}</div>
