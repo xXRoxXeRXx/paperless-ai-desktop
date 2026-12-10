@@ -176,6 +176,10 @@ struct State {
     session_mode: ArchiveMode,
     /// `Some(api_version)` for a Paperless-ngx Instance.
     ngx_api: Option<u32>,
+    /// Paperless-ngx: the API version the client agreed on when it last asked. It stays when the
+    /// server is upgraded ([`FakeInstance::upgrade_ngx`]) until
+    /// [`InstanceClient::refresh_capabilities`] or `connect` asks again, like the real client.
+    agreed_ngx_api: Option<u32>,
     tasks: BTreeMap<String, FakeTask>,
     next_task: u64,
     pending_polls: u32,
@@ -226,6 +230,7 @@ impl FakeInstance {
             state: Mutex::new(State {
                 session_mode: ArchiveMode::Builtin,
                 ngx_api: None,
+                agreed_ngx_api: None,
                 tasks: BTreeMap::new(),
                 next_task: 1,
                 pending_polls: 0,
@@ -275,9 +280,20 @@ impl FakeInstance {
         let mut fake = Self::builtin();
         let state = fake.state_mut();
         state.ngx_api = Some(api_version);
+        state.agreed_ngx_api = Some(api_version);
         state.api_key = Some("ngx-token".to_owned());
         state.version = if api_version >= 10 { "3.0.0" } else { "2.16.0" }.to_owned();
         fake
+    }
+
+    /// Paperless-ngx: the server is upgraded (or downgraded) to `api_version` while the client
+    /// keeps the API version it agreed on until it asks again. Documents stored from now on carry
+    /// the new version's checksum.
+    pub fn upgrade_ngx(&self, api_version: u32) {
+        let mut state = self.state();
+        assert!(state.ngx_api.is_some(), "not a Paperless-ngx Instance");
+        state.ngx_api = Some(api_version);
+        state.version = if api_version >= 10 { "3.0.0" } else { "2.16.0" }.to_owned();
     }
 
     /// Paperless-ngx: each task answers `Pending` to the first `polls` calls of `upload_outcome`.
@@ -916,7 +932,7 @@ impl PaperlessAiClient for FakeInstance {
 #[async_trait]
 impl PaperlessNgxClient for FakeInstance {
     async fn connect(&self) -> Result<NgxServer, InstanceError> {
-        let state = self.begin(Call::NgxConnect)?;
+        let mut state = self.begin(Call::NgxConnect)?;
         let Some(api) = state.ngx_api else {
             return Err(InstanceError::NotFound);
         };
@@ -927,11 +943,13 @@ impl PaperlessNgxClient for FakeInstance {
                 version: Some(state.version.clone()),
             });
         }
-        Ok(NgxServer {
+        let server = NgxServer {
             api_version: api.min(MAX_API_VERSION),
             server_api_version: api,
             version: Some(state.version.clone()),
-        })
+        };
+        state.agreed_ngx_api = Some(server.api_version);
+        Ok(server)
     }
 
     async fn current_user(&self) -> Result<NgxUser, InstanceError> {
@@ -950,8 +968,23 @@ impl PaperlessNgxClient for FakeInstance {
 
 #[async_trait]
 impl InstanceClient for FakeInstance {
+    /// What the client agreed on (see [`FakeInstance::upgrade_ngx`]), not what the server now
+    /// speaks.
     fn capabilities(&self) -> Capabilities {
-        self.state().capabilities()
+        let state = self.state();
+        match state.agreed_ngx_api {
+            Some(api) => Capabilities::paperless_ngx(api),
+            None => state.capabilities(),
+        }
+    }
+
+    /// Paperless-ngx: asks the server again (recorded as [`Call::NgxConnect`]). Paperless-AI: no
+    /// request.
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        if self.state().ngx_api.is_some() {
+            PaperlessNgxClient::connect(self).await?;
+        }
+        Ok(self.capabilities())
     }
 
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {

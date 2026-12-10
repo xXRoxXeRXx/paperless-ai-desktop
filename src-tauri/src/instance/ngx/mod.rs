@@ -9,6 +9,8 @@
 //!   its own version (`X-Version`). Paperless-ngx sends both only to an authenticated request.
 //!   Every later request asks for `Accept: application/json; version=<min(server, 10)>`. Below
 //!   API 9 (Paperless-ngx 2.16) the client refuses with [`InstanceError::NgxVersionTooOld`].
+//!   [`InstanceClient::refresh_capabilities`] asks again, so a server upgraded while the app runs
+//!   (2.x to 3.x) is noticed at the next Synchronization run.
 //! - Uploads and their outcome: [`tasks`]. Checksum lookup and Document Versions: [`documents`].
 //! - [`Capabilities`] follow the API version: Document Versions and SHA-256 from API 10, MD5 on
 //!   API 9; never Libraries. Before the first request they follow the version given to
@@ -32,7 +34,7 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::path::Path;
-use tokio::sync::OnceCell;
+use std::sync::RwLock;
 
 /// The oldest API version the client works with: Paperless-ngx 2.16.
 pub const MIN_API_VERSION: u32 = 9;
@@ -75,7 +77,10 @@ pub struct NgxInstanceClient {
     host: String,
     authorization: HeaderValue,
     http: reqwest::Client,
-    server: OnceCell<NgxServer>,
+    /// What the last negotiation agreed on; `None` before the first request.
+    server: RwLock<Option<NgxServer>>,
+    /// Lets one negotiation run at a time, so parallel first requests ask the server once.
+    negotiating: tokio::sync::Mutex<()>,
     /// The API version agreed on at an earlier connect, used until this client has asked.
     known_api_version: Option<u32>,
 }
@@ -85,7 +90,7 @@ impl std::fmt::Debug for NgxInstanceClient {
         f.debug_struct("NgxInstanceClient")
             .field("base_url", &self.base_url)
             .field("api_token", &"<redacted>")
-            .field("server", &self.server.get())
+            .field("server", &self.agreed())
             .finish()
     }
 }
@@ -109,7 +114,8 @@ impl NgxInstanceClient {
             host,
             authorization,
             http: build_http_client()?,
-            server: OnceCell::new(),
+            server: RwLock::new(None),
+            negotiating: tokio::sync::Mutex::new(()),
             known_api_version: None,
         })
     }
@@ -127,15 +133,54 @@ impl NgxInstanceClient {
 
     /// The API version agreed on, once a request has been made.
     pub fn api_version(&self) -> Option<u32> {
-        self.server.get().map(|server| server.api_version)
+        self.agreed().map(|server| server.api_version)
     }
 
     /// Asks the server for its API version (once; later calls answer from memory) and checks it.
     pub async fn connect(&self) -> Result<NgxServer, InstanceError> {
+        if let Some(server) = self.agreed() {
+            return Ok(server);
+        }
+        let _negotiating = self.negotiating.lock().await;
+        // Another request may have agreed while this one waited.
+        if let Some(server) = self.agreed() {
+            return Ok(server);
+        }
+        self.negotiate_and_keep().await
+    }
+
+    /// Asks the server for its API version again, even when one was agreed on: the server may have
+    /// been upgraded since. Requests made after this use the new version. On failure the earlier
+    /// agreement stays.
+    pub async fn reconnect(&self) -> Result<NgxServer, InstanceError> {
+        let _negotiating = self.negotiating.lock().await;
+        self.negotiate_and_keep().await
+    }
+
+    /// Call only while holding `negotiating`.
+    async fn negotiate_and_keep(&self) -> Result<NgxServer, InstanceError> {
+        let server = self.negotiate().await?;
+        if let Some(previous) = self.agreed().filter(|previous| *previous != server) {
+            log::info!(
+                "Paperless-ngx changed: API {} -> {} ({:?} -> {:?})",
+                previous.api_version,
+                server.api_version,
+                previous.version,
+                server.version
+            );
+        }
+        *self
+            .server
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(server.clone());
+        Ok(server)
+    }
+
+    fn agreed(&self) -> Option<NgxServer> {
         self.server
-            .get_or_try_init(|| self.negotiate())
-            .await
-            .cloned()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The user the API Token belongs to.
@@ -359,6 +404,13 @@ impl InstanceClient for NgxInstanceClient {
             .or(self.known_api_version)
             .unwrap_or(MIN_API_VERSION);
         Capabilities::paperless_ngx(api_version)
+    }
+
+    /// Negotiates the API version again (one request), so a server upgraded since the last ask
+    /// gets the checksum kind and Document Versions of its new version.
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        self.reconnect().await?;
+        Ok(self.capabilities())
     }
 
     /// `post_document/`, which answers a task. Paperless-ngx has no `Idempotency-Key`: an upload

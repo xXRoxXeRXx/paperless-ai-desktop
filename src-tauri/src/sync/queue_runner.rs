@@ -7,6 +7,10 @@
 //!
 //! - Rows are taken in blocks of [`BLOCK_SIZE`], oldest first.
 //! - Per Local File: hash (reused while unchanged) -> `decide` -> `process`.
+//! - A run that finds due work asks the Instance again what it offers
+//!   ([`InstanceClient::refresh_capabilities`]) before the first file, so a Paperless-ngx upgraded
+//!   while the app runs is synchronized with the checksum kind and Document Versions of its new
+//!   version. The first run waits for the start refresh ([`StartRefresh`]).
 //! - Before each block, the outcomes of uploads Paperless-ngx is still working on are asked for
 //!   when due (`outcomes::poll_due`); a paused run asks for none.
 //! - Up to `upload_parallelism` files (app setting, 1-8, default 3) are worked on at once; the
@@ -16,7 +20,7 @@
 //!   5xx back the file off and make the state Offline, 429 waits `Retry-After`, 401 waits for a
 //!   new sign-in. None of them is a Failed Synchronization.
 
-use super::control::SyncControl;
+use super::control::{StartRefresh, SyncControl};
 use super::progress::{ProgressSink, ProgressTracker};
 use super::retry::{backoff, Interruption};
 use super::status::{SyncStatus, SyncStatusBoard};
@@ -51,6 +55,10 @@ const UNAVAILABLE_DELAY: Duration = Duration::from_secs(60);
 
 /// How often an idle runner looks for due work (new files, scheduled retries).
 const IDLE_POLL: Duration = Duration::from_secs(5);
+
+/// How long the first run waits for the start refresh. An Instance that does not answer by then
+/// leaves the values the last run stored.
+pub const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The configured number of parallel uploads; out-of-range or missing values give the default
 /// (Lymic: `get_upload_parallelism` / `validate_upload_parallelism`).
@@ -156,10 +164,10 @@ enum FileOutcome {
 /// cannot be reached.
 pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::Error> {
     let pool = &context.pool;
-    let capabilities = match capabilities(context).await {
-        Ok(capabilities) => capabilities,
-        Err(outcome) => return Ok(outcome),
-    };
+    if let Err(outcome) = check_archive_mode(pool).await {
+        return Ok(outcome);
+    }
+    let mut capabilities = context.client.capabilities();
     let progress = ProgressTracker::new(context.progress.clone());
     let mut summary = RunSummary::default();
     // A run that finds nothing due (every few seconds while idle) logs nothing.
@@ -194,6 +202,20 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
         progress.set_remaining(u64::try_from(due).unwrap_or_default());
         if !started {
             started = true;
+            capabilities = match context.client.refresh_capabilities().await {
+                Ok(capabilities) => capabilities,
+                Err(error) if Interruption::of(&error).is_some() => {
+                    progress.idle();
+                    log::warn!("Synchronization interrupted while asking the Instance what it offers ({error})");
+                    return Ok(RunOutcome::Interrupted(error, summary));
+                }
+                Err(error) => {
+                    log::warn!(
+                        "cannot ask the Instance what it offers, keeping {capabilities:?}: {error}"
+                    );
+                    capabilities
+                }
+            };
             let due = usize::try_from(due).unwrap_or_default();
             log::info!(
                 "Synchronization started: {} due ({capabilities:?})",
@@ -211,18 +233,15 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
     }
 }
 
-/// What the Instance offers this run: the client's capabilities, as the stored settings confirm
-/// them. Else the outcome that ends the run at once: the archive mode of a Paperless-AI Instance
-/// is not known yet, or it reported Companion Mode at start (the stored mode is refreshed from
-/// `/api/session` at every start).
-async fn capabilities(context: &QueueContext) -> Result<Capabilities, RunOutcome> {
-    let pool = &context.pool;
+/// Whether the stored settings let this run synchronize. Else the outcome that ends the run at
+/// once: the archive mode of a Paperless-AI Instance is not known yet, or it reported Companion
+/// Mode at start (the stored mode is refreshed from `/api/session` at every start, before the
+/// first run).
+async fn check_archive_mode(pool: &SqlitePool) -> Result<(), RunOutcome> {
     match instance_settings::archive_mode(pool).await {
-        Some(ArchiveMode::Builtin) => Ok(context.client.capabilities()),
+        Some(ArchiveMode::Builtin) => Ok(()),
         Some(ArchiveMode::Paperless) => Err(RunOutcome::CompanionMode),
-        None if instance_settings::kind(pool).await == Some(InstanceKind::PaperlessNgx) => {
-            Ok(context.client.capabilities())
-        }
+        None if instance_settings::kind(pool).await == Some(InstanceKind::PaperlessNgx) => Ok(()),
         None => Err(RunOutcome::ArchiveModeUnknown),
     }
 }
@@ -509,6 +528,8 @@ pub struct ServiceContext {
     pub progress: ProgressSink,
     pub control: SyncControl,
     pub status: SyncStatusBoard,
+    /// The first run waits for it, at most [`START_REFRESH_TIMEOUT`].
+    pub start_refresh: StartRefresh,
 }
 
 impl ServiceContext {
@@ -555,7 +576,8 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
     }
 }
 
-/// Runs for the life of the app: whenever `client_for` gives a client (signed in with the bound
+/// Runs for the life of the app: first waits for the start refresh (at most
+/// [`START_REFRESH_TIMEOUT`]); then, whenever `client_for` gives a client (signed in with the bound
 /// Account), works through the queue; then waits (`after_run`) or until
 /// `SyncControl::wake` is called (resume, sign-in). After a 401 nothing runs until
 /// `SyncStatusBoard::clear_after_sign_in`.
@@ -564,6 +586,12 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Option<Arc<dyn InstanceClient>>>,
 {
+    if !service.start_refresh.wait(START_REFRESH_TIMEOUT).await {
+        log::warn!(
+            "the Instance settings were not refreshed within {} s; Synchronization starts with the stored ones",
+            START_REFRESH_TIMEOUT.as_secs()
+        );
+    }
     let mut offline_runs = 0;
     loop {
         let wait = run_once(&service, &client_for, &mut offline_runs).await;
@@ -585,7 +613,14 @@ where
         return IDLE_POLL;
     }
     if service.control.is_paused() {
-        status.set(SyncStatus::Paused);
+        // Companion Mode shows while paused too: resuming would not synchronize anything.
+        let companion_mode = client_for().await.is_some()
+            && check_archive_mode(&service.pool).await == Err(RunOutcome::CompanionMode);
+        status.set(if companion_mode {
+            SyncStatus::CompanionMode
+        } else {
+            SyncStatus::Paused
+        });
         return IDLE_POLL;
     }
     let Some(client) = client_for().await else {
@@ -743,13 +778,27 @@ mod tests {
                 progress: context.progress,
                 control: context.control,
                 status,
+                start_refresh: StartRefresh::finished(),
             }
         }
 
         /// Starts the service with the fake as client.
         fn spawn_service(&self, status: SyncStatusBoard) -> tokio::task::JoinHandle<()> {
+            self.spawn_service_after(status, StartRefresh::finished())
+        }
+
+        /// Starts the service with the fake as client; its first run waits for `start`.
+        fn spawn_service_after(
+            &self,
+            status: SyncStatusBoard,
+            start: StartRefresh,
+        ) -> tokio::task::JoinHandle<()> {
             let client: Arc<dyn InstanceClient> = self.fake.clone();
-            tokio::spawn(run_service(self.service(status), move || {
+            let service = ServiceContext {
+                start_refresh: start,
+                ..self.service(status)
+            };
+            tokio::spawn(run_service(service, move || {
                 let client = client.clone();
                 async move { Some(client) }
             }))
@@ -877,6 +926,179 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
         service.abort();
+    }
+
+    #[tokio::test]
+    async fn the_first_run_waits_for_the_start_refresh_that_finds_companion_mode() {
+        for paused in [false, true] {
+            // The last app run stored the Built-in Archive.
+            let fixture = Fixture::new(FakeInstance::builtin()).await;
+            fixture.add_many(3).await;
+            let before = fixture.outcomes().await;
+            if paused {
+                fixture.control.pause(&fixture.pool).await.unwrap();
+            }
+            let initial = if paused {
+                SyncStatus::Paused
+            } else {
+                SyncStatus::Synchronized
+            };
+            let status = SyncStatusBoard::with_initial(initial, Arc::new(|_| {}));
+            let start = StartRefresh::pending();
+            let calls = fixture.fake.calls();
+            let service = fixture.spawn_service_after(status.clone(), start.clone());
+
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(fixture.fake.calls(), calls, "paused: {paused}");
+            assert_eq!(status.get(), initial, "paused: {paused}");
+
+            // The start refresh: the session now says the archive is Paperless-ngx.
+            let switched =
+                FakeInstance::builtin().with_session_archive_mode(ArchiveMode::Paperless);
+            instance_settings::refresh(&fixture.pool, &switched).await;
+            start.finish();
+
+            wait_for("companion mode", Duration::from_secs(3), || {
+                status.get() == SyncStatus::CompanionMode
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                fixture.fake.call_count(CallKind::Upload),
+                0,
+                "paused: {paused}"
+            );
+            assert_eq!(fixture.outcomes().await, before, "paused: {paused}");
+            service.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn paused_without_companion_mode_stays_paused() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        fixture.add_many(1).await;
+        fixture.control.pause(&fixture.pool).await.unwrap();
+        let status = SyncStatusBoard::default();
+        let service = fixture.spawn_service(status.clone());
+        wait_for("paused", Duration::from_secs(3), || {
+            status.get() == SyncStatus::Paused
+        })
+        .await;
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn a_paperless_ngx_upgraded_to_3_since_the_last_run_gets_sha256_and_document_versions() {
+        // The client starts from the API version the last run stored (9); the server now
+        // speaks 10.
+        let fixture = Fixture::new(FakeInstance::ngx(9)).await;
+        instance_settings::store_kind(&fixture.pool, InstanceKind::PaperlessNgx, Some(9)).await;
+        fixture.fake.upgrade_ngx(10);
+        assert_eq!(fixture.fake.capabilities(), Capabilities::paperless_ngx(9));
+        let known = fixture.fake.add_document(&sha256_hex(b"known scan"));
+        let known_id = fixture.add("known.pdf", b"known scan").await;
+        let contract_id = fixture.add("contract.pdf", b"draft").await;
+
+        run_through_outcomes(&fixture).await;
+
+        assert_eq!(fixture.fake.call_count(CallKind::NgxConnect), 1);
+        assert!(lookups(&fixture.fake)
+            .iter()
+            .all(|checksum| checksum.len() == 64));
+        let row = local_files::get(&fixture.pool, known_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, LocalFileState::Duplicate);
+        assert_eq!(row.linked_document_id, Some(known));
+        assert_eq!(
+            fixture.fake.call_count(CallKind::Upload),
+            1,
+            "only the new file"
+        );
+
+        fixture.add("contract.pdf", b"signed version").await;
+        run_through_outcomes(&fixture).await;
+
+        let contract = local_files::get(&fixture.pool, contract_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(contract.state, LocalFileState::Synchronized);
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 1);
+        assert_eq!(
+            fixture.fake.call_count(CallKind::Upload),
+            1,
+            "no new Document"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_paperless_ngx_upgraded_while_the_app_runs_is_noticed_at_the_next_run() {
+        let fixture = Fixture::new(FakeInstance::ngx(9)).await;
+        let first = fixture.add("first.pdf", b"on 2.x").await;
+        run_through_outcomes(&fixture).await;
+        assert!(lookups(&fixture.fake)
+            .iter()
+            .all(|checksum| checksum.len() == 32));
+        let first_document = fixture.fake.documents()[0].id;
+
+        // Upgraded to 3.x; the client (kept between runs) still agreed on API 9.
+        fixture.fake.upgrade_ngx(10);
+        let known = fixture.fake.add_document(&sha256_hex(b"stored on 3.x"));
+        let second = fixture.add("second.pdf", b"stored on 3.x").await;
+        fixture.add("first.pdf", b"changed on 3.x").await;
+        run_through_outcomes(&fixture).await;
+
+        assert_eq!(fixture.fake.capabilities(), Capabilities::paperless_ngx(10));
+        let row = local_files::get(&fixture.pool, second)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, LocalFileState::Duplicate, "found by its SHA-256");
+        assert_eq!(row.linked_document_id, Some(known));
+        assert!(fixture.fake.calls().contains(&Call::UploadVersion {
+            document_id: first_document,
+            filename: "first.pdf".into(),
+            comment: crate::instance::VERSION_COMMENT.into(),
+        }));
+        let row = local_files::get(&fixture.pool, first)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.linked_document_id, Some(first_document));
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_cannot_ask_what_the_instance_offers_sends_nothing() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let id = fixture.add("scan.pdf", b"scan").await;
+        fixture.fake.fail_next(
+            CallKind::NgxConnect,
+            InstanceError::Network("offline".into()),
+        );
+
+        let outcome = run_until_idle(&fixture.context()).await.unwrap();
+
+        assert!(
+            matches!(
+                outcome,
+                RunOutcome::Interrupted(InstanceError::Network(_), _)
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::FindDocumentByChecksum), 0);
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        let row = local_files::get(&fixture.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.state, LocalFileState::Pending);
+
+        // Nothing due: no request at all.
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let calls = fixture.fake.calls();
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(fixture.fake.calls(), calls);
     }
 
     #[tokio::test]

@@ -18,6 +18,46 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
+/// Whether the start refresh has re-read what the Instance allows (archive mode, API version).
+/// The queue runner's first run waits for it, so it does not work with the values the previous
+/// app run stored (a Paperless-AI Instance switched to Companion Mode, a Paperless-ngx upgraded
+/// to 3.x). Cheap to clone.
+#[derive(Clone)]
+pub struct StartRefresh {
+    done: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl StartRefresh {
+    /// Not refreshed yet.
+    pub fn pending() -> Self {
+        Self {
+            done: Arc::new(tokio::sync::watch::Sender::new(false)),
+        }
+    }
+
+    /// Already refreshed (or nothing to wait for).
+    #[cfg(test)]
+    pub fn finished() -> Self {
+        let start = Self::pending();
+        start.finish();
+        start
+    }
+
+    /// The start refresh is over, whether or not the Instance answered.
+    pub fn finish(&self) {
+        self.done.send_replace(true);
+    }
+
+    /// Waits until [`Self::finish`], at most `timeout` (an Instance that does not answer at start
+    /// must not hold Synchronization back for long). Returns whether it finished.
+    pub async fn wait(&self, timeout: Duration) -> bool {
+        let mut done = self.done.subscribe();
+        tokio::time::timeout(timeout, done.wait_for(|done| *done))
+            .await
+            .is_ok_and(|finished| finished.is_ok())
+    }
+}
+
 /// Shared pause flag and wake-up signal of the queue runner. Cheap to clone.
 #[derive(Clone, Default)]
 pub struct SyncControl {
@@ -195,5 +235,27 @@ mod tests {
         let started = std::time::Instant::now();
         control.wait(Duration::from_millis(50)).await;
         assert!(started.elapsed() >= Duration::from_millis(45));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn start_refresh_lets_the_first_run_wait_until_it_finished() {
+        let start = StartRefresh::pending();
+        let waiting = tokio::spawn({
+            let start = start.clone();
+            async move { start.wait(Duration::from_secs(30)).await }
+        });
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(!waiting.is_finished());
+        start.finish();
+        assert!(waiting.await.unwrap());
+        // Finished once, it stays finished.
+        assert!(start.wait(Duration::ZERO).await);
+        assert!(StartRefresh::finished().wait(Duration::ZERO).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn start_refresh_that_does_not_finish_holds_back_only_until_the_timeout() {
+        let start = StartRefresh::pending();
+        assert!(!start.wait(Duration::from_secs(30)).await);
     }
 }

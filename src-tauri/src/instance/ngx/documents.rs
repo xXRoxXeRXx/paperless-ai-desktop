@@ -197,6 +197,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refreshed_capabilities_follow_a_server_upgraded_since_the_first_request() {
+        let server = server("9").await;
+        let client = client(&server).with_api_version(9);
+        client.connect().await.unwrap();
+        assert_eq!(client.capabilities(), Capabilities::paperless_ngx(9));
+
+        // Upgraded to 3.x while the client is kept.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/ui_settings/"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-api-version", "10")
+                    .set_body_json(json!({"user": {"id": 1, "username": "admin"}})),
+            )
+            .mount(&server)
+            .await;
+        assert_eq!(client.connect().await.unwrap().api_version, 9, "kept");
+        assert_eq!(
+            client.refresh_capabilities().await,
+            Ok(Capabilities::paperless_ngx(10))
+        );
+        assert_eq!(client.api_version(), Some(10));
+
+        // A refresh that fails keeps the agreed version.
+        server.reset().await;
+        assert!(client.refresh_capabilities().await.is_err());
+        assert_eq!(client.capabilities(), Capabilities::paperless_ngx(10));
+    }
+
+    #[tokio::test]
     async fn upload_version_sends_the_label_and_the_file_and_answers_pending() {
         let server = server("10").await;
         Mock::given(method("POST"))

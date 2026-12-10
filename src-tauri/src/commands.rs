@@ -436,12 +436,14 @@ pub async fn sign_in_with_api_token(
 }
 
 /// At start: re-reads what the Instance allows for the stored Account, in the background.
-/// Offline, the values from the last run stay.
+/// Offline, the values from the last run stay. The queue runner's first run waits for it.
 pub fn refresh_at_start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let session = app.state::<InstanceSession>().inner().clone();
-        if session.refresh_at_start().await {
+        let bound = session.refresh_at_start().await;
+        app.state::<SyncEngine>().start_refresh_finished();
+        if bound {
             scan_all(&app).await;
         }
     });

@@ -49,6 +49,14 @@ pub trait InstanceClient: Send + Sync {
     /// What the Instance offers: Document Versions, the checksum kind, Libraries.
     fn capabilities(&self) -> Capabilities;
 
+    /// Asks the Instance again what it offers, for an Instance that may have changed since the
+    /// client last asked (a Paperless-ngx server upgraded from 2.x to 3.x while the app runs), and
+    /// answers the new [`Self::capabilities`]. On failure the earlier ones stay. The default
+    /// answers [`Self::capabilities`] without a request.
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        Ok(self.capabilities())
+    }
+
     /// Uploads `file`, and nothing else: the Instance picks the user's default Library
     /// (Paperless-AI) or leaves every field to its own rules (Paperless-ngx). An Instance that
     /// stores the file in the background answers [`UploadStatus::Pending`]; its outcome comes from

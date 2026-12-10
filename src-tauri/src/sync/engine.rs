@@ -4,7 +4,7 @@
 //! [`SyncStatusBoard`] (the state shown in the main window and tray) in step so no caller outside
 //! `sync/` has to coordinate them by hand.
 
-use super::control::SyncControl;
+use super::control::{StartRefresh, SyncControl};
 use super::progress::ProgressSink;
 use super::queue_runner::ServiceContext;
 use super::status::{StatusListener, SyncStatus, SyncStatusBoard};
@@ -21,6 +21,7 @@ pub struct SyncEngine {
     pool: SqlitePool,
     control: SyncControl,
     status: SyncStatusBoard,
+    start_refresh: StartRefresh,
 }
 
 impl SyncEngine {
@@ -37,6 +38,7 @@ impl SyncEngine {
             pool,
             control,
             status,
+            start_refresh: StartRefresh::pending(),
         })
     }
 
@@ -52,6 +54,7 @@ impl SyncEngine {
             pool,
             control,
             status,
+            start_refresh: StartRefresh::finished(),
         }
     }
 
@@ -71,7 +74,14 @@ impl SyncEngine {
             progress,
             control: self.control.clone(),
             status: self.status.clone(),
+            start_refresh: self.start_refresh.clone(),
         }
+    }
+
+    /// The start refresh is over (whether or not the Instance answered): the queue runner's first
+    /// run, which waits for it, may start.
+    pub fn start_refresh_finished(&self) {
+        self.start_refresh.finish();
     }
 
     /// Whether Synchronization is paused.
