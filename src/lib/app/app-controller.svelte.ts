@@ -55,12 +55,15 @@ export class AppController {
   async signOut(): Promise<void> {
     if (this.signingOut) return;
     this.signingOut = true;
+    let status: AccountStatus = { kind: "signedOut" };
     try {
       await this.#adapter.signOut();
+      // Another Account may still be signed in.
+      status = await this.#adapter.getAccount();
     } catch {
-      // Signing out removes the local credentials even when the Instance cannot be told.
+      // The keyring failed, not the Instance (that is ignored): sign in again, as at start.
     }
-    this.apply({ kind: "signedOut" });
+    this.apply(status);
     this.signingOut = false;
   }
 }

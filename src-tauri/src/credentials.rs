@@ -1,27 +1,31 @@
-//! The Account's credentials in the OS keyring (Windows Credential Manager, macOS Keychain,
-//! Secret Service on Linux): service `paperless-ai-desktop`, entry `account`, one JSON value.
+//! The credentials of each Account in the OS keyring (Windows Credential Manager, macOS Keychain,
+//! Secret Service on Linux): service `paperless-ai-desktop`, one entry `account-<id>` per Account,
+//! one JSON value each.
 //!
-//! Only the API Key (Paperless-AI Instance) or API Token (Paperless-ngx Instance) is stored. There is no password field anywhere, so the
-//! user's password cannot be written by this module.
+//! Only the API Key (Paperless-AI Instance) or API Token (Paperless-ngx Instance) is stored. There
+//! is no password field anywhere, so the user's password cannot be written by this module.
 
 use crate::db::accounts::Identity;
 use crate::instance::InstanceKind;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 
 pub const SERVICE: &str = "paperless-ai-desktop";
-pub const ENTRY: &str = "account";
 
-/// What the client keeps about the signed-in Account.
+/// The keyring entry of the Account `id`.
+fn entry_name(id: i64) -> String {
+    format!("account-{id}")
+}
+
+/// What the client keeps in the keyring about one signed-in Account.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredAccount {
-    /// The kind of Instance. An entry written by v1 has none and belongs to a Paperless-AI Instance.
-    #[serde(default)]
     pub kind: InstanceKind,
     pub instance_url: String,
     /// The API Key of a Paperless-AI Instance or the API Token of a Paperless-ngx Instance,
-    /// depending on `kind`. Stored as `api_key`, the name v1 entries already use.
+    /// depending on `kind`. Stored as `api_key` for both.
     #[serde(rename = "api_key")]
     pub credential: String,
     /// The Instance's user id, as text.
@@ -60,14 +64,14 @@ pub enum CredentialError {
     Corrupt,
 }
 
-/// Where the credentials live. The app uses [`KeyringStore`]; tests use [`MemoryStore`].
+/// Where the credentials of every Account live, by Account id. The app uses [`KeyringStore`]; tests use [`MemoryStore`].
 pub trait CredentialStore: Send + Sync {
-    /// The stored Account, or `None` when nobody is signed in.
-    fn load(&self) -> Result<Option<StoredAccount>, CredentialError>;
-    /// Replaces the stored Account.
-    fn save(&self, account: &StoredAccount) -> Result<(), CredentialError>;
-    /// Removes the stored Account. Succeeds when there is none.
-    fn delete(&self) -> Result<(), CredentialError>;
+    /// The credentials of the Account `id`, or `None` when it is signed out.
+    fn load(&self, id: i64) -> Result<Option<StoredAccount>, CredentialError>;
+    /// Replaces the credentials of the Account `id`.
+    fn save(&self, id: i64, account: &StoredAccount) -> Result<(), CredentialError>;
+    /// Removes the credentials of the Account `id`. Succeeds when there are none.
+    fn delete(&self, id: i64) -> Result<(), CredentialError>;
 }
 
 fn encode(account: &StoredAccount) -> String {
@@ -92,8 +96,8 @@ impl Default for KeyringStore {
 }
 
 impl KeyringStore {
-    fn entry(&self) -> Result<keyring::Entry, CredentialError> {
-        keyring::Entry::new(&self.service, ENTRY).map_err(keyring_error)
+    fn entry(&self, id: i64) -> Result<keyring::Entry, CredentialError> {
+        keyring::Entry::new(&self.service, &entry_name(id)).map_err(keyring_error)
     }
 }
 
@@ -103,66 +107,65 @@ fn keyring_error(error: keyring::Error) -> CredentialError {
 }
 
 impl CredentialStore for KeyringStore {
-    fn load(&self) -> Result<Option<StoredAccount>, CredentialError> {
-        match self.entry()?.get_password() {
+    fn load(&self, id: i64) -> Result<Option<StoredAccount>, CredentialError> {
+        match self.entry(id)?.get_password() {
             Ok(json) => decode(&json).map(Some),
             Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring::Error::BadEncoding(_)) => Err(CredentialError::Corrupt),
             Err(error) => Err(keyring_error(error)),
         }
     }
 
-    fn save(&self, account: &StoredAccount) -> Result<(), CredentialError> {
-        self.entry()?
+    fn save(&self, id: i64, account: &StoredAccount) -> Result<(), CredentialError> {
+        self.entry(id)?
             .set_password(&encode(account))
             .map_err(keyring_error)
     }
 
-    fn delete(&self) -> Result<(), CredentialError> {
-        match self.entry()?.delete_password() {
+    fn delete(&self, id: i64) -> Result<(), CredentialError> {
+        match self.entry(id)?.delete_password() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(keyring_error(error)),
         }
     }
 }
 
-/// An in-memory store that keeps the same JSON the keyring would hold.
+/// An in-memory store that keeps the same JSON the keyring would hold, by Account id.
 #[derive(Default)]
 pub struct MemoryStore {
-    json: Mutex<Option<String>>,
+    entries: Mutex<HashMap<i64, String>>,
 }
 
 impl MemoryStore {
-    /// A store holding `json` as if the keyring entry contained it.
-    pub fn with_raw(json: &str) -> Self {
-        MemoryStore {
-            json: Mutex::new(Some(json.to_owned())),
-        }
+    /// Stores `json` as if the keyring entry of the Account `id` contained it.
+    pub fn set_raw(&self, id: i64, json: &str) {
+        self.lock().insert(id, json.to_owned());
     }
 
-    /// The JSON currently stored.
-    pub fn raw(&self) -> Option<String> {
-        self.lock().clone()
+    /// The JSON currently stored for the Account `id`.
+    pub fn raw(&self, id: i64) -> Option<String> {
+        self.lock().get(&id).cloned()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        self.json
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, String>> {
+        self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
 impl CredentialStore for MemoryStore {
-    fn load(&self) -> Result<Option<StoredAccount>, CredentialError> {
-        self.lock().as_deref().map(decode).transpose()
+    fn load(&self, id: i64) -> Result<Option<StoredAccount>, CredentialError> {
+        self.lock().get(&id).map(|json| decode(json)).transpose()
     }
 
-    fn save(&self, account: &StoredAccount) -> Result<(), CredentialError> {
-        *self.lock() = Some(encode(account));
+    fn save(&self, id: i64, account: &StoredAccount) -> Result<(), CredentialError> {
+        self.lock().insert(id, encode(account));
         Ok(())
     }
 
-    fn delete(&self) -> Result<(), CredentialError> {
-        *self.lock() = None;
+    fn delete(&self, id: i64) -> Result<(), CredentialError> {
+        self.lock().remove(&id);
         Ok(())
     }
 }
@@ -183,33 +186,54 @@ mod tests {
 
     #[test]
     fn empty_store_has_no_account() {
-        assert!(MemoryStore::default().load().unwrap().is_none());
+        assert!(MemoryStore::default().load(1).unwrap().is_none());
     }
 
     #[test]
     fn save_load_replace_delete() {
         let store = MemoryStore::default();
-        store.save(&account()).unwrap();
-        assert_eq!(store.load().unwrap(), Some(account()));
+        store.save(1, &account()).unwrap();
+        assert_eq!(store.load(1).unwrap(), Some(account()));
 
         let other = StoredAccount {
             credential: "pai_other".into(),
             display_name: None,
             ..account()
         };
-        store.save(&other).unwrap();
-        assert_eq!(store.load().unwrap(), Some(other));
+        store.save(1, &other).unwrap();
+        assert_eq!(store.load(1).unwrap(), Some(other));
 
-        store.delete().unwrap();
-        assert!(store.load().unwrap().is_none());
-        store.delete().expect("deleting nothing succeeds");
+        store.delete(1).unwrap();
+        assert!(store.load(1).unwrap().is_none());
+        store.delete(1).expect("deleting nothing succeeds");
+    }
+
+    #[test]
+    fn the_accounts_do_not_share_an_entry() {
+        assert_eq!(entry_name(1), "account-1");
+        assert_eq!(entry_name(12), "account-12");
+
+        let store = MemoryStore::default();
+        let second = StoredAccount {
+            credential: "pai_second".into(),
+            user_id: "4".into(),
+            ..account()
+        };
+        store.save(1, &account()).unwrap();
+        store.save(2, &second).unwrap();
+        assert_eq!(store.load(1).unwrap(), Some(account()));
+
+        store.set_raw(1, "{not json");
+        assert_eq!(store.load(2).unwrap(), Some(second.clone()));
+        store.delete(1).unwrap();
+        assert_eq!(store.load(2).unwrap(), Some(second));
     }
 
     #[test]
     fn stores_exactly_the_five_fields_and_no_password() {
         let store = MemoryStore::default();
-        store.save(&account()).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&store.raw().unwrap()).unwrap();
+        store.save(1, &account()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&store.raw(1).unwrap()).unwrap();
         let mut keys: Vec<&str> = json
             .as_object()
             .unwrap()
@@ -221,33 +245,28 @@ mod tests {
             keys,
             vec!["api_key", "display_name", "instance_url", "kind", "user_id"]
         );
-        assert!(!store.raw().unwrap().contains("password"));
+        assert!(!store.raw(1).unwrap().contains("password"));
     }
 
     #[test]
     fn unreadable_entry_is_corrupt() {
-        let store = MemoryStore::with_raw("{not json");
-        assert!(matches!(store.load(), Err(CredentialError::Corrupt)));
-        store.delete().unwrap();
-        assert!(store.load().unwrap().is_none());
+        let store = MemoryStore::default();
+        store.set_raw(1, "{not json");
+        assert!(matches!(store.load(1), Err(CredentialError::Corrupt)));
+        store.delete(1).unwrap();
+        assert!(store.load(1).unwrap().is_none());
     }
 
     #[test]
     fn reads_an_entry_without_display_name() {
-        let store = MemoryStore::with_raw(
-            r#"{"instance_url":"http://nas:3000","api_key":"k","user_id":"1"}"#,
+        let store = MemoryStore::default();
+        store.set_raw(
+            1,
+            r#"{"kind":"paperlessAi","instance_url":"http://nas:3000","api_key":"k","user_id":"1"}"#,
         );
-        let loaded = store.load().unwrap().unwrap();
+        let loaded = store.load(1).unwrap().unwrap();
         assert_eq!(loaded.display_name, None);
         assert_eq!(loaded.instance_url, "http://nas:3000");
-    }
-
-    #[test]
-    fn a_v1_entry_without_kind_reads_as_paperless_ai() {
-        let store = MemoryStore::with_raw(
-            r#"{"instance_url":"https://paperless.example","api_key":"pai_secret","user_id":"3","display_name":"Anna"}"#,
-        );
-        assert_eq!(store.load().unwrap(), Some(account()));
     }
 
     #[test]
@@ -258,22 +277,9 @@ mod tests {
             credential: "0123456789abcdef".into(),
             ..account()
         };
-        store.save(&ngx).unwrap();
-        assert!(store.raw().unwrap().contains(r#""kind":"paperlessNgx""#));
-        assert_eq!(store.load().unwrap(), Some(ngx));
-    }
-
-    #[test]
-    fn an_entry_written_before_the_rename_loads_and_is_written_back_unchanged() {
-        // The JSON an earlier version wrote for a Paperless-ngx Account.
-        let raw = r#"{"kind":"paperlessNgx","instance_url":"https://ngx.example","api_key":"0123456789abcdef","user_id":"3","display_name":"Anna"}"#;
-        let loaded = MemoryStore::with_raw(raw).load().unwrap().unwrap();
-        assert_eq!(loaded.kind, InstanceKind::PaperlessNgx);
-        assert_eq!(loaded.credential, "0123456789abcdef");
-
-        let store = MemoryStore::default();
-        store.save(&loaded).unwrap();
-        assert_eq!(store.raw().unwrap(), raw);
+        store.save(1, &ngx).unwrap();
+        assert!(store.raw(1).unwrap().contains(r#""kind":"paperlessNgx""#));
+        assert_eq!(store.load(1).unwrap(), Some(ngx));
     }
 
     #[test]
@@ -285,8 +291,8 @@ mod tests {
     #[test]
     fn works_behind_a_trait_object() {
         let store: Box<dyn CredentialStore> = Box::new(MemoryStore::default());
-        store.save(&account()).unwrap();
-        assert!(store.load().unwrap().is_some());
+        store.save(1, &account()).unwrap();
+        assert!(store.load(1).unwrap().is_some());
     }
 
     /// Talks to the real OS keyring under a separate service name; run with `--ignored`.
@@ -296,11 +302,13 @@ mod tests {
         let store = KeyringStore {
             service: format!("{SERVICE}-test"),
         };
-        store.delete().unwrap();
-        assert!(store.load().unwrap().is_none());
-        store.save(&account()).unwrap();
-        assert_eq!(store.load().unwrap(), Some(account()));
-        store.delete().unwrap();
-        assert!(store.load().unwrap().is_none());
+        store.delete(1).unwrap();
+        store.delete(2).unwrap();
+        assert!(store.load(1).unwrap().is_none());
+        store.save(1, &account()).unwrap();
+        assert_eq!(store.load(1).unwrap(), Some(account()));
+        assert!(store.load(2).unwrap().is_none());
+        store.delete(1).unwrap();
+        assert!(store.load(1).unwrap().is_none());
     }
 }

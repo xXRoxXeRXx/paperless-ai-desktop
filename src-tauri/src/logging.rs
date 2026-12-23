@@ -128,7 +128,6 @@ pub mod capture {
 mod tests {
     use super::capture;
     use crate::account::{self, Credentials, SignInOutcome};
-    use crate::credentials::MemoryStore;
     use crate::instance::{HttpInstanceClient, PaperlessAiClient, UploadStatus};
     use serde_json::json;
     use wiremock::matchers::{method, path};
@@ -184,10 +183,9 @@ mod tests {
             username: "anna",
             password: PASSWORD,
         };
-        let outcome =
-            account::sign_in(&client, &MemoryStore::default(), &url, "pc", password).await;
+        let outcome = account::sign_in(&client, &url, "pc", password).await;
         assert!(
-            matches!(outcome, SignInOutcome::TwoFactor { .. }),
+            matches!(outcome, Err(SignInOutcome::TwoFactor { .. })),
             "{outcome:?}"
         );
 
@@ -199,11 +197,8 @@ mod tests {
             ticket: TICKET,
             code: CODE,
         };
-        let outcome = account::sign_in(&client, &MemoryStore::default(), &url, "pc", code).await;
-        assert!(
-            matches!(outcome, SignInOutcome::SignedIn { .. }),
-            "{outcome:?}"
-        );
+        let outcome = account::sign_in(&client, &url, "pc", code).await;
+        assert!(outcome.is_ok(), "{outcome:?}");
         assert_eq!(client.api_key().as_deref(), Some(API_KEY));
 
         // A pasted API Key the Instance refuses, with a message.
@@ -215,10 +210,9 @@ mod tests {
             .mount(&instance)
             .await;
         let pasted = HttpInstanceClient::new(&url, Some(API_KEY.to_owned())).unwrap();
-        let outcome =
-            account::sign_in_with_api_key(&pasted, &MemoryStore::default(), &url, API_KEY).await;
+        let outcome = account::sign_in_with_api_key(&pasted, &url, API_KEY).await;
         assert!(
-            matches!(outcome, SignInOutcome::Failed { .. }),
+            matches!(outcome, Err(SignInOutcome::Failed { .. })),
             "{outcome:?}"
         );
 

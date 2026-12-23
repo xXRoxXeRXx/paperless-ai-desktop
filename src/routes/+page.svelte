@@ -41,16 +41,19 @@
 </script>
 
 {#if app.view === "main" && app.account}
-  <AccountScreen
-    adapter={desktopAdapter}
-    account={app.account}
-    {logs}
-    {settings}
-    {about}
-    {updates}
-    signingOut={app.signingOut}
-    onSignOut={() => app.signOut()}
-  />
+  <!-- Another Account gets a new screen, so it never shows what was read for this one. -->
+  {#key `${app.account.kind} ${app.account.instanceUrl} ${app.account.userId}`}
+    <AccountScreen
+      adapter={desktopAdapter}
+      account={app.account}
+      {logs}
+      {settings}
+      {about}
+      {updates}
+      signingOut={app.signingOut}
+      onSignOut={() => app.signOut()}
+    />
+  {/key}
 {:else if app.view === "connect"}
   <ConnectScreen controller={connect} {signIn} />
 {:else if app.view === "unavailable" && app.unavailableAccount}

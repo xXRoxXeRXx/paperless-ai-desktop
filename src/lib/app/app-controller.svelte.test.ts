@@ -71,4 +71,16 @@ describe("AppController", () => {
     expect(offline.view).toBe("connect");
     expect(offline.signingOut).toBe(false);
   });
+
+  it("shows the next Account that is still signed in after signing out", async () => {
+    const bob = { ...anna, userId: "2", displayName: "Bob" };
+    const app = new AppController({
+      signOut: async () => {},
+      getAccount: async () => ({ kind: "signedIn", account: bob }),
+    });
+    app.apply({ kind: "signedIn", account: anna });
+    await app.signOut();
+    expect(app.view).toBe("main");
+    expect(app.account).toEqual(bob);
+  });
 });

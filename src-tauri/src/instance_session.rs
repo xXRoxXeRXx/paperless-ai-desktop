@@ -7,7 +7,7 @@
 
 use crate::account;
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
-use crate::db::accounts::{Account, Identity};
+use crate::db::accounts::Account;
 use crate::instance::ngx::NgxServer;
 use crate::instance::{
     HttpInstanceClient, InstanceClient, InstanceKind, NgxInstanceClient, PaperlessAiClient,
@@ -37,7 +37,7 @@ pub enum SignInRefresh<'a> {
         issued_key: bool,
     },
     /// Paperless-ngx: store the server info already read during token verification.
-    PaperlessNgx(Option<&'a NgxServer>),
+    PaperlessNgx(&'a NgxServer),
 }
 
 /// Manages the Instance clients of one Account (including the cached Paperless-ngx client) on top of
@@ -61,11 +61,12 @@ impl InstanceSession {
         }
     }
 
-    /// This Account's stored credentials; `None` while it is signed out. Credentials of another
-    /// Account never count, so nothing of this Account can be sent with them. An unreadable store
-    /// counts as signed out.
+    /// This Account's stored credentials; `None` while it is signed out. An entry that cannot be
+    /// read counts as signed out.
     pub fn stored_account(&self) -> Option<StoredAccount> {
-        stored_account(self.credentials.as_ref(), self.account.identity())
+        stored_account(self.credentials.as_ref(), &self.account)
+            .ok()
+            .flatten()
     }
 
     /// The client the sync engine uses for this Account, of either kind of Instance.
@@ -94,7 +95,7 @@ impl InstanceSession {
 
     /// Signs this Account out (see [`sign_out`]) and drops its cached Paperless-ngx client.
     pub async fn sign_out(&self) -> Result<(), CredentialError> {
-        let result = sign_out(self.credentials.as_ref()).await;
+        let result = sign_out(self.credentials.as_ref(), self.account.id).await;
         self.clear_ngx_cache();
         result
     }
@@ -130,10 +131,9 @@ impl InstanceSession {
             SignInRefresh::PaperlessAi { client, .. } => {
                 instance_settings::refresh(&self.pool, client).await
             }
-            SignInRefresh::PaperlessNgx(Some(server)) => {
+            SignInRefresh::PaperlessNgx(server) => {
                 instance_settings::store_ngx(&self.pool, server).await
             }
-            SignInRefresh::PaperlessNgx(None) => {}
         }
     }
 
@@ -189,24 +189,28 @@ impl InstanceSession {
     }
 }
 
-/// The credentials in `store` when they belong to the Account `identity`.
-fn stored_account(store: &dyn CredentialStore, identity: Identity<'_>) -> Option<StoredAccount> {
-    let stored = store.load().ok()??;
-    (stored.identity() == identity).then_some(stored)
+/// The credentials `store` holds for `account`. An entry left over from another Account that had the
+/// same id (`app.db` was deleted) does not count, so nothing of `account` can be sent with it.
+pub fn stored_account(
+    store: &dyn CredentialStore,
+    account: &Account,
+) -> Result<Option<StoredAccount>, CredentialError> {
+    let stored = store.load(account.id)?;
+    Ok(stored.filter(|stored| stored.identity() == account.identity()))
 }
 
-/// Signs out: revokes the API Key on a Paperless-AI Instance when reachable and removes the
-/// credentials from the store. Local state stays.
-pub async fn sign_out(credentials: &dyn CredentialStore) -> Result<(), CredentialError> {
+/// Signs the Account `id` out: revokes the API Key on a Paperless-AI Instance when reachable and
+/// removes the credentials from the store. Local state stays.
+pub async fn sign_out(credentials: &dyn CredentialStore, id: i64) -> Result<(), CredentialError> {
     let client = credentials
-        .load()
+        .load(id)
         .ok()
         .flatten()
         .and_then(|stored| revoking_client(&stored));
     let client = client
         .as_ref()
         .map(|client| client as &dyn PaperlessAiClient);
-    account::sign_out(client, credentials).await
+    account::sign_out(client, credentials, id).await
 }
 
 /// Revokes credentials that are no longer stored, best effort. Does nothing for a Paperless-ngx
@@ -280,14 +284,14 @@ mod tests {
                 ..mine.clone()
             },
         ] {
-            store.save(&other).unwrap();
+            store.save(1, &other).unwrap();
             assert!(session.stored_account().is_none());
             assert!(session.sync_client().await.is_none());
             assert!(session.paperless_ai_client().await.is_none());
             assert!(!session.refresh_at_start().await);
         }
 
-        store.save(&mine).unwrap();
+        store.save(1, &mine).unwrap();
         assert!(session.sync_client().await.is_some());
         assert!(session.paperless_ai_client().await.is_some());
     }
@@ -323,7 +327,7 @@ mod tests {
             version: Some("2.16.3".into()),
         };
         session
-            .refresh_after_sign_in(SignInRefresh::PaperlessNgx(Some(&server)))
+            .refresh_after_sign_in(SignInRefresh::PaperlessNgx(&server))
             .await;
         let info = instance_settings::info(&pool).await;
         assert_eq!(info.kind, Some(InstanceKind::PaperlessNgx));
@@ -350,7 +354,7 @@ mod tests {
             .unwrap();
         let store: SharedCredentialStore = Arc::new(MemoryStore::default());
         store
-            .save(&stored(InstanceKind::PaperlessNgx, "3", "secret"))
+            .save(1, &stored(InstanceKind::PaperlessNgx, "3", "secret"))
             .unwrap();
         let session = InstanceSession::new(
             account(InstanceKind::PaperlessNgx, "3"),
@@ -360,7 +364,7 @@ mod tests {
 
         session.sign_out().await.unwrap();
 
-        assert!(store.load().unwrap().is_none());
+        assert!(store.load(1).unwrap().is_none());
         assert_eq!(folders::get_folders(&pool).await.unwrap().len(), 1);
         assert_eq!(
             local_files::list_for_folder(&pool, folder)
@@ -381,7 +385,7 @@ mod tests {
         );
 
         store
-            .save(&stored(InstanceKind::PaperlessNgx, "1", "tok-1"))
+            .save(1, &stored(InstanceKind::PaperlessNgx, "1", "tok-1"))
             .unwrap();
         let first = session.sync_client().await.expect("ngx sync client");
         let second = session.sync_client().await.expect("cached ngx client");
@@ -393,13 +397,13 @@ mod tests {
 
         // Token change invalidates the cache.
         let ngx_two = stored(InstanceKind::PaperlessNgx, "1", "tok-2");
-        store.save(&ngx_two).unwrap();
+        store.save(1, &ngx_two).unwrap();
         let third = session.sync_client().await.expect("new ngx sync client");
         assert!(!Arc::ptr_eq(&first, &third));
 
         // Sign-out clears the cache.
         session.sign_out().await.unwrap();
-        store.save(&ngx_two).unwrap();
+        store.save(1, &ngx_two).unwrap();
         let fourth = session.sync_client().await.expect("rebuilt after sign-out");
         assert!(!Arc::ptr_eq(&third, &fourth));
     }

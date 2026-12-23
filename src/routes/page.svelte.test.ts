@@ -87,4 +87,23 @@ describe("app shell", () => {
     await fake.signOut();
     fake.state.syncStatus = "synchronized";
   });
+
+  it("starts afresh for the next Account that is still signed in after signing out", async () => {
+    fake.state.latencyMs = 0;
+    await storePreferences({ language: "en" });
+    await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_anna" });
+    render(Page);
+    await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_synchronized));
+
+    // Bob is signed in too, and his Synchronization is paused.
+    vi.spyOn(fake, "signOut").mockImplementationOnce(async () => {
+      await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_bob" });
+      fake.state.syncStatus = "paused";
+    });
+    await fireEvent.click(screen.getByRole("button", { name: en.nav_settings }));
+    await fireEvent.click(await screen.findByTestId("settings-sign-out"));
+    await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_paused));
+    await fake.signOut();
+    fake.state.syncStatus = "synchronized";
+  });
 });

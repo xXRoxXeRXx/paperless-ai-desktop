@@ -7,7 +7,7 @@ use crate::db;
 use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient, NgxInstanceClient};
-use crate::instance_session::{SharedCredentialStore, SignInRefresh};
+use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
 use crate::locale::{self, CurrentLocale};
 use crate::preferences;
@@ -383,14 +383,15 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
     let Ok(client) = HttpInstanceClient::new(&url, Some(api_key.trim().to_owned())) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let orphaned = orphaned_credentials(&app);
-    let outcome =
-        account::sign_in_with_api_key(&client, credentials(&app).as_ref(), &url, &api_key).await;
+    let account = match account::sign_in_with_api_key(&client, &url, &api_key).await {
+        Ok(account) => account,
+        Err(outcome) => return outcome,
+    };
     let refresh = SignInRefresh::PaperlessAi {
         client: &client,
         issued_key: false,
     };
-    complete_sign_in(&app, outcome, refresh, orphaned).await
+    complete_sign_in(&app, account, refresh).await
 }
 
 /// Signs in to a Paperless-ngx Instance with an API Token the user pasted, after checking it with
@@ -408,31 +409,23 @@ pub async fn sign_in_with_api_token(
     let Ok(client) = NgxInstanceClient::new(&url, &api_token) else {
         return SignInOutcome::failed(SignInFailure::InvalidToken);
     };
-    let orphaned = orphaned_credentials(&app);
-    let (outcome, server) =
-        account::sign_in_with_api_token(&client, credentials(&app).as_ref(), &url, &api_token)
-            .await;
-    let refresh = SignInRefresh::PaperlessNgx(server.as_ref());
-    complete_sign_in(&app, outcome, refresh, orphaned).await
+    match account::sign_in_with_api_token(&client, &url, &api_token).await {
+        Ok((account, server)) => {
+            complete_sign_in(&app, account, SignInRefresh::PaperlessNgx(&server)).await
+        }
+        Err(outcome) => outcome,
+    }
 }
 
-fn credentials(app: &AppHandle) -> SharedCredentialStore {
-    app.state::<SharedCredentialStore>().inner().clone()
-}
-
-fn orphaned_credentials(app: &AppHandle) -> Option<StoredAccount> {
-    app.state::<Accounts>().orphaned_credentials()
-}
-
-/// Adds or reopens the Account of a successful sign-in; the tray then shows it.
+/// Adds or reopens the Account the Instance accepted and saves its credentials; the tray then shows
+/// it.
 async fn complete_sign_in(
     app: &AppHandle,
-    outcome: SignInOutcome,
+    account: StoredAccount,
     refresh: SignInRefresh<'_>,
-    orphaned: Option<StoredAccount>,
 ) -> SignInOutcome {
     let accounts = app.state::<Accounts>().inner().clone();
-    let outcome = accounts.complete_sign_in(outcome, refresh, orphaned).await;
+    let outcome = accounts.complete_sign_in(account, refresh).await;
     crate::tray::show_current(app);
     outcome
 }
@@ -460,14 +453,15 @@ async fn run_sign_in(
     let Ok(client) = HttpInstanceClient::new(&url, None) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let store = credentials(app);
-    let orphaned = orphaned_credentials(app);
-    let outcome = account::sign_in(&client, store.as_ref(), &url, device_name, entered).await;
+    let account = match account::sign_in(&client, &url, device_name, entered).await {
+        Ok(account) => account,
+        Err(outcome) => return outcome,
+    };
     let refresh = SignInRefresh::PaperlessAi {
         client: &client,
         issued_key: true,
     };
-    complete_sign_in(app, outcome, refresh, orphaned).await
+    complete_sign_in(app, account, refresh).await
 }
 
 #[cfg(test)]

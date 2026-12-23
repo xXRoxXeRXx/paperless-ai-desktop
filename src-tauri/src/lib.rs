@@ -58,14 +58,11 @@ pub fn run() {
                 stored.language,
             )));
             app.manage(commands::AppDatabase(app_pool.clone()));
-            let credentials: instance_session::SharedCredentialStore =
-                std::sync::Arc::new(credentials::KeyringStore::default());
-            app.manage(credentials.clone());
             let handle = app.handle().clone();
             let accounts = tauri::async_runtime::block_on(Accounts::load(accounts::Shared {
                 data_dir,
                 app_pool,
-                credentials,
+                credentials: std::sync::Arc::new(credentials::KeyringStore::default()),
                 hasher: hashing::Hasher::default(),
                 events: std::sync::Arc::new(move |id, event| on_account_event(&handle, id, event)),
             }))?;
