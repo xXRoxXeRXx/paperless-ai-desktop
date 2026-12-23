@@ -1,6 +1,6 @@
 # PRD: Paperless-AI Desktop — Sync Client v1
 
-> **Done and partly superseded.** All stories shipped (0.2.0). Companion Mode is replaced by direct Paperless-ngx Instances: see [ADR-0004](../docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) and [prd-paperless-ngx-instance.md](prd-paperless-ngx-instance.md). Everything else here still applies.
+> **Done and partly superseded.** All stories shipped (0.2.0). Companion Mode is replaced by direct Paperless-ngx Instances: see [ADR-0004](../adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) and [paperless-ngx-instance.md](paperless-ngx-instance.md). Everything else here still applies.
 
 ## 1. Introduction
 
@@ -12,10 +12,10 @@ The app is modelled on **Lymic** (github.com/xXRoxXeRXx/lymic), the author's Imm
 
 **Read first:**
 
-- [GLOSSARY.md](../GLOSSARY.md): every capitalised term in this PRD (Instance, Built-in Archive, Companion Mode, Account, API Key, Document, Library, Local File, Linked Document, Document Version, Duplicate, Watched Folder, Synchronization, Queued Synchronization, Failed Synchronization). Use these words in code, UI copy and commits.
-- [ADR-0001](../docs/adr/0001-talk-only-to-paperless-ai-api.md): the app talks **only** to the Paperless-AI API, never to Paperless-ngx.
-- [ADR-0002](../docs/adr/0002-tauri-stack-modelled-on-lymic.md): Tauri 2 + Rust + SvelteKit, modelled on Lymic.
-- [ADR-0003](../docs/adr/0003-changed-local-files-and-companion-mode-outcomes.md): Duplicate detection, changed files, Companion Mode behaviour.
+- [GLOSSARY.md](../../GLOSSARY.md): every capitalised term in this PRD (Instance, Built-in Archive, Companion Mode, Account, API Key, Document, Library, Local File, Linked Document, Document Version, Duplicate, Watched Folder, Synchronization, Queued Synchronization, Failed Synchronization). Use these words in code, UI copy and commits.
+- [ADR-0001](../adr/0001-talk-only-to-paperless-ai-api.md): the app talks **only** to the Paperless-AI API, never to Paperless-ngx.
+- [ADR-0002](../adr/0002-tauri-stack-modelled-on-lymic.md): Tauri 2 + Rust + SvelteKit, modelled on Lymic.
+- [ADR-0003](../adr/0003-changed-local-files-and-companion-mode-outcomes.md): Duplicate detection, changed files, Companion Mode behaviour.
 - Upstream issues this PRD works around: clusterzx/paperless-ai#1080, #1081, #1082.
 
 ## 2. Goals

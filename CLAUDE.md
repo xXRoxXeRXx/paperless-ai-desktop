@@ -6,7 +6,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 
 - **Vocabulary**: [GLOSSARY.md](GLOSSARY.md). Name code, UI copy and commits with its terms (Instance, Watched Folder, Local File, Duplicate, Linked Document, Document Version, …).
 - **Decisions**: [docs/adr/](docs/adr/). Read them before touching the Instance client, the stack, or Duplicate and version handling.
-- **Scope and acceptance criteria**: [tasks/prd-paperless-ngx-instance.md](tasks/prd-paperless-ngx-instance.md) (shipped). [tasks/prd-desktop-sync-client-v1.md](tasks/prd-desktop-sync-client-v1.md) (shipped) still applies where the newer PRD does not change it. Open work is in the GitHub issues.
+- **Scope and acceptance criteria**: [docs/prd/paperless-ngx-instance.md](docs/prd/paperless-ngx-instance.md) (shipped). [docs/prd/desktop-sync-client-v1.md](docs/prd/desktop-sync-client-v1.md) (shipped) still applies where the newer PRD does not change it. Open work is in the GitHub issues.
 - **Pitfalls, demo addresses, release**: [docs/development.md](docs/development.md).
 
 ## Invariants

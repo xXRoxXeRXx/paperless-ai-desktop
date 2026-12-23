@@ -8,10 +8,10 @@ This PRD replaces Companion Mode with a **Paperless-ngx Instance**: the app talk
 
 **Read first:**
 
-- [GLOSSARY.md](../GLOSSARY.md): Instance, Paperless-AI Instance, Paperless-ngx Instance, Built-in Archive, Companion Mode, Account, API Key, API Token, Linked Document, Document Version, Duplicate, Duplicate Copy.
-- [ADR-0004](../docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md): the decision, the minimum versions and how Duplicates are handled.
-- [ADR-0001](../docs/adr/0001-talk-only-to-paperless-ai-api.md) and [ADR-0003](../docs/adr/0003-changed-local-files-and-companion-mode-outcomes.md): still valid for the Paperless-AI Instance; their Companion Mode parts are replaced by ADR-0004.
-- [prd-desktop-sync-client-v1.md](prd-desktop-sync-client-v1.md): everything not mentioned here stays as specified there.
+- [GLOSSARY.md](../../GLOSSARY.md): Instance, Paperless-AI Instance, Paperless-ngx Instance, Built-in Archive, Companion Mode, Account, API Key, API Token, Linked Document, Document Version, Duplicate, Duplicate Copy.
+- [ADR-0004](../adr/0004-paperless-ngx-directly-instead-of-companion-mode.md): the decision, the minimum versions and how Duplicates are handled.
+- [ADR-0001](../adr/0001-talk-only-to-paperless-ai-api.md) and [ADR-0003](../adr/0003-changed-local-files-and-companion-mode-outcomes.md): still valid for the Paperless-AI Instance; their Companion Mode parts are replaced by ADR-0004.
+- [desktop-sync-client-v1.md](desktop-sync-client-v1.md): everything not mentioned here stays as specified there.
 
 ## 2. Goals
 
