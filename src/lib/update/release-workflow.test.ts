@@ -52,7 +52,7 @@ describe("release workflow", () => {
     );
     expect(releaseWorkflow).toContain("draft: true");
     expect(releaseWorkflow).toContain("releaseId: ${{ needs.create-release.outputs.release_id }}");
-    expect(releaseWorkflow).toContain("includeUpdaterJson: true");
+    expect(releaseWorkflow).toContain("uploadUpdaterJson: true");
     expect(JSON.parse(tauriConf).bundle.createUpdaterArtifacts).toBe(true);
   });
 
