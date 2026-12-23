@@ -25,8 +25,20 @@ The Paperless-AI operating mode in which the Documents live in a separate Paperl
 _Avoid_: ngx mode, sidecar mode
 
 **Account**:
-The one sign-in of the client: an Instance together with the API Key or API Token of one user there. The client holds exactly one Account at a time.
-_Avoid_: Profile, login, connection
+A sign-in of the client: one user of one Instance, together with that user's API Key or API Token. The client can hold several Accounts, on the same or on different Instances, but each user of an Instance only once. Synchronization runs for every Account at the same time and independently of the others.
+_Avoid_: Profile, login, connection, multi-user
+
+**Account Name**:
+The name the user gives an Account to tell it apart from the others, such as "Private" or "Company". It exists only in the client and starts as the user's display name on the Instance.
+_Avoid_: Label, alias, username
+
+**Sign-out**:
+Ending an Account's access to its Instance while the client keeps the Account with its Watched Folders and Synchronization history. Signing in again as the same user continues where it stopped.
+_Avoid_: Removing an Account, disconnect
+
+**Account Removal**:
+Making the client forget an Account altogether: its credentials, Watched Folders and Synchronization history. Local Files and Documents stay untouched.
+_Avoid_: Sign-out, deleting an Account
 
 **API Key**:
 A personal, revocable credential issued by a Paperless-AI Instance that authorises the client to act with a limited set of permissions.
@@ -73,7 +85,7 @@ _Avoid_: Upload state, OCR state, sync state
 ## Synchronization
 
 **Watched Folder**:
-A configured local directory whose Local Files the client discovers and keeps under observation. The user may configure several.
+A local directory configured for one Account, whose Local Files the client discovers and keeps under observation. An Account may have several. The same directory can be a Watched Folder of several Accounts; each then brings its files into its own Instance independently.
 _Avoid_: Sync folder, source folder, consume folder, inbox
 
 **Synchronization**:
