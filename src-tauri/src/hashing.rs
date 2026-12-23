@@ -8,10 +8,13 @@
 //!   with it.
 //! - SHA-256 is the identity of the content (Skip, `last_uploaded_sha256`, Idempotency-Key); the
 //!   MD5 serves only the checksum lookup.
+//! - A Local File that became a link, or lies in a folder that became one, is [`HashError::Missing`]:
+//!   what the link points to may lie outside the Watched Folder.
 //! - Files are opened read-only: hashing never changes anything on disk.
 
 use crate::db::{local_files, local_files::LocalFile, to_ms};
 use crate::instance::ChecksumKind;
+use crate::watched_folders::admission::is_behind_link;
 use crate::watched_folders::cancel::CancelToken;
 use crate::watched_folders::paths::FolderPath;
 use md5::Md5;
@@ -31,7 +34,7 @@ const CHUNK_SIZE: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HashError {
-    /// The file is no longer on disk (or its row is gone).
+    /// The file is no longer on disk (or its row is gone), or a link took its place.
     #[error("the file is no longer there")]
     Missing,
     /// The file changed while it was hashed, or its row was updated meanwhile: try again later.
@@ -195,9 +198,16 @@ impl Hasher {
         let path = absolute_path(folder_path, &file.relative_path);
         let on_disk = {
             let path = path.clone();
-            tokio::task::spawn_blocking(move || stat(&path))
-                .await
-                .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))?
+            let root = folder_path.to_path_buf();
+            let relative = file.relative_path.clone();
+            tokio::task::spawn_blocking(move || {
+                if is_behind_link(&root, &relative) {
+                    return Err(HashError::Missing);
+                }
+                stat(&path)
+            })
+            .await
+            .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))?
         };
 
         if on_disk == Stamp::of_row(file) {
@@ -660,6 +670,30 @@ mod tests {
         .unwrap();
         assert!(!stored);
         assert_eq!(fixture.row(file.id).await.sha256, None);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_became_a_link_is_missing_even_with_a_stored_hash() {
+        use crate::watched_folders::admission::test_links::move_behind_link;
+        for moved in ["Inbox/a.pdf", "Inbox"] {
+            let fixture = Fixture::new().await;
+            let file = fixture.add("Inbox/a.pdf", b"abc").await;
+            fixture.hash(&file).await.unwrap();
+            let file = fixture.row(file.id).await;
+            assert!(file.sha256.is_some());
+            let outside = tempfile::tempdir().unwrap();
+            let path = absolute_path(&fixture.folder_path(), moved);
+            if !move_behind_link(&path, outside.path()) {
+                continue;
+            }
+
+            let result = fixture.hash(&file).await;
+
+            assert!(
+                matches!(result, Err(HashError::Missing)),
+                "{moved}: {result:?}"
+            );
+        }
     }
 
     #[tokio::test]

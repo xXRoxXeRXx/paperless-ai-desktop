@@ -6,6 +6,8 @@
 //! folder that is not admitted is not entered, so nothing below it is admitted either. A Local
 //! File is an admitted file of a supported type ([`file_types::is_supported`]). Symbolic links and
 //! Windows junctions are never followed: what they point to may lie outside the Watched Folder.
+//! A Local File may become a link while it waits in Queued Synchronization, so hashing and
+//! uploading ask again ([`is_behind_link`]).
 //!
 //! The scanner walks down from the root and checks each entry on the way ([`Admission::walk_filter`]);
 //! the watcher sees single paths and checks the path and every folder above it
@@ -44,6 +46,9 @@ impl<'a> Admission<'a> {
     /// Whether the entry at `relative` and every folder above it are admitted and none of them is
     /// a link, reading their metadata from disk.
     pub fn admits_path(&self, relative: &str) -> bool {
+        if is_behind_link(self.root, relative) {
+            return false;
+        }
         let mut path = self.root.to_path_buf();
         let mut prefix = String::new();
         relative.split('/').all(|part| {
@@ -52,10 +57,7 @@ impl<'a> Admission<'a> {
                 prefix.push('/');
             }
             prefix.push_str(part);
-            // Not `metadata`, which would describe the target of a link.
-            let metadata = std::fs::symlink_metadata(&path).ok();
-            !metadata.as_ref().is_some_and(Metadata::is_symlink)
-                && self.admits_entry(&prefix, metadata.as_ref())
+            self.admits_entry(&prefix, std::fs::symlink_metadata(&path).ok().as_ref())
         })
     }
 
@@ -87,6 +89,17 @@ impl<'a> Admission<'a> {
     pub fn is_walked_local_file(&self, entry: &walkdir::DirEntry) -> bool {
         entry.file_type().is_file() && file_types::is_supported(entry.path(), self.types)
     }
+}
+
+/// Whether the entry at `relative` or a folder above it, up to the Watched Folder at `root`, is a
+/// symbolic link or a Windows junction. An entry that is not there is no link.
+pub fn is_behind_link(root: &Path, relative: &str) -> bool {
+    let mut path = root.to_path_buf();
+    relative.split('/').any(|part| {
+        path.push(part);
+        // Not `metadata`, which would describe the target of a link.
+        std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink())
+    })
 }
 
 /// `path` relative to `root`, `/`-separated, as stored in `local_files`. `None` outside `root`
@@ -129,6 +142,18 @@ pub(crate) mod test_links {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// Moves the file or folder at `path` to `outside` and links to it from its old place. Reading
+    /// through the link gives the same content, size and mtime. `false` as in [`link_file`].
+    pub fn move_behind_link(path: &Path, outside: &Path) -> bool {
+        let target = outside.join(path.file_name().unwrap());
+        std::fs::rename(path, &target).unwrap();
+        if target.is_dir() {
+            link_folder(&target, path);
+            return true;
+        }
+        link_file(&target, path)
     }
 
     /// Links the file `link` to `target`. `false` when Windows does not let this user create

@@ -3,6 +3,10 @@
 //! - Depends only on the [`InstanceClient`] trait (FR-30); tests use `FakeInstance`.
 //! - An upload carries `Idempotency-Key: <sha256>` and nothing but the file (FR-21): the Instance
 //!   picks the user's default Library and its AI fills in the metadata.
+//! - Right before every upload the file is checked again: it must be as it was hashed and must not
+//!   have become a link out of the Watched Folder. Between this check and opening the file a link
+//!   could still slip in; that takes someone who can already write to the Watched Folder and hits
+//!   that moment, and is accepted.
 //! - After a successful upload `last_uploaded_sha256` is the uploaded hash, so this client never
 //!   uploads the same content for the Local File again (FR-22).
 //! - `rejected`, `failed` and 415 make a Failed Synchronization that is not retried on its own.
@@ -35,10 +39,11 @@ use crate::hashing::{absolute_path, FileHash};
 use crate::instance::{
     InstanceClient, InstanceError, UploadFile, UploadResult, UploadStatus, VERSION_COMMENT,
 };
+use crate::watched_folders::admission::is_behind_link;
 use crate::watched_folders::cancel::CancelToken;
 use crate::watched_folders::paths::FolderPath;
 use sqlx::SqlitePool;
-use std::path::Path;
+use std::path::PathBuf;
 
 /// What processing a Local File led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,16 +201,11 @@ async fn carry_out(
             if cancel.is_cancelled() {
                 return Ok(Processed::Cancelled);
             }
-            let path = absolute_path(folder_path, &file.relative_path);
-            if !still_as_hashed(&path, hash) {
-                return Ok(Processed::FileChanged);
-            }
-            let filename = file_name(&file.relative_path);
             match action {
                 Action::UploadVersion(document_id) => {
-                    upload_version(pool, client, file.id, &path, filename, hash, document_id).await
+                    upload_version(pool, client, folder_path, file, hash, document_id).await
                 }
-                _ => upload_new(pool, client, file.id, &path, filename, hash).await,
+                _ => upload_new(pool, client, folder_path, file, hash).await,
             }
         }
     }
@@ -214,18 +214,21 @@ async fn carry_out(
 async fn upload_new(
     pool: &SqlitePool,
     client: &dyn InstanceClient,
-    id: i64,
-    path: &Path,
-    filename: &str,
+    folder_path: &FolderPath,
+    file: &LocalFile,
     hash: &FileHash,
 ) -> Result<Processed, sqlx::Error> {
+    let Some(path) = path_as_hashed(folder_path, file, hash) else {
+        return Ok(Processed::FileChanged);
+    };
+    let id = file.id;
     local_files::mark_upload_started(pool, id, &hash.sha256).await?;
-    let file = UploadFile {
-        path,
-        filename,
+    let upload = UploadFile {
+        path: &path,
+        filename: file_name(&file.relative_path),
         sha256: &hash.sha256,
     };
-    match client.upload(&file).await {
+    match client.upload(&upload).await {
         Ok(result) => record_upload(pool, id, &hash.sha256, result, None).await,
         Err(error) => record_error(pool, id, error).await,
     }
@@ -234,22 +237,26 @@ async fn upload_new(
 async fn upload_version(
     pool: &SqlitePool,
     client: &dyn InstanceClient,
-    id: i64,
-    path: &Path,
-    filename: &str,
+    folder_path: &FolderPath,
+    file: &LocalFile,
     hash: &FileHash,
     document_id: i64,
 ) -> Result<Processed, sqlx::Error> {
+    let Some(path) = path_as_hashed(folder_path, file, hash) else {
+        return Ok(Processed::FileChanged);
+    };
+    let id = file.id;
     local_files::mark_upload_started(pool, id, &hash.sha256).await?;
+    let filename = file_name(&file.relative_path);
     match client
-        .upload_version(document_id, path, filename, VERSION_COMMENT)
+        .upload_version(document_id, &path, filename, VERSION_COMMENT)
         .await
     {
         Ok(result) => record_upload(pool, id, &hash.sha256, result, Some(document_id)).await,
         // The Linked Document was deleted, or the Instance has no versions (any more): the content
         // becomes a new Document, and the Local File is linked to it.
         Err(InstanceError::NotFound | InstanceError::NotSupported(_)) => {
-            upload_new(pool, client, id, path, filename, hash).await
+            upload_new(pool, client, folder_path, file, hash).await
         }
         Err(error) => record_error(pool, id, error).await,
     }
@@ -388,14 +395,20 @@ pub(crate) fn failure_of(result: &UploadResult) -> FailureReason {
     )
 }
 
-/// Whether the file on disk still has the size and mtime it had when it was hashed, so the upload
-/// sends the content the `Idempotency-Key` names.
-fn still_as_hashed(path: &Path, hash: &FileHash) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| {
+/// The path to upload `file` from, if the file on disk still has the size and mtime it had when it
+/// was hashed (so the upload sends the content the `Idempotency-Key` names) and did not become a
+/// link.
+fn path_as_hashed(folder_path: &FolderPath, file: &LocalFile, hash: &FileHash) -> Option<PathBuf> {
+    if is_behind_link(&folder_path.to_path_buf(), &file.relative_path) {
+        return None;
+    }
+    let path = absolute_path(folder_path, &file.relative_path);
+    let unchanged = std::fs::metadata(&path).is_ok_and(|metadata| {
         metadata.is_file()
             && i64::try_from(metadata.len()).ok() == Some(hash.size)
             && metadata.modified().map(to_ms).ok() == Some(hash.mtime)
-    })
+    });
+    unchanged.then_some(path)
 }
 
 /// The original file name: the last segment of the relative path.
@@ -412,6 +425,7 @@ mod tests {
     use crate::instance::fake::{Call, CallKind, FakeInstance};
     use crate::instance::{ArchiveMode, Capabilities, ChecksumKind};
     use crate::sync::decide;
+    use crate::watched_folders::admission::test_links::move_behind_link;
     use std::fs;
 
     struct Fixture {
@@ -829,6 +843,92 @@ mod tests {
         );
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
         assert_eq!(fixture.row(file.id).await.state, LocalFileState::Pending);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_became_a_link_since_hashing_is_not_uploaded() {
+        for moved in ["Inbox/scan.pdf", "Inbox"] {
+            for action in [Action::UploadNew, Action::UploadVersion(1)] {
+                let fixture = Fixture::new(FakeInstance::builtin()).await;
+                let (file, hash) = fixture.add("Inbox/scan.pdf", b"x").await;
+                let outside = tempfile::tempdir().unwrap();
+                let path = absolute_path(&fixture.folder_path(), moved);
+                if !move_behind_link(&path, outside.path()) {
+                    continue;
+                }
+
+                assert_eq!(
+                    fixture.run(&file, &hash, action).await,
+                    Processed::FileChanged,
+                    "{moved}, {action:?}"
+                );
+                assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+                assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 0);
+            }
+        }
+    }
+
+    /// An Instance whose Linked Document is gone; while it answers that, the folder at `folder`
+    /// becomes a link.
+    struct LinksDuringVersion {
+        fake: FakeInstance,
+        folder: PathBuf,
+        outside: tempfile::TempDir,
+    }
+
+    #[async_trait::async_trait]
+    impl InstanceClient for LinksDuringVersion {
+        fn capabilities(&self) -> Capabilities {
+            InstanceClient::capabilities(&self.fake)
+        }
+
+        async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
+            InstanceClient::upload(&self.fake, file).await
+        }
+
+        async fn upload_version(
+            &self,
+            _document_id: i64,
+            _path: &std::path::Path,
+            _filename: &str,
+            _comment: &str,
+        ) -> Result<UploadResult, InstanceError> {
+            assert!(move_behind_link(&self.folder, self.outside.path()));
+            Err(InstanceError::NotFound)
+        }
+
+        async fn find_document_by_checksum(
+            &self,
+            checksum: &str,
+        ) -> Result<Option<i64>, InstanceError> {
+            InstanceClient::find_document_by_checksum(&self.fake, checksum).await
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fallback_to_a_new_document_checks_for_a_link_again() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let (file, hash) = fixture.add("Inbox/scan.pdf", b"x").await;
+        let client = LinksDuringVersion {
+            fake: FakeInstance::builtin(),
+            folder: absolute_path(&fixture.folder_path(), "Inbox"),
+            outside: tempfile::tempdir().unwrap(),
+        };
+
+        let outcome = process(
+            &fixture.pool,
+            &client,
+            &fixture.folder_path(),
+            &file,
+            &hash,
+            Action::UploadVersion(1),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome, Processed::FileChanged);
+        assert_eq!(client.fake.call_count(CallKind::Upload), 0);
     }
 
     #[tokio::test]

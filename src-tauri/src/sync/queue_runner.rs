@@ -630,7 +630,9 @@ fn log_outcome(
             Processed::Cancelled => log::debug!("{path}: its Watched Folder was removed"),
         },
         Ok(FileOutcome::Deferred) => log::debug!("{path}: put aside until later"),
-        Ok(FileOutcome::Forgotten) => log::info!("{path}: gone from disk, forgotten locally"),
+        Ok(FileOutcome::Forgotten) => {
+            log::info!("{path}: gone from disk or now a link, forgotten locally")
+        }
         Ok(FileOutcome::Cancelled) => log::debug!("{path}: its Watched Folder was removed"),
         Err(error) => log::error!("{path}: database error: {error}"),
     }
@@ -1084,6 +1086,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
         service.abort();
+    }
+
+    #[tokio::test]
+    async fn a_queued_file_that_became_a_link_is_forgotten_and_not_uploaded() {
+        use crate::watched_folders::admission::test_links::move_behind_link;
+        for fake in [FakeInstance::builtin, || FakeInstance::ngx(10)] {
+            for moved in ["batch/000.pdf", "batch"] {
+                let fixture = Fixture::new(fake()).await;
+                fixture.add_many(1).await;
+                let outside = tempfile::tempdir().unwrap();
+                if !move_behind_link(&fixture.dir.path().join(moved), outside.path()) {
+                    continue;
+                }
+
+                run_until_idle(&fixture.context()).await.unwrap();
+
+                assert_eq!(fixture.fake.call_count(CallKind::Upload), 0, "{moved}");
+                assert!(fixture.rows().await.is_empty(), "{moved}");
+                assert!(outside.path().read_dir().unwrap().next().is_some());
+            }
+        }
     }
 
     #[tokio::test]
