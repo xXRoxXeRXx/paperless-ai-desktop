@@ -57,6 +57,8 @@ export interface FakeAccountHost {
   pickedFolder(): string | null;
   /** Why the file manager cannot be opened; `null` when it can. */
   fileManagerFailure(): string | null;
+  /** The Watched Folders of another Account; fails when there is no usable one. */
+  watchedFoldersOf(accountId: number): Promise<WatchedFolder[]>;
   /** Runs a method, unless a test makes it fail or wait. */
   call(name: keyof AccountPorts, method: (...args: unknown[]) => Promise<unknown>, args: unknown[]): Promise<unknown>;
 }
@@ -72,6 +74,7 @@ export const ACCOUNT_METHODS: Record<keyof AccountPorts, { needsDatabase: boolea
   onSyncProgress: { needsDatabase: false },
   listWatchedFolders: { needsDatabase: true },
   addWatchedFolder: { needsDatabase: true },
+  copyWatchedFoldersFrom: { needsDatabase: true },
   removeWatchedFolder: { needsDatabase: true },
   setExclusionPatterns: { needsDatabase: true },
   getSyncPaused: { needsDatabase: true },
@@ -193,6 +196,15 @@ export class FakeAccount implements AccountPorts {
     };
     this.state.watchedFolders.push(folder);
     return { kind: "added", folder: structuredClone(folder) };
+  }
+
+  /** Like the backend: leaves out what overlaps, so copying twice changes nothing. */
+  async copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {
+    const source = await this.#host.watchedFoldersOf(sourceAccountId);
+    for (const { path, exclusionPatterns } of source) {
+      const outcome = await this.addWatchedFolder(path);
+      if (outcome.kind === "added") await this.setExclusionPatterns(outcome.folder.id, exclusionPatterns);
+    }
   }
 
   async removeWatchedFolder(id: number): Promise<void> {

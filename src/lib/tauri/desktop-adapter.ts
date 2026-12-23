@@ -81,8 +81,9 @@ export type SignInFailure =
 
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
 export type SignInOutcome =
-  | { kind: "signedIn"; account: Account }
-  | { kind: "unavailable"; account: Account }
+  /** `added`: the Account is new; otherwise its credentials were replaced. */
+  | { kind: "signedIn"; account: Account; added: boolean }
+  | { kind: "unavailable"; account: Account; added: boolean }
   | { kind: "twoFactor"; ticket: string }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
@@ -334,6 +335,8 @@ export interface AccountPort {
    * it from the keyring.
    */
   signOut(accountId: number): Promise<void>;
+  /** Changes the Account Name and answers the Account; an empty name becomes the display name. */
+  renameAccount(accountId: number, name: string): Promise<Account>;
   /**
    * Calls `handler` when `listAccounts` may answer something else: the keyring was locked at start
    * and can be read now, which a sign-out of any Account can bring about, too. Resolves to a function that stops it.
@@ -349,6 +352,11 @@ export interface WatchedFoldersPort {
   listWatchedFolders(): Promise<WatchedFolder[]>;
   /** Adds a Watched Folder; refused when it equals, lies inside or contains an existing one. */
   addWatchedFolder(path: string): Promise<AddFolderOutcome>;
+  /**
+   * Adds the Watched Folders of the Account `sourceAccountId` with their Exclusion Patterns and
+   * starts to synchronize them. The two lists are independent afterwards.
+   */
+  copyWatchedFoldersFrom(sourceAccountId: number): Promise<void>;
   /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
   removeWatchedFolder(id: number): Promise<void>;
   /**
@@ -469,6 +477,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<void>("sign_out", { accountId });
   }
 
+  renameAccount(accountId: number, name: string): Promise<Account> {
+    return invoke<Account>("rename_account", { accountId, name });
+  }
+
   onAccountsChanged(handler: () => void): Promise<() => void> {
     return listen("accounts-changed", () => handler());
   }
@@ -576,6 +588,10 @@ class TauriAccountPorts implements AccountPorts {
       if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
       throw error;
     }
+  }
+
+  copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {
+    return invoke<void>("copy_watched_folders", { accountId: this.#accountId, sourceAccountId });
   }
 
   async removeWatchedFolder(id: number): Promise<void> {

@@ -113,6 +113,18 @@ describe("Accounts in the sidebar", () => {
     expect(screen.getByTestId("sync-status-title")).toHaveTextContent("Synchronizing 4 of 10");
   });
 
+  it("says that an added Account was there already, until dismissed", async () => {
+    await locale.set("en");
+    const { app } = await openDemo();
+    app.openSignIn();
+    app.signedIn({ kind: "signedIn", account: DEMO_ACCOUNTS[1].account!, added: false });
+    const notice = await screen.findByTestId("account-already-added");
+    expect(notice).toHaveTextContent(en.account_already_added);
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Company");
+    await fireEvent.click(within(notice).getByRole("button", { name: en.account_already_added_dismiss }));
+    expect(screen.queryByTestId("account-already-added")).not.toBeInTheDocument();
+  });
+
   it("offers to add an Account", async () => {
     await locale.set("de");
     const { onAddAccount } = await openWith();

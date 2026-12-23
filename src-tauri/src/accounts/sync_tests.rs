@@ -185,7 +185,7 @@ async fn sign_in(
         display_name: None,
     };
     match accounts.complete_sign_in(credentials, refresh).await {
-        SignInOutcome::SignedIn { account } => accounts.get(account.id).unwrap(),
+        SignInOutcome::SignedIn { account, .. } => accounts.get(account.id).unwrap(),
         outcome => panic!("signed in, not {outcome:?}"),
     }
 }
@@ -481,4 +481,51 @@ async fn a_stopped_account_sends_nothing_more_and_lets_go_of_its_database() {
     assert_eq!(two.ai.fake.calls(), calls);
     assert!(!database.exists());
     two.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copied_watched_folders_keep_their_exclusions_and_become_independent() {
+    let two = TwoAccounts::new(FakeInstance::builtin(), FakeInstance::ngx(10)).await;
+    let (private, scans) = (two.directory("private", 3), two.directory("scans", 2));
+    let (ai, ngx) = (&two.ai.runtime, &two.ngx.runtime);
+    two.ai.watch(&private).await;
+    two.ai.watch(&scans).await;
+    let folders = folders_of(ai).await;
+    let patterns = vec!["private-00.pdf".to_owned()];
+    watched_folders::set_exclusion_patterns(&ai.pool, &ai.scans, folders[0].id, patterns.clone())
+        .await
+        .unwrap();
+    two.ai.synchronized(4).await;
+    assert!(two.ngx.fake.documents().is_empty(), "no Watched Folder yet");
+
+    // One of them is there already, as after a second attempt.
+    two.ngx.watch(&scans).await;
+    ngx.copy_watched_folders(ai).await.unwrap();
+    two.ngx.synchronized(4).await;
+    ngx.copy_watched_folders(ai).await.unwrap();
+    let copies = folders_of(ngx).await;
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[1].path, folders[0].path);
+    assert_eq!(copies[1].exclusion_patterns, patterns);
+    let expected = [
+        "private-01.pdf",
+        "private-02.pdf",
+        "scans-00.pdf",
+        "scans-01.pdf",
+    ];
+    assert_eq!(two.ngx.filenames(), expected);
+
+    // The copy is watched, and changing one list leaves the other.
+    write(&private, "private-03.pdf");
+    two.ngx.synchronized(5).await;
+    watched_folders::remove(&ai.pool, &ai.cancellations, folders[0].id)
+        .await
+        .unwrap();
+    assert_eq!(folders_of(ai).await.len(), 1);
+    assert_eq!(folders_of(ngx).await, copies);
+    two.quit().await;
+}
+
+async fn folders_of(runtime: &AccountRuntime) -> Vec<db::folders::WatchedFolder> {
+    db::folders::get_folders(&runtime.pool).await.unwrap()
 }

@@ -16,7 +16,7 @@
   }: {
     controller: ConnectController;
     signIn: SignInController;
-    /** Set while another Account is signed in: goes back to it. */
+    /** Set while there are Accounts: goes back to the one that was open. */
     onCancel?: () => void;
   } = $props();
 

@@ -73,7 +73,7 @@ describe("AppController", () => {
     expect(app.selected?.id).toBe(2);
   });
 
-  it("adds the Account of a sign-in and opens its tab", async () => {
+  it("adds the Account of a sign-in, asks for its name and opens its tab", async () => {
     const fake = both();
     const app = new AppController(fake);
     await app.load();
@@ -82,17 +82,50 @@ describe("AppController", () => {
     const outcome = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
     if (outcome.kind !== "signedIn") throw new Error("not signed in");
     app.signedIn(outcome);
+    expect(app.view).toBe("setup");
+    await app.setup?.saveName();
+    expect(app.setup, "no other Account has Watched Folders").toBeNull();
+    expect(app.alreadyAdded).toBe(false);
     expect(app.view).toBe("main");
     expect(app.page).toBe("account");
     expect(app.sessions.map((session) => session.id)).toEqual([1, 2, 3]);
     expect(app.selected?.id).toBe(3);
   });
 
+  it("says so when the added Account was there already, until its tab is left", async () => {
+    const app = new AppController(both());
+    await app.load();
+    const again = { kind: "signedIn", account: bob, added: false } as const;
+    app.openSignIn();
+    app.signedIn(again);
+    expect(app.view).toBe("main");
+    expect(app.selected?.id).toBe(2);
+    expect(app.alreadyAdded).toBe(true);
+    app.openPage("info");
+    app.openAccount(2);
+    expect(app.alreadyAdded).toBe(false);
+
+    app.openSignIn(2);
+    app.signedIn(again);
+    expect(app.alreadyAdded, "the user signed in to this one on purpose").toBe(false);
+    app.openSignIn(1);
+    app.signedIn(again);
+    expect(app.alreadyAdded).toBe(true);
+  });
+
+  it("skips the steps for a new Account whose database cannot be opened", async () => {
+    const app = new AppController(both());
+    await app.load();
+    app.signedIn({ kind: "unavailable", account: { ...anna, id: 3 }, added: true });
+    expect(app.view).toBe("main");
+    expect(app.selected?.status).toBe("unavailable");
+  });
+
   it("keeps the session of an Account the user signs in to again", async () => {
     const app = new AppController(both());
     await app.load();
     const session = app.sessions[1];
-    app.signedIn({ kind: "signedIn", account: { ...bob, displayName: "Bob" } });
+    app.signedIn({ kind: "signedIn", account: { ...bob, displayName: "Bob" }, added: false });
     expect(app.sessions).toHaveLength(2);
     expect(app.selected).toBe(session);
     expect(session.state).toBe("signedIn");
@@ -121,7 +154,7 @@ describe("AppController", () => {
     await app.load();
     fake.holdNext("listAccounts");
     fake.unlockKeyring(bob);
-    app.signedIn({ kind: "signedIn", account: anna });
+    app.signedIn({ kind: "signedIn", account: anna, added: false });
     await vi.waitFor(() => expect(app.sessions[1].state).toBe("signedIn"));
   });
 

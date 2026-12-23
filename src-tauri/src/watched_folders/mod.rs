@@ -136,6 +136,25 @@ pub async fn add_on_volumes(
     })
 }
 
+/// Copies the Watched Folders of the Account in `source` with their Exclusion Patterns into `target`,
+/// without their Local Files; afterwards the two lists are independent. A folder that equals, lies
+/// inside or contains one `target` already has is left out, so copying twice changes nothing.
+/// Returns the ids of the added ones.
+pub async fn copy(source: &SqlitePool, target: &SqlitePool) -> Result<Vec<i64>, sqlx::Error> {
+    let existing: Vec<String> = folders::get_folders(target)
+        .await?
+        .into_iter()
+        .map(|folder| folder.path)
+        .collect();
+    let mut copied = folders::get_folders(source).await?;
+    copied.retain(|folder| {
+        folder
+            .folder_path()
+            .is_some_and(|path| check_overlap(&path, &existing).is_ok())
+    });
+    folders::add_copies(target, &copied).await
+}
+
 /// Removes a Watched Folder: cancels its queued and running work, then deletes the folder row and
 /// (by cascade) its `local_files` rows. Returns whether the folder existed.
 pub async fn remove(

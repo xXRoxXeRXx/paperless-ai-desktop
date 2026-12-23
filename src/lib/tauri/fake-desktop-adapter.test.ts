@@ -162,6 +162,32 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     await expect(fake.forAccount(5).listWatchedFolders()).resolves.toEqual([]);
   });
 
+  it("renames an Account; an empty name becomes the display name", async () => {
+    const fake = demo();
+    await expect(fake.renameAccount(1, " Home ")).resolves.toMatchObject({ name: "Home" });
+    await expect(fake.renameAccount(1, " ")).resolves.toMatchObject({ name: "Anna" });
+    expect((await fake.listAccounts())[0].account.name).toBe("Anna");
+    await expect(fake.renameAccount(99, "Home")).rejects.toMatch("no Account 99");
+  });
+
+  it("copies Watched Folders with their Exclusion Patterns into an independent list", async () => {
+    const fake = demo();
+    const added = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
+    expect(added).toMatchObject({ added: true });
+    await fake.forAccount(1).setExclusionPatterns(1, ["*.draft.pdf"]);
+    await fake.forAccount(5).copyWatchedFoldersFrom(1);
+    await fake.forAccount(5).copyWatchedFoldersFrom(1);
+    const list = async (id: number) =>
+      (await fake.forAccount(id).listWatchedFolders()).map(({ path, exclusionPatterns }) => ({ path, exclusionPatterns }));
+    const source = await list(1);
+    expect(source[0].exclusionPatterns).toEqual(["*.draft.pdf"]);
+    expect(await list(5)).toEqual(source);
+
+    await fake.forAccount(5).removeWatchedFolder(1);
+    expect(await list(1)).toEqual(source);
+    await expect(fake.forAccount(5).copyWatchedFoldersFrom(99)).rejects.toMatch("no usable Account 99");
+  });
+
   it("resumes after an update only the Accounts that were running", async () => {
     const fake = demo();
     const paused = () => Promise.all([1, 2, 3].map((id) => fake.forAccount(id).getSyncPaused()));

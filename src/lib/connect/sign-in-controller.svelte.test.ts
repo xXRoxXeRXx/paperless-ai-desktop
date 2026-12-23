@@ -9,7 +9,7 @@ import {
 import type { ConnectedInstance } from "./connect-controller.svelte";
 import { SignInController, type SignedIn } from "./sign-in-controller.svelte";
 
-const signedInAs = (account: Account): SignedIn => ({ kind: "signedIn", account });
+const signedInAs = (account: Account): SignedIn => ({ kind: "signedIn", account, added: true });
 
 const URL = "https://paperless.example.com";
 
@@ -98,7 +98,7 @@ describe("SignInController", () => {
     await controller.submit();
 
     const account = { id: 1, kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" };
-    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account, added: true });
     expect(await fake.listAccounts()).toEqual([{ account, state: "signedIn", signedIn: true }]);
     expect(fake.deviceNames).toEqual(["Paperless-AI Desktop (fake-pc)"]);
     expect(controller.password).toBe("");
@@ -224,7 +224,7 @@ describe("SignInController", () => {
     expect(controller.busy).toBe(true);
     expect(controller.canSubmitPassword).toBe(false);
     controller.cancel();
-    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" } });
+    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" }, added: true });
     await pending;
 
     expect(controller.busy).toBe(false);
@@ -296,6 +296,7 @@ describe("SignInController", () => {
     expect(signedIn).toHaveBeenCalledWith({
       kind: "unavailable",
       account: { id: 1, kind: "paperlessAi", instanceUrl: "https://broken.example", userId: "1", displayName: "Anna", name: "Anna" },
+      added: true,
     });
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
@@ -381,7 +382,7 @@ describe("SignInController and the checked Instance", () => {
 
     const pending = controller.submit();
     controller.setInstance(checked("https://other.example"));
-    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" } });
+    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" }, added: true });
     await pending;
 
     expect(controller.busy).toBe(false);

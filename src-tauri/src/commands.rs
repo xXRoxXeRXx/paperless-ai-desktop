@@ -1,6 +1,8 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
-use crate::account::{self, AccountEntry, Credentials, SignInFailure, SignInOutcome};
+use crate::account::{
+    self, AccountEntry, AccountSummary, Credentials, SignInFailure, SignInOutcome,
+};
 use crate::accounts::{AccountRuntime, Accounts};
 use crate::credentials::StoredAccount;
 use crate::db;
@@ -63,6 +65,23 @@ pub async fn list_accounts(app: AppHandle) -> Vec<AccountEntry> {
     entries
 }
 
+/// Changes the Account Name and answers the Account; an empty name becomes the display name.
+#[tauri::command]
+pub async fn rename_account(
+    app: AppHandle,
+    account_id: i64,
+    name: String,
+) -> Result<AccountSummary, String> {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let renamed = accounts
+        .rename(account_id, &name)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no Account {account_id}"))?;
+    crate::tray::show_current(&app);
+    Ok(renamed)
+}
+
 /// Every Watched Folder with its path and the number of Local Files per state.
 #[tauri::command]
 pub async fn list_watched_folders(
@@ -93,6 +112,22 @@ pub async fn add_watched_folder(
     }
     account.scans.request(folder.id);
     Ok(folder)
+}
+
+/// Copies the Watched Folders of another Account with their Exclusion Patterns and starts to
+/// synchronize them. The two lists are independent afterwards.
+#[tauri::command]
+pub async fn copy_watched_folders(
+    app: AppHandle,
+    account_id: i64,
+    source_account_id: i64,
+) -> Result<(), String> {
+    let target = account(&app, account_id)?;
+    let source = account(&app, source_account_id)?;
+    target
+        .copy_watched_folders(&source)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Replaces the Exclusion Patterns of a Watched Folder, forgets Local Files that are now excluded

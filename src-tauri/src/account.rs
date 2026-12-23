@@ -166,11 +166,18 @@ pub enum SignInFailure {
     rename_all_fields = "camelCase"
 )]
 pub enum SignInOutcome {
-    /// Signed in; the credentials are saved.
-    SignedIn { account: AccountSummary },
+    /// Signed in; the credentials are saved. `added`: the Account is new; otherwise this sign-in
+    /// replaced the credentials of one that was there.
+    SignedIn {
+        account: AccountSummary,
+        added: bool,
+    },
     /// Signed in and the credentials are saved, but the Account's database cannot be opened
     /// ([`AccountStatus::Unavailable`]).
-    Unavailable { account: AccountSummary },
+    Unavailable {
+        account: AccountSummary,
+        added: bool,
+    },
     /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
     /// The step failed. `message` is the Instance's own text, when it sent one.
@@ -854,10 +861,11 @@ mod tests {
                     user_id: "1".into(),
                     display_name: "Anna".into(),
                     name: "Anna".into()
-                }
+                },
+                added: true
             })
             .unwrap(),
-            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna", "name": "Anna" } })
+            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna", "name": "Anna" }, "added": true })
         );
     }
 

@@ -41,7 +41,13 @@
     {@const session = app.selected}
     <!-- Another Account gets a new screen, so nothing typed or scrolled in this one stays. -->
     {#key session.id}
-      <AccountScreen {session} {onAddAccount} onSignInAgain={() => onSignInAgain(session)} />
+      <AccountScreen
+        {session}
+        alreadyAdded={app.alreadyAdded}
+        onDismiss={() => (app.alreadyAdded = false)}
+        {onAddAccount}
+        onSignInAgain={() => onSignInAgain(session)}
+      />
     {/key}
   {:else}
     {#key app.page}

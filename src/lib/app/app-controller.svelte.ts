@@ -1,16 +1,22 @@
 import { AccountSession, type AccountSessionPorts } from "../accounts/account-session.svelte";
+import { AccountSetup, type AccountSetupPorts } from "../accounts/account-setup.svelte";
 import type { SignedIn } from "../connect/sign-in-controller.svelte";
 import type { AccountEntry, AccountPort } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
-/** `loading` until the Accounts have been read; then the connect screen or the main window. */
-export type AppView = "loading" | "connect" | "main";
+/**
+ * `loading` until the Accounts have been read; then the connect screen, the steps after a new Account
+ * signed in, or the main window.
+ */
+export type AppView = "loading" | "connect" | "setup" | "main";
 
 /** What the main window shows: the selected Account, or a page of the app itself. */
 export type AppPage = "account" | "settings" | "info";
 
 /** The desktop adapter ports AppController uses. */
-export type AppControllerPorts = AccountSessionPorts & Pick<AccountPort, "listAccounts" | "onAccountsChanged">;
+export type AppControllerPorts = AccountSessionPorts &
+  AccountSetupPorts &
+  Pick<AccountPort, "listAccounts" | "onAccountsChanged">;
 
 /**
  * The Accounts of the window and which screen it shows: the connect screen while there is no Account
@@ -23,9 +29,15 @@ export class AppController {
   page = $state<AppPage>("account");
   /** The connect screen is open although there are Accounts. */
   signingIn = $state(false);
+  /** The steps after a new Account signed in. */
+  setup = $state.raw<AccountSetup | null>(null);
+  /** The user added an Account that was there already: its tab says so, until it is left. */
+  alreadyAdded = $state(false);
 
   readonly #adapter: AppControllerPorts;
   #selectedId = $state<number | null>(null);
+  /** The Account the user signs in to again; `null` while they add one. */
+  #signingInTo: number | null = null;
   /** Counts reads and sign-ins: a list read before a later one is out of date. */
   #generation = 0;
   /** The latest read has not answered yet. */
@@ -37,6 +49,7 @@ export class AppController {
 
   get view(): AppView {
     if (!this.loaded) return "loading";
+    if (this.setup) return "setup";
     return this.signingIn || this.sessions.length === 0 ? "connect" : "main";
   }
 
@@ -81,14 +94,17 @@ export class AppController {
   openAccount(id: number): void {
     this.#selectedId = id;
     this.page = "account";
+    this.alreadyAdded = false;
   }
 
   openPage(page: Exclude<AppPage, "account">): void {
     this.page = page;
+    this.alreadyAdded = false;
   }
 
-  /** Opens the connect screen, to add an Account or to sign in to one again. */
-  openSignIn(): void {
+  /** Opens the connect screen, to add an Account or to sign in to the Account `id` again. */
+  openSignIn(id: number | null = null): void {
+    this.#signingInTo = id;
     this.signingIn = true;
   }
 
@@ -97,8 +113,11 @@ export class AppController {
     this.signingIn = false;
   }
 
-  /** Takes the result of a sign-in: the Account is there, and its tab opens. */
-  signedIn({ kind, account }: SignedIn): void {
+  /**
+   * Takes the result of a sign-in: the Account is there, and its tab opens, for a new one after the
+   * setup steps.
+   */
+  signedIn({ kind, account, added }: SignedIn): void {
     this.#generation += 1;
     const entry: AccountEntry = { account, state: kind, signedIn: true };
     const known = this.sessions.find((session) => session.id === account.id);
@@ -107,8 +126,18 @@ export class AppController {
     this.loaded = true;
     this.signingIn = false;
     this.openAccount(account.id);
+    this.alreadyAdded = !added && account.id !== this.#signingInTo;
+    // Without its database, neither step could work.
+    if (added && kind === "signedIn") this.#startSetup(account.id);
     // The read this made out of date may have been due to a change of another Account.
     if (this.#reading) void this.load();
+  }
+
+  #startSetup(id: number): void {
+    const session = this.sessions.find((candidate) => candidate.id === id);
+    if (!session) return;
+    const others = this.sessions.filter((other) => other !== session);
+    this.setup = new AccountSetup(this.#adapter, session, others, () => (this.setup = null));
   }
 
   /** An Account that is shown already keeps its session, and with it what its screens show. */

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import AccountSetupScreen from "#lib/accounts/AccountSetupScreen.svelte";
   import type { AccountSession } from "#lib/accounts/account-session.svelte.ts";
   import { AppController } from "#lib/app/app-controller.svelte.ts";
   import ConnectScreen from "#lib/connect/ConnectScreen.svelte";
@@ -25,7 +26,7 @@
   function openSignIn(session?: AccountSession) {
     connect.open(session?.account.instanceUrl);
     signIn.reset();
-    app.openSignIn();
+    app.openSignIn(session?.id);
   }
 
   function cancelSignIn() {
@@ -68,6 +69,8 @@
   />
 {:else if app.view === "connect"}
   <ConnectScreen controller={connect} {signIn} onCancel={app.canCancelSignIn ? cancelSignIn : undefined} />
+{:else if app.setup}
+  <AccountSetupScreen setup={app.setup} />
 {:else}
   <div class="min-h-screen bg-canvas" aria-busy="true"></div>
 {/if}

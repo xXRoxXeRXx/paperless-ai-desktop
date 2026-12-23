@@ -195,6 +195,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   signInWithApiKey: true,
   signInWithApiToken: true,
   signOut: true,
+  renameAccount: true,
   onAccountsChanged: true,
   openRepository: true,
   openLogFolder: true,
@@ -343,6 +344,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       delay: () => this.delay(),
       pickedFolder: () => this.state.pickedFolder,
       fileManagerFailure: () => this.state.fileManagerFailure,
+      watchedFoldersOf: async (accountId) => structuredClone(await this.forAccount(accountId).listWatchedFolders()),
       call: (name, method, args) => this.#call(name, method, args),
     };
     const seeds = accounts ?? [{ ...single, signedIn: account !== null, account }];
@@ -456,6 +458,14 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#accountsChanged();
   }
 
+  async renameAccount(accountId: number, name: string): Promise<Account> {
+    await this.delay();
+    const account = this.#accounts.find((entry) => entry.state.account?.id === accountId)?.state.account;
+    if (!account) throw `there is no Account ${accountId}`;
+    account.name = name.trim() || account.displayName;
+    return { ...account };
+  }
+
   #firstSignedIn(): FakeAccount | undefined {
     return this.#accounts.find((entry) => entry.state.signedIn);
   }
@@ -499,6 +509,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   addWatchedFolder(path: string): Promise<AddFolderOutcome> {
     return this.#current.addWatchedFolder(path);
+  }
+
+  copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {
+    return this.#current.copyWatchedFoldersFrom(sourceAccountId);
   }
 
   removeWatchedFolder(id: number): Promise<void> {
@@ -646,11 +660,11 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     // As Paperless-ngx: the token is checked before the version headers are sent.
     if (!user) return { kind: "failed", reason: "invalidToken", message: null };
     if (server.apiVersion < 9) return { kind: "failed", reason: "ngxVersionTooOld", message: server.version };
-    const entry = this.#open("paperlessNgx", instanceUrl, user.id, user.displayName);
+    const { entry, added } = this.#open("paperlessNgx", instanceUrl, user.id, user.displayName);
     entry.state.instanceKind = "paperlessNgx";
     entry.state.archiveMode = null;
     entry.state.instanceVersion = server.version;
-    return outcomeFor(entry.state.account!);
+    return outcomeFor(entry.state.account!, added);
   }
 
   async openRepository(): Promise<void> {
@@ -735,7 +749,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   private signedIn(url: string, user: FakeUser): SignInOutcome {
     const instanceUrl = normaliseUrl(url);
-    const entry = this.#open("paperlessAi", instanceUrl, user.id, user.displayName ?? user.username);
+    const { entry, added } = this.#open("paperlessAi", instanceUrl, user.id, user.displayName ?? user.username);
     const check = this.state.instances[instanceUrl] ?? demoCheck(instanceUrl);
     if (check.kind === "connected" && check.instanceKind === "paperlessAi") {
       entry.state.instanceKind = "paperlessAi";
@@ -750,20 +764,26 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       // `http://away.local`: the computer moves to a network where the name is not local.
       if (!check.encrypted && hostOf(instanceUrl).includes("away")) entry.setSyncStatus("httpRefused");
     }
-    return outcomeFor(entry.state.account!);
+    return outcomeFor(entry.state.account!, added);
   }
 
   /**
    * The Account of an accepted sign-in, now signed in and current: the one with this identity and
-   * its kept state, or a new one.
+   * its kept state, or a new one (`added`).
    */
-  #open(kind: InstanceKind, instanceUrl: string, userId: number, displayName: string): FakeAccount {
+  #open(
+    kind: InstanceKind,
+    instanceUrl: string,
+    userId: number,
+    displayName: string,
+  ): { entry: FakeAccount; added: boolean } {
     const known = this.#accounts.find(({ state: { account } }) =>
       account?.kind === kind && account.instanceUrl === instanceUrl && account.userId === String(userId));
     const id = known?.state.account?.id ?? Math.max(0, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
     // The Account Name stays when the user signs in again.
     const name = known?.state.account?.name ?? displayName;
-    return this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName, name });
+    const entry = this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName, name });
+    return { entry, added: !known };
   }
 
   #makeCurrent(account: Account): FakeAccount {
@@ -787,8 +807,8 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   }
 }
 
-function outcomeFor(account: Account): SignInOutcome {
-  return { kind: isBroken(account) ? "unavailable" : "signedIn", account };
+function outcomeFor(account: Account, added: boolean): SignInOutcome {
+  return { kind: isBroken(account) ? "unavailable" : "signedIn", account: { ...account }, added };
 }
 
 /** A host with `broken` has an Account database that cannot be opened. */

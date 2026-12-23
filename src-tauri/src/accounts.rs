@@ -25,6 +25,7 @@ use crate::scanner;
 use crate::sync::progress::{ProgressSink, SyncProgress};
 use crate::sync::{self, SyncEngine, SyncStatus};
 use crate::update::{self, UpdateError};
+use crate::watched_folders;
 use crate::watched_folders::availability::{self, ChangeListener, FolderAvailability};
 use crate::watched_folders::cancel::FolderCancellations;
 use crate::watched_folders::scan_requests::ScanRequests;
@@ -306,6 +307,26 @@ impl AccountRuntime {
         });
     }
 
+    /// Takes over the Watched Folders of `source` with their Exclusion Patterns, then watches and
+    /// scans them. They are stored complete before that, so no excluded file is ever queued.
+    pub async fn copy_watched_folders(&self, source: &Self) -> Result<(), sqlx::Error> {
+        let added = watched_folders::copy(&source.pool, &self.pool).await?;
+        log::info!(
+            "Account {}: {} Watched Folders copied from Account {}",
+            self.id,
+            added.len(),
+            source.id
+        );
+        // The folders are stored; a rescan at the next start makes up for what fails from here.
+        if let Err(error) = self.watcher.watch_all(&self.pool).await {
+            log::warn!("cannot watch the watched folders: {error}");
+        }
+        for id in added {
+            self.scans.request(id);
+        }
+        Ok(())
+    }
+
     /// Asks the scanner to scan every Watched Folder.
     pub async fn scan_all(&self) {
         if let Err(error) = scanner::request_all(&self.pool, &self.scans).await {
@@ -328,6 +349,8 @@ struct Opened {
     account: AccountSummary,
     /// `None` when its database cannot be opened.
     runtime: Option<AccountRuntime>,
+    /// The Account is new in the Account list.
+    added: bool,
     /// The credentials the keyring held under this id before.
     replaced: Option<StoredAccount>,
 }
@@ -475,15 +498,28 @@ impl Accounts {
                 spawn(async move { instance_session::revoke(&replaced).await });
             }
         }
-        let account = opened.account;
+        let Opened { account, added, .. } = opened;
         match opened.runtime {
             Some(runtime) => {
                 runtime.session.refresh_after_sign_in(refresh).await;
                 runtime.start_sync().await;
-                SignInOutcome::SignedIn { account }
+                SignInOutcome::SignedIn { account, added }
             }
-            None => SignInOutcome::Unavailable { account },
+            None => SignInOutcome::Unavailable { account, added },
         }
+    }
+
+    /// Changes the Account Name of `id`; an empty one becomes the display name. `None` when there is
+    /// no such Account. The tray has to follow ([`crate::tray::show_current`]).
+    pub async fn rename(&self, id: i64, name: &str) -> Result<Option<AccountSummary>, sqlx::Error> {
+        let _changing = self.changing.lock().await;
+        let Some(name) = accounts::set_name(&self.shared.app_pool, id, name).await? else {
+            return Ok(None);
+        };
+        self.update_entry(id, |entry| entry.account.name = name);
+        Ok(self
+            .entry(id)
+            .map(|entry| AccountSummary::from(&entry.account)))
     }
 
     /// Signs the Account `id` out: stops its running Synchronization first
@@ -555,6 +591,7 @@ impl Accounts {
             .iter()
             .find(|entry| entry.account.identity() == credentials.identity())
             .cloned();
+        let added = known.is_none();
         let (entry, replaced) = match known {
             Some(mut entry) => {
                 if entry.account.display_name != display_name {
@@ -608,6 +645,7 @@ impl Accounts {
         Ok(Opened {
             account: AccountSummary::from(&entry.account),
             runtime: entry.runtime,
+            added,
             replaced,
         })
     }
@@ -965,9 +1003,10 @@ mod tests {
             .complete_sign_in(accepted, signed_in_with(&fake, true))
             .await;
 
-        let SignInOutcome::SignedIn { account } = outcome else {
+        let SignInOutcome::SignedIn { account, added } = outcome else {
             panic!("signed in, not {outcome:?}");
         };
+        assert!(added);
         assert_eq!(accounts.status().await, AccountStatus::SignedIn { account });
         assert!(db::account_database_path(app.path(), 1).exists());
         let runtime = accounts.current().unwrap();
@@ -1048,7 +1087,8 @@ mod tests {
         assert_eq!(
             app.sign_in(&accounts, "2").await,
             SignInOutcome::Unavailable {
-                account: summary(2, "2")
+                account: summary(2, "2"),
+                added: false
             },
             "still broken"
         );
@@ -1329,6 +1369,85 @@ mod tests {
         assert!(accounts.is_current(2));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn signing_in_as_a_known_account_adds_nothing_and_revokes_its_old_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/auth/token"))
+            .and(header("x-api-key", "pai_old"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let app = App::new();
+        let accounts = app.start().await;
+        let fake = FakeInstance::builtin();
+        let sign_in = |user_id: &str, key: &str| {
+            let entered = StoredAccount {
+                instance_url: server.uri(),
+                credential: key.into(),
+                ..credentials(user_id)
+            };
+            accounts.complete_sign_in(entered, signed_in_with(&fake, false))
+        };
+        let outcome = sign_in("1", "pai_old").await;
+        assert!(matches!(
+            outcome,
+            SignInOutcome::SignedIn { added: true, .. }
+        ));
+        sign_in("2", "pai_other").await;
+        accounts.rename(1, "Private").await.unwrap();
+
+        for key in ["pai_old", "pai_new"] {
+            match sign_in("1", key).await {
+                SignInOutcome::SignedIn { account, added } => {
+                    assert!(!added);
+                    assert_eq!((account.id, account.name.as_str()), (1, "Private"));
+                }
+                outcome => panic!("signed in, not {outcome:?}"),
+            }
+            assert_eq!(app.store.load(1).unwrap().unwrap().credential, key);
+        }
+        assert_eq!(accounts.list().await.len(), 2);
+        let revocations = async || {
+            let requests = server.received_requests().await.unwrap();
+            let deletes = requests
+                .iter()
+                .filter(|request| request.method.as_str() == "DELETE");
+            deletes.count()
+        };
+        for _ in 0..100 {
+            if revocations().await > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            revocations().await,
+            1,
+            "once, for the key that was replaced by another"
+        );
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn the_account_name_survives_sign_ins_and_restarts() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        let renamed = accounts.rename(1, " Private ").await.unwrap().unwrap();
+        assert_eq!(renamed.name, "Private");
+        assert_eq!(accounts.rename(9, "Other").await.unwrap(), None);
+        app.sign_in(&accounts, "1").await;
+        quit(accounts).await;
+
+        let accounts = app.start().await;
+        assert_eq!(accounts.list().await[0].account.name, "Private");
+        let renamed = accounts.rename(1, "").await.unwrap().unwrap();
+        assert_eq!(renamed.name, "User 1");
         quit(accounts).await;
     }
 

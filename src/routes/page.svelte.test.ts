@@ -58,6 +58,7 @@ describe("app shell", () => {
     await screen.findByText(en.home_tagline);
     expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
     await signIn("paperless.example", "pai_demo_anna");
+    await fireEvent.click(await screen.findByRole("button", { name: en.setup_continue }));
     expect(await screen.findByTestId("account-name")).toHaveTextContent("Anna");
 
     await fireEvent.click(screen.getByTestId("account-add"));
@@ -70,8 +71,17 @@ describe("app shell", () => {
     await fireEvent.click(screen.getByTestId("account-add"));
     expect(screen.getByLabelText(en.connect_url_label)).toHaveValue("");
     await signIn("paperless.example", "pai_demo_bob");
-    await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent("bob"));
+    const name = await screen.findByLabelText(en.setup_name_label);
+    await fireEvent.input(name, { target: { value: "Bob at home" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.setup_continue }));
+    await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent("Bob at home"));
     expect(screen.getAllByTestId("account-tab")).toHaveLength(2);
+
+    await fireEvent.click(screen.getByTestId("account-add"));
+    await signIn("paperless.example", "pai_demo_anna");
+    expect(await screen.findByTestId("account-already-added")).toBeInTheDocument();
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
+    expect(screen.getAllByTestId("account-tab"), "nothing was added").toHaveLength(2);
   });
 
   it("starts on the first Account, asks for each under its id, and signs in again after a sign-out", async () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CircleCheck from "lucide-svelte/icons/circle-check";
   import { _ } from "svelte-i18n";
   import AccountDetails from "../accounts/AccountDetails.svelte";
   import type { AccountSession } from "../accounts/account-session.svelte";
@@ -10,9 +11,18 @@
 
   let {
     session,
+    alreadyAdded = false,
+    onDismiss,
     onAddAccount,
     onSignInAgain,
-  }: { session: AccountSession; onAddAccount?: () => void; onSignInAgain?: () => void } = $props();
+  }: {
+    session: AccountSession;
+    /** The user wanted to add this Account, but it was there already. */
+    alreadyAdded?: boolean;
+    onDismiss?: () => void;
+    onAddAccount?: () => void;
+    onSignInAgain?: () => void;
+  } = $props();
 
   let page = $state<AccountPage>("sync");
   let content = $state<HTMLElement>();
@@ -53,6 +63,13 @@
   </header>
   <main bind:this={content} class="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-10">
     <div class="mx-auto w-full max-w-[760px]">
+      {#if alreadyAdded}
+        <div class="alert alert-success mb-5" role="status" data-testid="account-already-added">
+          <CircleCheck class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div class="min-w-0 flex-1 text-fg">{$_("account_already_added")}</div>
+          <button class="btn btn-ghost -my-1.5" type="button" onclick={onDismiss}>{$_("account_already_added_dismiss")}</button>
+        </div>
+      {/if}
       {#if session.signOutFailed}<SignOutFailed class="mb-5" />{/if}
       {#if session.state === "unavailable"}
         <AccountUnavailable {session} {onSignInAgain} />

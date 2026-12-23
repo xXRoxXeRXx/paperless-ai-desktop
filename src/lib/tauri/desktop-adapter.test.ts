@@ -57,6 +57,7 @@ describe("FakeDesktopAdapter", () => {
     await expect(fake.listAccounts()).resolves.toEqual([]);
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
       kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna" },
+      added: true,
     });
     await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedIn", account: { displayName: "Anna" } }]);
 
@@ -375,6 +376,7 @@ describe("TauriDesktopAdapter", () => {
     await expect(fake.signInWithApiToken({ url: "ngx2.example/", apiToken: " ngx_demo_anna " })).resolves.toEqual({
       kind: "signedIn",
       account: { id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" },
+      added: true,
     });
     await expect(fake.getInstanceInfo()).resolves.toEqual({
       kind: "paperlessNgx", archiveMode: null, version: "2.16.3", tikaEnabled: false,
@@ -451,6 +453,8 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.addWatchedFolder("/")).rejects.toBe("ipc broke");
 
     tauri.invoke.mockResolvedValue(true);
+    await adapter.copyWatchedFoldersFrom(9);
+    expect(tauri.invoke).toHaveBeenCalledWith("copy_watched_folders", { accountId: 4, sourceAccountId: 9 });
     await adapter.removeWatchedFolder(3);
     expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { accountId: 4, id: 3 });
 
@@ -505,6 +509,12 @@ describe("TauriDesktopAdapter", () => {
     await new TauriDesktopAdapter().signInWithApiToken({ url: "https://x", apiToken: "tok" });
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_token", { url: "https://x", apiToken: "tok" });
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
+  });
+
+  it("renames an Account", async () => {
+    tauri.invoke.mockResolvedValue({ id: 4, name: "Private" });
+    await expect(new TauriDesktopAdapter().renameAccount(4, "Private")).resolves.toMatchObject({ name: "Private" });
+    expect(tauri.invoke).toHaveBeenCalledWith("rename_account", { accountId: 4, name: "Private" });
   });
 
   it("lists the Accounts and reads the device name", async () => {

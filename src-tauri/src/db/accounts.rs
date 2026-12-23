@@ -83,6 +83,23 @@ pub async fn set_display_name(
     Ok(())
 }
 
+/// Stores the Account Name; an empty one becomes the display name. Answers the name as stored, or
+/// `None` when there is no such Account.
+pub async fn set_name(
+    pool: &SqlitePool,
+    id: i64,
+    name: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE accounts SET name = CASE ?1 WHEN '' THEN display_name ELSE ?1 END \
+         WHERE id = ?2 RETURNING name",
+    )
+    .bind(name.trim())
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Removes an Account whose sign-in could not be completed from the Account list.
 pub async fn delete(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM accounts WHERE id = ?")
@@ -175,5 +192,17 @@ mod tests {
         let stored = list(&pool).await.unwrap().remove(0);
         assert_eq!(stored.display_name, "Anna Muster");
         assert_eq!(stored.name, "Anna");
+    }
+
+    #[tokio::test]
+    async fn an_empty_account_name_becomes_the_display_name() {
+        let pool = test_app_pool().await;
+        let id = add(&pool, anna()).await.unwrap().id;
+        for (entered, stored) in [("  Private ", "Private"), (" ", "Anna")] {
+            let name = set_name(&pool, id, entered).await.unwrap();
+            assert_eq!(name.as_deref(), Some(stored));
+            assert_eq!(list(&pool).await.unwrap()[0].name, stored);
+        }
+        assert_eq!(set_name(&pool, id + 1, "Other").await.unwrap(), None);
     }
 }
