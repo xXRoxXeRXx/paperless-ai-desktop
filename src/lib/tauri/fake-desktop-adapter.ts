@@ -1,6 +1,7 @@
 import { DEFAULT_PREFERENCES } from "../settings/preferences";
 import type {
   Account,
+  AccountPorts,
   AccountStatus,
   ActivityEntry,
   AddFolderOutcome,
@@ -179,10 +180,10 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
 ];
 
 /**
- * Every `DesktopAdapter` method, so the fake can make any of them fail or wait. A method added to
+ * Every method of the adapter and of an Account's ports, so the fake can make any of them fail or wait. A method added to
  * the interface fails to compile here until it is listed.
  */
-const ADAPTER_METHODS: Record<keyof DesktopAdapter, true> = {
+const ADAPTER_METHODS: Record<AdapterMethod, true> = {
   getAppVersion: true,
   checkInstance: true,
   getDefaultDeviceName: true,
@@ -192,6 +193,7 @@ const ADAPTER_METHODS: Record<keyof DesktopAdapter, true> = {
   signInWithApiKey: true,
   signInWithApiToken: true,
   signOut: true,
+  onAccountChanged: true,
   pickFolder: true,
   listWatchedFolders: true,
   addWatchedFolder: true,
@@ -222,7 +224,7 @@ const ADAPTER_METHODS: Record<keyof DesktopAdapter, true> = {
   setPreferences: true,
 };
 
-export type AdapterMethod = keyof DesktopAdapter;
+export type AdapterMethod = Exclude<keyof DesktopAdapter, "forAccount"> | keyof AccountPorts;
 
 /** State the fake starts from; tests override what they need. */
 export interface FakeDesktopState {
@@ -309,7 +311,7 @@ export interface FakeDesktopState {
  *   `recordActivity`, `recordFailedSynchronizations`, `setPickedFolder`,
  *   `setFileManagerFailure`, `expireTickets`.
  */
-export class FakeDesktopAdapter implements DesktopAdapter {
+export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** The fake's internals: the browser demo uses them; tests should not (see above). */
   readonly state: FakeDesktopState;
   /** Methods that fail: once (`failNext`) or until the end of the test (`failAlways`). */
@@ -481,9 +483,37 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return account ? this.statusFor(account) : { kind: "signedOut" };
   }
 
-  async signOut(): Promise<void> {
+  async signOut(_accountId?: number): Promise<void> {
     await this.delay();
     this.state.account = null;
+  }
+
+  readonly #accountListeners = new Set<() => void>();
+
+  async onAccountChanged(handler: () => void): Promise<() => void> {
+    this.#accountListeners.add(handler);
+    return () => this.#accountListeners.delete(handler);
+  }
+
+  /** Test and demo hook: the keyring, locked so far, is unlocked and holds `account`. */
+  unlockKeyring(account: Account): void {
+    this.state.account = account;
+    for (const listener of this.#accountListeners) listener();
+  }
+
+  /** The fake has one state, whichever Account is signed in, so it is every Account's ports. */
+  forAccount(_accountId: number): AccountPorts {
+    return this;
+  }
+
+  /** The id of each Account that signed in so far, by its identity. */
+  readonly #accountIds = new Map<string, number>();
+
+  #accountId(kind: InstanceKind, instanceUrl: string, userId: number): number {
+    const identity = `${kind} ${instanceUrl} ${userId}`;
+    const id = this.#accountIds.get(identity) ?? this.#accountIds.size + 1;
+    this.#accountIds.set(identity, id);
+    return id;
   }
 
   async signIn({ url, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
@@ -540,6 +570,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     if (!user) return { kind: "failed", reason: "invalidToken", message: null };
     if (server.apiVersion < 9) return { kind: "failed", reason: "ngxVersionTooOld", message: server.version };
     const account: Account = {
+      id: this.#accountId("paperlessNgx", instanceUrl, user.id),
       kind: "paperlessNgx",
       instanceUrl,
       userId: String(user.id),
@@ -807,9 +838,11 @@ export class FakeDesktopAdapter implements DesktopAdapter {
   }
 
   private signedIn(url: string, user: FakeUser): SignInOutcome {
+    const instanceUrl = normaliseUrl(url);
     const account: Account = {
+      id: this.#accountId("paperlessAi", instanceUrl, user.id),
       kind: "paperlessAi",
-      instanceUrl: normaliseUrl(url),
+      instanceUrl,
       userId: String(user.id),
       displayName: user.displayName ?? user.username,
     };

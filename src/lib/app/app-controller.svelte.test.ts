@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { AppController } from "./app-controller.svelte";
 
 const URL = "https://paperless.example.com";
-const anna = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
+const anna = { id: 1, kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
 const broken = { ...anna, instanceUrl: "https://broken.example" };
 
 describe("AppController", () => {
@@ -73,14 +73,37 @@ describe("AppController", () => {
   });
 
   it("shows the next Account that is still signed in after signing out", async () => {
-    const bob = { ...anna, userId: "2", displayName: "Bob" };
+    const bob = { ...anna, id: 2, userId: "2", displayName: "Bob" };
     const app = new AppController({
       signOut: async () => {},
       getAccount: async () => ({ kind: "signedIn", account: bob }),
+      onAccountChanged: async () => () => {},
     });
     app.apply({ kind: "signedIn", account: anna });
     await app.signOut();
     expect(app.view).toBe("main");
     expect(app.account).toEqual(bob);
+  });
+
+  it("names the Account it signs out", async () => {
+    const fake = new FakeDesktopAdapter({ account: { ...anna, id: 7 } });
+    const signOut = vi.spyOn(fake, "signOut");
+    const app = new AppController(fake);
+    await app.load();
+    await app.signOut();
+    expect(signOut).toHaveBeenCalledWith(7);
+  });
+
+  it("opens the Account once a keyring that was locked at start is unlocked", async () => {
+    const fake = new FakeDesktopAdapter();
+    const app = new AppController(fake);
+    const stop = app.watchChanges();
+    await app.load();
+    expect(app.view).toBe("connect");
+    await Promise.resolve();
+    fake.unlockKeyring(anna);
+    await vi.waitFor(() => expect(app.view).toBe("main"));
+    expect(app.account).toEqual(anna);
+    stop();
   });
 });

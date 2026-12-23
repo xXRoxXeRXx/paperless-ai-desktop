@@ -43,6 +43,7 @@
       <p class="mt-2 text-[15px] text-muted">{$_("home_tagline")}</p>
     </header>
 
+    <!-- Nothing here may discard a running sign-in: the backend would finish it unseen. -->
     <form class="space-y-3" onsubmit={submitAddress} novalidate>
       <div>
         <label class="label" for="instance-url">{$_("connect_url_label")}</label>
@@ -58,9 +59,10 @@
             placeholder={$_("connect_url_placeholder")}
             aria-describedby="instance-url-hint"
             value={controller.url}
+            disabled={signIn.busy}
             oninput={(event) => controller.setUrl(event.currentTarget.value)}
           />
-          <button class="btn btn-secondary h-10" type="submit" disabled={!controller.canCheck}>
+          <button class="btn btn-secondary h-10" type="submit" disabled={!controller.canCheck || signIn.busy}>
             {#if controller.checking}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
               {$_("connect_checking")}
@@ -228,7 +230,7 @@
             <p class="hint text-center">{$_("signin_check_first")}</p>
           {/if}
           <p class="text-center">
-            <button class="link-button" type="button" onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
+            <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
           </p>
         {:else if signIn.form === "apiKey"}
           <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
@@ -240,11 +242,11 @@
             {/if}
           </button>
           <p class="text-center">
-            <button class="link-button" type="button" onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
+            <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
           </p>
         {:else}
           <div class="flex gap-2">
-            <button class="btn btn-secondary" type="button" onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
+            <button class="btn btn-secondary" type="button" disabled={signIn.busy} onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
             <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmit}>
               {#if signIn.busy}
                 <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />

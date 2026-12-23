@@ -15,7 +15,7 @@ import { SettingsController } from "../settings/settings-controller.svelte";
 import { UpdateController } from "../update/update-controller.svelte";
 import MainScreen from "./MainScreen.svelte";
 
-const account = { kind: "paperlessAi" as const, instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob" };
+const account = { id: 1, kind: "paperlessAi" as const, instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob" };
 const folders = () => new WatchedFoldersController(new FakeDesktopAdapter());
 const syncStatus = (fake = new FakeDesktopAdapter()) => new SyncStatusController(fake);
 const instance = (fake = new FakeDesktopAdapter()) => new InstanceController(fake);

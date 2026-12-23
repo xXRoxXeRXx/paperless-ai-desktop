@@ -161,7 +161,7 @@ describe("ConnectScreen", () => {
     await vi.waitFor(() =>
       expect(signedIn).toHaveBeenCalledWith({
         kind: "signedIn",
-        account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+        account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
       }),
     );
   });
@@ -195,6 +195,20 @@ describe("ConnectScreen", () => {
     await fireEvent.input(await screen.findByLabelText(en.signin_code), { target: { value: "123456" } });
     await fireEvent.click(screen.getByRole("button", { name: en.signin_code_submit }));
     await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
+  });
+
+  it("lets nothing discard a sign-in that is still running", async () => {
+    const { fake, signedIn } = setup();
+    await checkAddress("paperless.example.com");
+    const answer = fake.holdNext("signIn");
+    await enterCredentials("anna", FAKE_PASSWORD);
+    expect(screen.getByLabelText(en.connect_url_label)).toBeDisabled();
+    expect(screen.getByRole("button", { name: en.connect_check })).toBeDisabled();
+    expect(screen.getByRole("button", { name: en.signin_use_api_key })).toBeDisabled();
+
+    answer();
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
+    expect(screen.getByLabelText(en.connect_url_label)).toBeEnabled();
   });
 
   it("leaves the code step when the address changes", async () => {

@@ -114,13 +114,21 @@ pub fn run() {
 /// Shows an Account's event in the tray and the window. Both show only the current Account so far.
 fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
     // Not managed yet while the Accounts load: the tray and the window read the state themselves.
-    if !app
-        .try_state::<Accounts>()
-        .is_some_and(|accounts| accounts.is_current(id))
-    {
+    let Some(accounts) = app.try_state::<Accounts>() else {
+        return;
+    };
+    if event == AccountEvent::CredentialsFound {
+        if accounts.credentials_found() {
+            tray::show_current(app);
+            let _ = app.emit(commands::ACCOUNT_CHANGED, ());
+        }
+        return;
+    }
+    if !accounts.is_current(id) {
         return;
     }
     let _ = match event {
+        AccountEvent::CredentialsFound => Ok(()),
         AccountEvent::Status(status) => {
             tray::on_status(app, id, status);
             app.emit(sync::SYNC_STATUS_EVENT, status)

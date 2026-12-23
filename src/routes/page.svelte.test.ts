@@ -88,6 +88,19 @@ describe("app shell", () => {
     fake.state.syncStatus = "synchronized";
   });
 
+  it("asks for everything under the id of the Account it shows", async () => {
+    fake.state.latencyMs = 0;
+    await storePreferences({ language: "en" });
+    const outcome = await fake.signInWithApiKey({ url: "https://other.example", apiKey: "pai_demo_anna" });
+    if (outcome.kind !== "signedIn") throw new Error("not signed in");
+    const forAccount = vi.spyOn(fake, "forAccount");
+    render(Page);
+    await screen.findByTestId("sync-status-title");
+    expect(forAccount.mock.calls).toEqual([[outcome.account.id]]);
+    forAccount.mockRestore();
+    await fake.signOut();
+  });
+
   it("starts afresh for the next Account that is still signed in after signing out", async () => {
     fake.state.latencyMs = 0;
     await storePreferences({ language: "en" });

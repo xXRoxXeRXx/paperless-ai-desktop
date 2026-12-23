@@ -780,8 +780,9 @@ where
         status.set(SyncStatus::Synchronizing);
     }
     match run_until_idle(&service.with_client(client, sign_outs)).await {
-        Ok(RunOutcome::Interrupted(InstanceError::SignedOut, _)) => {
-            // `SyncEngine::sign_out` sets the state shown once the credentials are gone.
+        // Whatever ended the run, such as a 401 for a revoked API Key, says nothing about the
+        // credentials stored now. `SyncEngine::change_credentials` sets the state shown.
+        Ok(_) if service.control.signed_out_since(sign_outs) => {
             *offline_runs = 0;
             IDLE_POLL
         }
@@ -1353,6 +1354,41 @@ mod tests {
         assert_eq!(fixture.fake.calls(), calls);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_401_for_replaced_credentials_does_not_ask_to_sign_in_again() {
+        let fixture =
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(300)))
+                .await;
+        fixture.add("a.pdf", b"a").await;
+        fixture.fake.fail_next(
+            CallKind::Upload,
+            InstanceError::Unauthorized {
+                code: None,
+                message: None,
+            },
+        );
+        let status = SyncStatusBoard::default();
+        let service = fixture.service(status.clone());
+        let client: Arc<dyn InstanceClient> = fixture.fake.clone();
+        let run = tokio::spawn(async move {
+            let client_for = || {
+                let client = client.clone();
+                async move { Some(client) }
+            };
+            run_once(&service, &client_for, &mut 0).await
+        });
+        wait_for("an upload", Duration::from_secs(5), || {
+            fixture.fake.most_uploads_in_flight() == 1
+        })
+        .await;
+
+        // Another sign-in replaces the credentials while the upload waits for its answer.
+        drop(fixture.control.begin_sign_out());
+        run.await.unwrap();
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+        assert_ne!(status.get(), SyncStatus::SignInRequired);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_sign_out_during_a_block_stops_it_and_sends_nothing_more() {
         use crate::sync::SyncEngine;
@@ -1378,7 +1414,7 @@ mod tests {
 
         let fake = fixture.fake.clone();
         engine
-            .sign_out(async {
+            .change_credentials(async {
                 // Running files have finished; while the credentials are removed nothing starts.
                 let calls = fake.calls().len();
                 tokio::time::sleep(Duration::from_millis(200)).await;

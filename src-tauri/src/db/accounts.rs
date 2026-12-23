@@ -83,6 +83,15 @@ pub async fn set_display_name(
     Ok(())
 }
 
+/// Removes an Account whose sign-in could not be completed from the Account list.
+pub async fn delete(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM accounts WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

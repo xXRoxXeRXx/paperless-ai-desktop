@@ -30,6 +30,8 @@ export type InstanceCheck =
 
 /** The signed-in Account (Rust `AccountSummary`). */
 export interface Account {
+  /** The Account's id in the app; ids are never reused. */
+  id: number;
   kind: InstanceKind;
   instanceUrl: string;
   /** The user's id on the Instance, as text. */
@@ -316,8 +318,16 @@ export interface AccountPort {
    * authenticated request. No password sign-in exists for Paperless-ngx.
    */
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome>;
-  /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
-  signOut(): Promise<void>;
+  /**
+   * Signs the Account `accountId` out: revokes its API Key (best effort, works offline) and removes
+   * it from the keyring.
+   */
+  signOut(accountId: number): Promise<void>;
+  /**
+   * Calls `handler` when `getAccount` answers another Account without the user signing in or out:
+   * the keyring was locked at start and can be read now. Resolves to a function that stops it.
+   */
+  onAccountChanged(handler: () => void): Promise<() => void>;
 }
 
 /** Watched Folders and their Exclusion Patterns. */
@@ -409,20 +419,22 @@ export interface PreferencesPort {
   setPreferences(preferences: Preferences): Promise<Preferences>;
 }
 
+/** What belongs to one Account. Ids of folders and files are unique only within it. */
+export type AccountPorts = WatchedFoldersPort & SyncPort & InstancePort & ActivityPort & ProblemsPort;
+
 /**
  * The only way the frontend reaches the backend: every port, as the Tauri and the fake adapter
- * each implement them. A controller takes only the ports it uses, so it runs in a plain browser
+ * each implement them. The ports of one Account come from `forAccount`, so a call that was started
+ * for an Account can never reach another one. A controller takes only the ports it uses, so it runs in a plain browser
  * (`npm run dev`) and in tests with the fake.
  */
 export type DesktopAdapter = AppPort &
   AccountPort &
-  WatchedFoldersPort &
-  SyncPort &
-  InstancePort &
   UpdatesPort &
-  ActivityPort &
-  ProblemsPort &
-  PreferencesPort;
+  PreferencesPort & {
+    /** The ports of the Account `accountId`. */
+    forAccount(accountId: number): AccountPorts;
+  };
 
 /** Talks to the Rust backend through Tauri commands. */
 export class TauriDesktopAdapter implements DesktopAdapter {
@@ -442,8 +454,16 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<AccountStatus>("get_account");
   }
 
-  signOut(): Promise<void> {
-    return invoke<void>("sign_out");
+  signOut(accountId: number): Promise<void> {
+    return invoke<void>("sign_out", { accountId });
+  }
+
+  onAccountChanged(handler: () => void): Promise<() => void> {
+    return listen("account-changed", () => handler());
+  }
+
+  forAccount(accountId: number): AccountPorts {
+    return new TauriAccountPorts(accountId);
   }
 
   signIn(request: PasswordSignIn): Promise<SignInOutcome> {
@@ -460,74 +480,6 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("sign_in_with_api_token", { ...request });
-  }
-
-  async pickFolder(title: string): Promise<string | null> {
-    const selected = await open({ directory: true, multiple: false, title });
-    return typeof selected === "string" ? selected : null;
-  }
-
-  listWatchedFolders(): Promise<WatchedFolder[]> {
-    return invoke<WatchedFolder[]>("list_watched_folders");
-  }
-
-  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
-    try {
-      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { path }) };
-    } catch (error) {
-      // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
-      if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
-      throw error;
-    }
-  }
-
-  async removeWatchedFolder(id: number): Promise<void> {
-    await invoke<boolean>("remove_watched_folder", { id });
-  }
-  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
-    return listen("watched-folders-changed", () => handler());
-  }
-
-
-  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
-    try {
-      return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { folderId, patterns }) };
-    } catch (error) {
-      if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
-      throw error;
-    }
-  }
-
-  getSyncPaused(): Promise<boolean> {
-    return invoke<boolean>("get_sync_paused");
-  }
-
-  pauseSync(): Promise<void> {
-    return invoke<void>("pause_sync");
-  }
-
-  resumeSync(): Promise<void> {
-    return invoke<void>("resume_sync");
-  }
-
-  getSyncStatus(): Promise<SyncStatus> {
-    return invoke<SyncStatus>("get_sync_status");
-  }
-
-  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
-    return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
-  }
-
-  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
-    return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
-  }
-
-  getInstanceInfo(): Promise<InstanceInfo> {
-    return invoke<InstanceInfo>("get_instance_info");
-  }
-
-  setTikaEnabled(enabled: boolean): Promise<void> {
-    return invoke<void>("set_tika_enabled", { enabled });
   }
 
   openRepository(): Promise<void> {
@@ -570,17 +522,102 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   #pendingUpdate: Update | null = null;
 
+  getPreferences(): Promise<Preferences> {
+    return invoke<Preferences>("get_preferences");
+  }
+
+  setPreferences(preferences: Preferences): Promise<Preferences> {
+    return invoke<Preferences>("set_preferences", { preferences });
+  }
+}
+
+/** The commands of one Account; each names it. Events come only for the Account the window shows. */
+class TauriAccountPorts implements AccountPorts {
+  readonly #accountId: number;
+
+  constructor(accountId: number) {
+    this.#accountId = accountId;
+  }
+
+  async pickFolder(title: string): Promise<string | null> {
+    const selected = await open({ directory: true, multiple: false, title });
+    return typeof selected === "string" ? selected : null;
+  }
+
+  listWatchedFolders(): Promise<WatchedFolder[]> {
+    return invoke<WatchedFolder[]>("list_watched_folders", { accountId: this.#accountId });
+  }
+
+  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
+    try {
+      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { accountId: this.#accountId, path }) };
+    } catch (error) {
+      // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
+      if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
+      throw error;
+    }
+  }
+
+  async removeWatchedFolder(id: number): Promise<void> {
+    await invoke<boolean>("remove_watched_folder", { accountId: this.#accountId, id });
+  }
+
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
+    return listen("watched-folders-changed", () => handler());
+  }
+
+  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
+    try {
+      return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { accountId: this.#accountId, folderId, patterns }) };
+    } catch (error) {
+      if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
+      throw error;
+    }
+  }
+
+  getSyncPaused(): Promise<boolean> {
+    return invoke<boolean>("get_sync_paused", { accountId: this.#accountId });
+  }
+
+  pauseSync(): Promise<void> {
+    return invoke<void>("pause_sync", { accountId: this.#accountId });
+  }
+
+  resumeSync(): Promise<void> {
+    return invoke<void>("resume_sync", { accountId: this.#accountId });
+  }
+
+  getSyncStatus(): Promise<SyncStatus> {
+    return invoke<SyncStatus>("get_sync_status", { accountId: this.#accountId });
+  }
+
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
+    return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
+  }
+
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
+    return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
+  }
+
+  getInstanceInfo(): Promise<InstanceInfo> {
+    return invoke<InstanceInfo>("get_instance_info", { accountId: this.#accountId });
+  }
+
+  setTikaEnabled(enabled: boolean): Promise<void> {
+    return invoke<void>("set_tika_enabled", { accountId: this.#accountId, enabled });
+  }
+
   listFailedSynchronizations(): Promise<FailedSynchronization[]> {
-    return invoke<FailedSynchronization[]>("list_failed_synchronizations");
+    return invoke<FailedSynchronization[]>("list_failed_synchronizations", { accountId: this.#accountId });
   }
 
   retryFailedSynchronizations(ids?: number[]): Promise<number> {
-    return invoke<number>("retry_failed_synchronizations", { ids: ids ?? null });
+    return invoke<number>("retry_failed_synchronizations", { accountId: this.#accountId, ids: ids ?? null });
   }
 
   async revealLocalFile(id: number): Promise<RevealOutcome> {
     try {
-      await invoke<void>("reveal_local_file", { id });
+      await invoke<void>("reveal_local_file", { accountId: this.#accountId, id });
       return { kind: "shown" };
     } catch (error) {
       if (hasKind(error) && error.kind === "notFound") return { kind: "notFound" };
@@ -590,19 +627,11 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   }
 
   listActivity(): Promise<ActivityEntry[]> {
-    return invoke<ActivityEntry[]>("list_activity");
+    return invoke<ActivityEntry[]>("list_activity", { accountId: this.#accountId });
   }
 
   openDocument(documentId: number): Promise<void> {
-    return invoke<void>("open_document", { documentId });
-  }
-
-  getPreferences(): Promise<Preferences> {
-    return invoke<Preferences>("get_preferences");
-  }
-
-  setPreferences(preferences: Preferences): Promise<Preferences> {
-    return invoke<Preferences>("set_preferences", { preferences });
+    return invoke<void>("open_document", { accountId: this.#accountId, documentId });
   }
 }
 

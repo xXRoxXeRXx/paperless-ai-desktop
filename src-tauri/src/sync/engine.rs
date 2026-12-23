@@ -149,20 +149,20 @@ impl SyncEngine {
         cleared
     }
 
-    /// Signs out with `sign_out` (revoke, remove the credentials, drop the cached client) after
-    /// stopping the running Synchronization: no new file or call to the Instance starts once this
-    /// is called, and running files get [`SIGN_OUT_WAIT`] to finish first. No run starts until
-    /// `sign_out` is done. The state shown becomes neutral (Synchronized, or Paused).
-    pub async fn sign_out<T>(&self, sign_out: impl std::future::Future<Output = T>) -> T {
+    /// Removes (sign-out) or replaces (another sign-in) the credentials with `change` after stopping
+    /// the running Synchronization: no new file or call to the Instance starts with the old ones once
+    /// this is called, and running files get [`SIGN_OUT_WAIT`] to finish first. No run starts until
+    /// `change` is done. The state shown becomes neutral (Synchronized, or Paused).
+    pub async fn change_credentials<T>(&self, change: impl std::future::Future<Output = T>) -> T {
         let signing_out = self.control.begin_sign_out();
         if !self.control.wait_until_idle(SIGN_OUT_WAIT).await {
             log::warn!(
-                "sign-out: {} Local File(s) still running after {} s",
+                "changing the credentials: {} Local File(s) still running after {} s",
                 self.control.running_files(),
                 SIGN_OUT_WAIT.as_secs()
             );
         }
-        let result = sign_out.await;
+        let result = change.await;
         drop(signing_out);
         self.status.set(if self.control.is_paused() {
             SyncStatus::Paused
@@ -170,6 +170,12 @@ impl SyncEngine {
             SyncStatus::Synchronized
         });
         result
+    }
+
+    /// Plays a Local File being worked on, until the returned guard is dropped.
+    #[cfg(test)]
+    pub(crate) fn track_file(&self) -> super::control::RunningFile {
+        self.control.track_file()
     }
 
     /// Lets a waiting runner look for work now.

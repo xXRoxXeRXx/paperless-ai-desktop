@@ -22,7 +22,7 @@ What the code does not tell you. Setup and commands are in the [README](../READM
 
 ## The fake in the browser
 
-`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`.
+`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. `unlockKeyring(account)` plays a keyring that was locked at start.
 
 The address entered on the connect screen picks the Instance:
 

@@ -61,6 +61,8 @@ pub fn clean_device_name(input: &str, fallback: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
+    /// The Account's id; commands name it.
+    pub id: i64,
     pub kind: InstanceKind,
     pub instance_url: String,
     pub user_id: String,
@@ -68,20 +70,10 @@ pub struct AccountSummary {
     pub display_name: String,
 }
 
-impl From<&StoredAccount> for AccountSummary {
-    fn from(account: &StoredAccount) -> Self {
-        AccountSummary {
-            kind: account.kind,
-            instance_url: account.instance_url.clone(),
-            user_id: account.user_id.clone(),
-            display_name: account.display_name.clone().unwrap_or_default(),
-        }
-    }
-}
-
 impl From<&Account> for AccountSummary {
     fn from(account: &Account) -> Self {
         AccountSummary {
+            id: account.id,
             kind: account.kind,
             instance_url: account.instance_url.clone(),
             user_id: account.user_id.clone(),
@@ -835,6 +827,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SignInOutcome::SignedIn {
                 account: AccountSummary {
+                    id: 4,
                     kind: InstanceKind::PaperlessAi,
                     instance_url: URL.into(),
                     user_id: "1".into(),
@@ -842,7 +835,7 @@ mod tests {
                 }
             })
             .unwrap(),
-            json!({ "kind": "signedIn", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
+            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
         );
     }
 
@@ -854,10 +847,16 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(AccountStatus::Unavailable {
-                account: AccountSummary::from(&stored())
+                account: AccountSummary {
+                    id: 4,
+                    kind: InstanceKind::PaperlessAi,
+                    instance_url: URL.into(),
+                    user_id: "1".into(),
+                    display_name: "Anna".into()
+                }
             })
             .unwrap(),
-            json!({ "kind": "unavailable", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
+            json!({ "kind": "unavailable", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
         );
     }
 }

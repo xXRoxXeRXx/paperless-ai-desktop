@@ -1,4 +1,5 @@
 import type { Account, AccountPort, AccountStatus } from "../tauri/desktop-adapter";
+import { subscribeAll } from "../tauri/subscriptions";
 
 /**
  * `loading` until the keyring has been read; then the connect screen, the main window, or the
@@ -7,7 +8,7 @@ import type { Account, AccountPort, AccountStatus } from "../tauri/desktop-adapt
 export type AppView = "loading" | "connect" | "main" | "unavailable";
 
 /** The desktop adapter ports AppController uses. */
-export type AppControllerPorts = Pick<AccountPort, "getAccount" | "signOut">;
+export type AppControllerPorts = Pick<AccountPort, "getAccount" | "signOut" | "onAccountChanged">;
 
 /**
  * Which screen the app shows, and the Account around it: the connect screen until an Account is
@@ -45,6 +46,14 @@ export class AppController {
     this.loaded = true;
   }
 
+  /**
+   * Follows the backend: a keyring that was locked at start is unlocked, so an Account is signed in
+   * after all. Returns a function that stops it.
+   */
+  watchChanges(): () => void {
+    return subscribeAll([this.#adapter.onAccountChanged(() => void this.load())]);
+  }
+
   /** Takes the result of a sign-in or of reading the keyring. */
   apply(status: AccountStatus): void {
     this.loaded = true;
@@ -53,11 +62,12 @@ export class AppController {
   }
 
   async signOut(): Promise<void> {
-    if (this.signingOut) return;
+    const id = (this.account ?? this.unavailableAccount)?.id;
+    if (this.signingOut || id === undefined) return;
     this.signingOut = true;
     let status: AccountStatus = { kind: "signedOut" };
     try {
-      await this.#adapter.signOut();
+      await this.#adapter.signOut(id);
       // Another Account may still be signed in.
       status = await this.#adapter.getAccount();
     } catch {

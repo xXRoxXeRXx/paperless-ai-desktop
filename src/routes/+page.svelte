@@ -30,11 +30,13 @@
       if (!stopped) stopUpdates = updates.start(() => settings.preferences.checkForUpdates);
     });
     const stopThemeWatch = settings.watchSystemTheme();
+    const stopAccountWatch = app.watchChanges();
     void app.load();
     void signIn.load();
     return () => {
       stopped = true;
       stopThemeWatch();
+      stopAccountWatch();
       stopUpdates();
     };
   });
@@ -42,7 +44,7 @@
 
 {#if app.view === "main" && app.account}
   <!-- Another Account gets a new screen, so it never shows what was read for this one. -->
-  {#key `${app.account.kind} ${app.account.instanceUrl} ${app.account.userId}`}
+  {#key app.account.id}
     <AccountScreen
       adapter={desktopAdapter}
       account={app.account}

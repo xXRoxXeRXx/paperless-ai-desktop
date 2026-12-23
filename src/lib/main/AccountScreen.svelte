@@ -32,9 +32,10 @@
   } = $props();
 
   // Everything that belongs to one Account lives as long as this screen, so the next Account never
-  // shows what was read for this one. The adapter never changes.
+  // shows what was read for this one, and what was started here never reaches another Account. The
+  // page makes a new screen for another Account.
   // svelte-ignore state_referenced_locally
-  const ports = adapter;
+  const ports = adapter.forAccount(account.id);
   const folders = new WatchedFoldersController(ports);
   const instance = new InstanceController(ports);
   const syncStatus = new SyncStatusController(ports);

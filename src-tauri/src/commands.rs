@@ -28,11 +28,15 @@ pub struct AppDatabase(pub SqlitePool);
 /// available or unavailable, or moved to another drive letter).
 pub const WATCHED_FOLDERS_CHANGED: &str = "watched-folders-changed";
 
-/// The Account the window shows.
-fn current(app: &AppHandle) -> Result<AccountRuntime, String> {
+/// The frontend event that tells the window to ask for the Account again: the keyring was not
+/// available at start, and now an Account is signed in.
+pub const ACCOUNT_CHANGED: &str = "account-changed";
+
+/// The Account a command names. An unknown id is an error, never a fallback to another Account.
+fn account(app: &AppHandle, id: i64) -> Result<AccountRuntime, String> {
     app.state::<Accounts>()
-        .current()
-        .ok_or_else(|| "nobody is signed in".to_owned())
+        .get(id)
+        .ok_or_else(|| format!("there is no usable Account {id}"))
 }
 
 /// The version of the running app, taken from the Rust package.
@@ -65,8 +69,11 @@ pub async fn get_account(app: AppHandle) -> AccountStatus {
 
 /// Every Watched Folder with its path and the number of Local Files per state.
 #[tauri::command]
-pub async fn list_watched_folders(app: AppHandle) -> Result<Vec<WatchedFolderSummary>, String> {
-    let account = current(&app)?;
+pub async fn list_watched_folders(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<Vec<WatchedFolderSummary>, String> {
+    let account = account(&app, account_id)?;
     watched_folders::list(&account.pool, &account.availability)
         .await
         .map_err(|error| error.to_string())
@@ -77,9 +84,11 @@ pub async fn list_watched_folders(app: AppHandle) -> Result<Vec<WatchedFolderSum
 #[tauri::command]
 pub async fn add_watched_folder(
     app: AppHandle,
+    account_id: i64,
     path: String,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
-    let account = current(&app).map_err(|message| AddFolderError::Database { message })?;
+    let account =
+        account(&app, account_id).map_err(|message| AddFolderError::Database { message })?;
     let folder = watched_folders::add_on_volumes(&account.pool, &account.volumes, &path).await?;
     if let Some(path) = FolderPath::parse(&folder.path) {
         if let Err(error) = account.watcher.watch(&path) {
@@ -95,18 +104,24 @@ pub async fn add_watched_folder(
 #[tauri::command]
 pub async fn set_exclusion_patterns(
     app: AppHandle,
+    account_id: i64,
     folder_id: i64,
     patterns: Vec<String>,
 ) -> Result<Vec<String>, ExclusionError> {
-    let account = current(&app).map_err(|message| ExclusionError::Database { message })?;
+    let account =
+        account(&app, account_id).map_err(|message| ExclusionError::Database { message })?;
     watched_folders::set_exclusion_patterns(&account.pool, &account.scans, folder_id, patterns)
         .await
 }
 
 /// Removes a Watched Folder and forgets its Local Files. Files on disk and Documents stay.
 #[tauri::command]
-pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, String> {
-    let account = current(&app)?;
+pub async fn remove_watched_folder(
+    app: AppHandle,
+    account_id: i64,
+    id: i64,
+) -> Result<bool, String> {
+    let account = account(&app, account_id)?;
     if let Ok(Some(folder)) = db::folders::get_folder(&account.pool, id).await {
         if let Some(path) = folder.folder_path() {
             let _ = account.watcher.unwatch(&path);
@@ -120,15 +135,15 @@ pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, Stri
 
 /// Whether Synchronization is paused.
 #[tauri::command]
-pub fn get_sync_paused(app: AppHandle) -> Result<bool, String> {
-    Ok(current(&app)?.engine.is_paused())
+pub fn get_sync_paused(app: AppHandle, account_id: i64) -> Result<bool, String> {
+    Ok(account(&app, account_id)?.engine.is_paused())
 }
 
 /// Pauses Synchronization: no new Local File starts; uploads already running finish. Stays
 /// paused across restarts.
 #[tauri::command]
-pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
-    let account = current(&app)?;
+pub async fn pause_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let account = account(&app, account_id)?;
     account
         .engine
         .pause()
@@ -138,8 +153,8 @@ pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
 
 /// Resumes Synchronization and lets the queue runner look for work at once.
 #[tauri::command]
-pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
-    let account = current(&app)?;
+pub async fn resume_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let account = account(&app, account_id)?;
     account
         .engine
         .resume()
@@ -173,8 +188,9 @@ pub async fn abandon_update(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn list_failed_synchronizations(
     app: AppHandle,
+    account_id: i64,
 ) -> Result<Vec<problems::FailedSynchronization>, String> {
-    let account = current(&app)?;
+    let account = account(&app, account_id)?;
     problems::list(&account.pool)
         .await
         .map_err(|error| error.to_string())
@@ -185,9 +201,10 @@ pub async fn list_failed_synchronizations(
 #[tauri::command]
 pub async fn retry_failed_synchronizations(
     app: AppHandle,
+    account_id: i64,
     ids: Option<Vec<i64>>,
 ) -> Result<u64, String> {
-    let account = current(&app)?;
+    let account = account(&app, account_id)?;
     let count = problems::retry(&account.pool, ids.as_deref())
         .await
         .map_err(|error| error.to_string())?;
@@ -209,8 +226,12 @@ pub enum RevealError {
 /// Shows a Local File in Explorer / Finder / the file manager. The path comes from the database,
 /// never from the frontend. When the file is gone, the nearest folder that still exists opens.
 #[tauri::command]
-pub async fn reveal_local_file(app: AppHandle, id: i64) -> Result<(), RevealError> {
-    let account = current(&app).map_err(|message| RevealError::Failed { message })?;
+pub async fn reveal_local_file(
+    app: AppHandle,
+    account_id: i64,
+    id: i64,
+) -> Result<(), RevealError> {
+    let account = account(&app, account_id).map_err(|message| RevealError::Failed { message })?;
     let target = problems::reveal_target(&account.pool, id)
         .await
         .map_err(|error| RevealError::Failed {
@@ -228,8 +249,11 @@ pub async fn reveal_local_file(app: AppHandle, id: i64) -> Result<(), RevealErro
 
 /// The Activity log, newest first (at most 500 entries).
 #[tauri::command]
-pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityEntry>, String> {
-    let account = current(&app)?;
+pub async fn list_activity(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<Vec<db::activity::ActivityEntry>, String> {
+    let account = account(&app, account_id)?;
     db::activity::list(&account.pool)
         .await
         .map_err(|error| error.to_string())
@@ -239,8 +263,12 @@ pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityE
 /// `<Instance>/documents/<id>`, Paperless-ngx: `<Instance>/documents/<id>/details`). The address
 /// and the kind come from the stored Account, never from the frontend.
 #[tauri::command]
-pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), String> {
-    let stored = current(&app)?
+pub async fn open_document(
+    app: AppHandle,
+    account_id: i64,
+    document_id: i64,
+) -> Result<(), String> {
+    let stored = account(&app, account_id)?
         .session
         .stored_account()
         .ok_or_else(|| "not signed in".to_owned())?;
@@ -279,8 +307,11 @@ pub async fn set_preferences(
 
 /// Archive mode and Paperless-AI version of the signed-in Instance, as last read from it.
 #[tauri::command]
-pub async fn get_instance_info(app: AppHandle) -> Result<instance_settings::InstanceInfo, String> {
-    let account = current(&app)?;
+pub async fn get_instance_info(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<instance_settings::InstanceInfo, String> {
+    let account = account(&app, account_id)?;
     Ok(instance_settings::info(&account.pool).await)
 }
 
@@ -288,8 +319,12 @@ pub async fn get_instance_info(app: AppHandle) -> Result<instance_settings::Inst
 /// so Office documents and e-mails are picked up, or forgotten locally (nothing changes on the
 /// Instance).
 #[tauri::command]
-pub async fn set_tika_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let account = current(&app)?;
+pub async fn set_tika_enabled(
+    app: AppHandle,
+    account_id: i64,
+    enabled: bool,
+) -> Result<(), String> {
+    let account = account(&app, account_id)?;
     file_types::set_tika_enabled(&account.pool, enabled)
         .await
         .map_err(|error| error.to_string())?;
@@ -325,18 +360,19 @@ pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
 
 /// The overall Synchronization state; changes arrive as the `sync-status` event.
 #[tauri::command]
-pub fn get_sync_status(app: AppHandle) -> Result<SyncStatus, String> {
-    Ok(current(&app)?.engine.status())
+pub fn get_sync_status(app: AppHandle, account_id: i64) -> Result<SyncStatus, String> {
+    Ok(account(&app, account_id)?.engine.status())
 }
 
-/// Signs out: stops the running Synchronization first (`SyncEngine::sign_out`), then revokes the API
+/// Signs an Account out: stops its running Synchronization first
+/// (`SyncEngine::change_credentials`), then revokes the API
 /// Key on a Paperless-AI Instance when it can be reached and removes it from the keyring. A
 /// Paperless-ngx Instance is not asked at all: it has no API to revoke a token. The Account with its
 /// Watched Folders and Local Files stays.
 #[tauri::command]
-pub async fn sign_out(app: AppHandle) -> Result<(), String> {
+pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
     let accounts = app.state::<Accounts>().inner().clone();
-    let result = accounts.sign_out().await;
+    let result = accounts.sign_out(account_id).await;
     crate::tray::show_current(&app);
     result.map_err(|error| error.to_string())
 }
