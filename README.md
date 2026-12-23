@@ -18,7 +18,7 @@ Pick your folders once. The app uploads every supported file in them to your arc
 </div>
 
 > [!NOTE]
-> This app is an independent community project and is not made, endorsed, or supported by the Paperless-AI or Paperless-ngx maintainers. Please report bugs and feature requests for the desktop app [in this repository](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues).
+> This app is an independent community project and is not made, endorsed, or supported by the Paperless-AI or Paperless-ngx maintainers. Please report bugs and feature requests for the desktop app in the [Issues](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues), and ask questions or share ideas in the [Discussions](https://github.com/xXRoxXeRXx/paperless-ai-desktop/discussions).
 
 Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXRoxXeRXx/paperless-ai-app) for Android and iOS.
 
