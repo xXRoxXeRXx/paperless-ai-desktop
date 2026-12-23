@@ -78,7 +78,8 @@ describe("release workflow", () => {
 describe("README", () => {
   it("names the release assets the workflow builds", () => {
     for (const asset of ["_x64-setup.exe", "_universal.dmg", "_amd64.deb", "_amd64.AppImage"]) {
-      expect(readme).toContain(`Paperless-AI Desktop_<version>${asset}`);
+      // GitHub replaces the space of the product name with a dot when an asset is uploaded.
+      expect(readme).toContain(`Paperless-AI.Desktop_<version>${asset}`);
     }
   });
 
