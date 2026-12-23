@@ -1,0 +1,15 @@
+version: 2
+
+# The workflows pin every action to a commit; this keeps the commits and their version comments
+# current.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore"

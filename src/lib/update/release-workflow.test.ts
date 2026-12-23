@@ -26,8 +26,23 @@ describe("release workflow", () => {
     expect(releaseWorkflow).toContain("args: --target universal-apple-darwin --bundles app,dmg");
     expect(releaseWorkflow).toContain("rust-targets: aarch64-apple-darwin,x86_64-apple-darwin");
     expect(releaseWorkflow).toContain("platform: ubuntu-22.04\n            args: --bundles deb,appimage");
-    expect(releaseWorkflow).toContain("uses: tauri-apps/tauri-action@v0");
+    expect(releaseWorkflow).toContain("uses: tauri-apps/tauri-action@");
     expect(releaseWorkflow).toContain("args: ${{ matrix.args }} -- --locked");
+  });
+
+  it("pins every third-party action to a commit, here and in CI", () => {
+    for (const workflow of [releaseWorkflow, ciWorkflow]) {
+      const actions = [...workflow.matchAll(/uses: (.+)/g)].map((match) => match[1]).filter((action) => !action.startsWith("./"));
+      expect(actions.length).toBeGreaterThan(0);
+      for (const action of actions) {
+        // The comment names the release the commit belongs to.
+        expect(action).toMatch(/^[\w./-]+@[0-9a-f]{40} # v\d/);
+      }
+    }
+  });
+
+  it("builds the signed installers without a Rust cache", () => {
+    expect(releaseWorkflow).not.toContain("uses: Swatinem/rust-cache");
   });
 
   it("signs updater artifacts from secrets and writes latest.json into a draft release", () => {
