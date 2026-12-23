@@ -35,6 +35,8 @@ export default defineConfig(async () => ({
   test: {
     environment: "jsdom",
     setupFiles: ["./vitest-setup.ts"],
+    // Vitest empties CSS files; csp.test.ts reads this one.
+    css: { include: [/app\.css\?raw$/] },
     exclude: [...configDefaults.exclude, "**/src-tauri/**"],
   },
 }));

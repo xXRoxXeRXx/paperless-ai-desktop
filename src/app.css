@@ -377,6 +377,12 @@
   animation: ping-soft 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
+/* SvelteKit announces page titles to screen readers in this element and hides it with an inline
+   style, which the CSP of the app blocks (style-src 'self'). */
+#svelte-announcer {
+  @apply sr-only top-0 left-0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
