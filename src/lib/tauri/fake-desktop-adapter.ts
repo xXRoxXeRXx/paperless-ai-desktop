@@ -848,7 +848,15 @@ export class FakeDesktopAdapter implements DesktopAdapter {
 export function normaliseUrl(input: string): string {
   const trimmed = input.trim();
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  return withScheme.replace(/\/+$/, "");
+  let canonical = withScheme;
+  try {
+    // Scheme and host in lower case, no default port.
+    const url = new URL(withScheme);
+    if (url.protocol === "http:" || url.protocol === "https:") canonical = url.href;
+  } catch {
+    // Not a web address: the check refuses it.
+  }
+  return canonical.replace(/\/+$/, "");
 }
 
 /** A demo Paperless-ngx server, as it reveals itself once an API Token is entered. */

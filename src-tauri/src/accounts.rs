@@ -4,9 +4,13 @@
 //! The window shows one Account so far: the *current* one, whose credentials are in the keyring.
 //! Every other Account is loaded too but signed out, so it sends nothing.
 
-use crate::account::{AccountStatus, AccountSummary, SignInFailure, SignInOutcome};
-use crate::credentials::CredentialError;
-use crate::db::{self, accounts, accounts::Account, DbError};
+use crate::account::{self, AccountStatus, AccountSummary, SignInFailure, SignInOutcome};
+use crate::credentials::{CredentialError, StoredAccount};
+use crate::db::{
+    self, accounts,
+    accounts::{Account, Identity},
+    DbError,
+};
 use crate::hashing::Hasher;
 use crate::instance_session::{self, InstanceSession, SharedCredentialStore, SignInRefresh};
 use crate::remote_index::RemoteIndex;
@@ -62,6 +66,8 @@ enum StartError {
 /// The working parts of one Account. Cheap to clone.
 #[derive(Clone)]
 pub struct AccountRuntime {
+    /// The Account's id.
+    pub id: i64,
     /// The Account's database.
     pub pool: SqlitePool,
     pub session: InstanceSession,
@@ -93,6 +99,7 @@ impl AccountRuntime {
         let scans = ScanRequests::default();
         let (watcher, watch_pipeline) = watcher::start(pool.clone(), scans.clone())?;
         let runtime = Self {
+            id,
             session: InstanceSession::new(account, pool.clone(), shared.credentials.clone()),
             pool,
             engine,
@@ -253,10 +260,15 @@ impl Accounts {
         self.current_entry()?.runtime
     }
 
-    /// Which Account is signed in, read from the keyring. An unreadable keyring counts as signed
-    /// out.
+    /// Which Account is signed in, read from the keyring. While the keyring cannot be read, the last
+    /// answer stands. The tray has to follow ([`crate::tray::show_current`]).
     pub fn status(&self) -> AccountStatus {
         self.refresh_current();
+        self.last_status()
+    }
+
+    /// Which Account is signed in, as last read from the keyring.
+    pub fn last_status(&self) -> AccountStatus {
         match self.current_entry() {
             None => AccountStatus::SignedOut,
             Some(entry) => {
@@ -277,27 +289,53 @@ impl Accounts {
         }
     }
 
+    /// The stored credentials when they belong to no Account of the Account list (`app.db` was
+    /// deleted, or an earlier build wrote them). Read them before a sign-in, which replaces them,
+    /// and hand them to [`Self::complete_sign_in`].
+    pub fn orphaned_credentials(&self) -> Option<StoredAccount> {
+        let stored = self.shared.credentials.load().ok()??;
+        self.find(stored.identity()).is_none().then_some(stored)
+    }
+
     /// Finishes a sign-in step: when it succeeded, adds the Account if it is new, stores what the
-    /// Instance allows and starts its Synchronization. The saved credentials are removed again when
-    /// the Account cannot be added.
+    /// Instance allows and starts its Synchronization. When the Account cannot be added, the saved
+    /// credentials are removed again and an API Key issued for this sign-in is revoked.
+    ///
+    /// `orphaned` are the credentials the sign-in replaced ([`Self::orphaned_credentials`]). Nobody
+    /// could sign out of them any more, so they are revoked in the background.
     pub async fn complete_sign_in(
         &self,
         outcome: SignInOutcome,
         refresh: SignInRefresh<'_>,
+        orphaned: Option<StoredAccount>,
     ) -> SignInOutcome {
         let SignInOutcome::SignedIn { account } = outcome else {
             return outcome;
         };
+        if let Some(orphaned) = orphaned {
+            // The user may have pasted the same key again: then it stays valid.
+            let saved = self.shared.credentials.load();
+            if matches!(saved, Ok(Some(saved)) if saved.credential != orphaned.credential) {
+                spawn(async move { instance_session::revoke(&orphaned).await });
+            }
+        }
         let runtime = match self.open_for_sign_in(&account).await {
             Ok(runtime) => runtime,
             Err(error) => {
                 log::error!("the Account cannot be added: {error}");
-                let _ = self.shared.credentials.delete();
-                self.refresh_current();
+                let issued = match refresh {
+                    SignInRefresh::PaperlessAi {
+                        client,
+                        issued_key: true,
+                    } => Some(client),
+                    _ => None,
+                };
+                let removed = account::sign_out(issued, self.shared.credentials.as_ref()).await;
+                self.credentials_removed(&removed);
                 return SignInOutcome::failed(SignInFailure::Other);
             }
         };
-        self.refresh_current();
+        *lock(&self.current) = self.find(account.identity());
         match runtime {
             Some(runtime) => {
                 runtime.session.refresh_after_sign_in(refresh).await;
@@ -316,7 +354,7 @@ impl Accounts {
             Some(runtime) => runtime.engine.sign_out(runtime.session.sign_out()).await,
             None => instance_session::sign_out(self.shared.credentials.as_ref()).await,
         };
-        self.refresh_current();
+        self.credentials_removed(&result);
         result
     }
 
@@ -401,16 +439,34 @@ impl Accounts {
         Ok(account)
     }
 
-    /// Reads from the keyring which Account is current.
+    /// Reads from the keyring which Account is current. A keyring that is not available says
+    /// nothing about it, so the current Account stays.
     fn refresh_current(&self) {
-        let stored = self.shared.credentials.load().ok().flatten();
-        let id = stored.and_then(|stored| {
-            lock(&self.entries)
-                .iter()
-                .find(|entry| entry.account.identity() == stored.identity())
-                .map(|entry| entry.account.id)
-        });
+        let id = match self.shared.credentials.load() {
+            Ok(stored) => stored.and_then(|stored| self.find(stored.identity())),
+            Err(CredentialError::Corrupt) => None,
+            Err(error @ CredentialError::Keyring(_)) => {
+                log::warn!("cannot read which Account is signed in: {error}");
+                return;
+            }
+        };
         *lock(&self.current) = id;
+    }
+
+    /// After removing the credentials: nobody is signed in, unless that failed.
+    fn credentials_removed(&self, result: &Result<(), CredentialError>) {
+        match result {
+            Ok(()) => *lock(&self.current) = None,
+            Err(_) => self.refresh_current(),
+        }
+    }
+
+    /// The id of the Account `identity`, if it is in the Account list.
+    fn find(&self, identity: Identity<'_>) -> Option<i64> {
+        lock(&self.entries)
+            .iter()
+            .find(|entry| entry.account.identity() == identity)
+            .map(|entry| entry.account.id)
     }
 
     fn current_entry(&self) -> Option<Entry> {
@@ -449,13 +505,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::{self, Credentials};
+    use crate::account::Credentials;
     use crate::credentials::{CredentialStore, MemoryStore, StoredAccount};
     use crate::db::{folders, sync_state};
+    use crate::instance::fake::CallKind;
     use crate::instance::fake::FAKE_PASSWORD;
     use crate::instance::{FakeInstance, InstanceKind};
     use crate::instance_settings;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Nothing listens there, so the background work never reaches an Instance.
     const URL: &str = "http://127.0.0.1:9";
@@ -479,6 +540,34 @@ mod tests {
         }
     }
 
+    fn signed_in_with(client: &FakeInstance, issued_key: bool) -> SignInRefresh<'_> {
+        SignInRefresh::PaperlessAi { client, issued_key }
+    }
+
+    /// A store whose keyring can be made unavailable.
+    #[derive(Default)]
+    struct LockableStore {
+        store: MemoryStore,
+        locked: AtomicBool,
+    }
+
+    impl CredentialStore for LockableStore {
+        fn load(&self) -> Result<Option<StoredAccount>, CredentialError> {
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(CredentialError::Keyring("locked".into()));
+            }
+            self.store.load()
+        }
+
+        fn save(&self, account: &StoredAccount) -> Result<(), CredentialError> {
+            self.store.save(account)
+        }
+
+        fn delete(&self) -> Result<(), CredentialError> {
+            self.store.delete()
+        }
+    }
+
     /// The app on one data directory; `start` again plays a restart.
     struct App {
         dir: tempfile::TempDir,
@@ -498,12 +587,16 @@ mod tests {
         }
 
         async fn start(&self) -> Accounts {
+            self.start_with(self.store.clone()).await
+        }
+
+        async fn start_with(&self, credentials: SharedCredentialStore) -> Accounts {
             Accounts::load(Shared {
                 data_dir: self.path().to_owned(),
                 app_pool: db::open_app(&db::app_database_path(self.path()))
                     .await
                     .unwrap(),
-                credentials: self.store.clone(),
+                credentials,
                 hasher: Hasher::default(),
                 events: Arc::new(|_, _| {}),
             })
@@ -520,7 +613,8 @@ mod tests {
             accounts
                 .complete_sign_in(
                     outcome,
-                    SignInRefresh::PaperlessAi(&FakeInstance::builtin()),
+                    signed_in_with(&FakeInstance::builtin(), true),
+                    None,
                 )
                 .await
         }
@@ -557,7 +651,7 @@ mod tests {
         )
         .await;
         let outcome = accounts
-            .complete_sign_in(outcome, SignInRefresh::PaperlessAi(&fake))
+            .complete_sign_in(outcome, signed_in_with(&fake, true), None)
             .await;
 
         let SignInOutcome::SignedIn { account } = outcome else {
@@ -706,6 +800,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_issued_key_is_revoked_when_the_account_cannot_be_added() {
+        for (issued_key, revoked) in [(true, 1), (false, 0)] {
+            let app = App::new();
+            let accounts = app.start().await;
+            accounts.shared.app_pool.close().await;
+            app.store.save(&credentials("1")).unwrap();
+            let fake = FakeInstance::builtin();
+            let outcome = SignInOutcome::SignedIn {
+                account: summary("1"),
+            };
+            let outcome = accounts
+                .complete_sign_in(outcome, signed_in_with(&fake, issued_key), None)
+                .await;
+            assert_eq!(outcome, SignInOutcome::failed(SignInFailure::Other));
+            assert_eq!(fake.call_count(CallKind::SignOut), revoked);
+            assert!(app.store.load().unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_keyring_does_not_change_the_current_account() {
+        let app = App::new();
+        let store = Arc::new(LockableStore::default());
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        quit(accounts).await;
+        store.save(&credentials("1")).unwrap();
+
+        store.locked.store(true, Ordering::SeqCst);
+        let accounts = app.start_with(store.clone()).await;
+        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        store.locked.store(false, Ordering::SeqCst);
+        let signed_in = AccountStatus::SignedIn {
+            account: summary("1"),
+        };
+        assert_eq!(accounts.status(), signed_in);
+        store.locked.store(true, Ordering::SeqCst);
+        assert_eq!(accounts.status(), signed_in, "the last answer stands");
+        assert!(accounts.is_current(1));
+        accounts.sign_out().await.unwrap();
+        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_revokes_the_orphaned_key_it_replaces() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/auth/token"))
+            .and(header("x-api-key", "pai_old"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let app = App::new();
+        let old = StoredAccount {
+            instance_url: server.uri(),
+            credential: "pai_old".into(),
+            ..credentials("9")
+        };
+        app.store.save(&old).unwrap();
+        let accounts = app.start().await;
+        assert_eq!(accounts.orphaned_credentials(), Some(old.clone()));
+
+        // The same key pasted again stays valid.
+        let fake = FakeInstance::builtin();
+        let sign_in = |key: &str, orphaned| {
+            app.store
+                .save(&StoredAccount {
+                    credential: key.into(),
+                    ..credentials("1")
+                })
+                .unwrap();
+            let outcome = SignInOutcome::SignedIn {
+                account: summary("1"),
+            };
+            accounts.complete_sign_in(outcome, signed_in_with(&fake, false), orphaned)
+        };
+        sign_in("pai_old", Some(old.clone())).await;
+        assert_eq!(accounts.orphaned_credentials(), None, "it has an Account");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        sign_in("pai_new", Some(old)).await;
+        for _ in 0..100 {
+            if !server.received_requests().await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
     async fn outcomes_other_than_signed_in_pass_through() {
         let app = App::new();
         let accounts = app.start().await;
@@ -714,7 +902,8 @@ mod tests {
             accounts
                 .complete_sign_in(
                     failed.clone(),
-                    SignInRefresh::PaperlessAi(&FakeInstance::builtin())
+                    signed_in_with(&FakeInstance::builtin(), true),
+                    None,
                 )
                 .await,
             failed

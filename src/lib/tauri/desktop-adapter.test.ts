@@ -37,6 +37,9 @@ describe("FakeDesktopAdapter", () => {
     expect(normaliseUrl("  paperless.example.com/ ")).toBe("https://paperless.example.com");
     expect(normaliseUrl("http://nas:8080//")).toBe("http://nas:8080");
     expect(normaliseUrl("https://host/paperless/")).toBe("https://host/paperless");
+    expect(normaliseUrl("HTTP://NAS.local")).toBe("http://nas.local");
+    expect(normaliseUrl("https://Paperless.Example:443/Archive/")).toBe("https://paperless.example/Archive");
+    expect(normaliseUrl("http://host:443")).toBe("http://host:443");
   });
 
   it("signs in demo users, with a code for bob", async () => {

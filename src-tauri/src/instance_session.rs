@@ -30,7 +30,12 @@ enum ConnectedClient {
 /// What a sign-in learned about the Instance, stored for the Account ([`InstanceSession::refresh_after_sign_in`]).
 pub enum SignInRefresh<'a> {
     /// Paperless-AI: read `/api/session` from the client that just signed in.
-    PaperlessAi(&'a dyn PaperlessAiClient),
+    PaperlessAi {
+        client: &'a dyn PaperlessAiClient,
+        /// The Instance issued the API Key for this sign-in, so the app may revoke it when the
+        /// sign-in cannot be completed. `false` for a key the user pasted.
+        issued_key: bool,
+    },
     /// Paperless-ngx: store the server info already read during token verification.
     PaperlessNgx(Option<&'a NgxServer>),
 }
@@ -122,7 +127,7 @@ impl InstanceSession {
     /// After a sign-in: stores what the Instance allows.
     pub async fn refresh_after_sign_in(&self, refresh: SignInRefresh<'_>) {
         match refresh {
-            SignInRefresh::PaperlessAi(client) => {
+            SignInRefresh::PaperlessAi { client, .. } => {
                 instance_settings::refresh(&self.pool, client).await
             }
             SignInRefresh::PaperlessNgx(Some(server)) => {
@@ -202,6 +207,14 @@ pub async fn sign_out(credentials: &dyn CredentialStore) -> Result<(), Credentia
         .as_ref()
         .map(|client| client as &dyn PaperlessAiClient);
     account::sign_out(client, credentials).await
+}
+
+/// Revokes credentials that are no longer stored, best effort. Does nothing for a Paperless-ngx
+/// Instance.
+pub async fn revoke(stored: &StoredAccount) {
+    if let Some(client) = revoking_client(stored) {
+        account::revoke(&client).await;
+    }
 }
 
 /// The client that revokes the stored credentials at sign-out: only a Paperless-AI Instance can
@@ -289,7 +302,10 @@ mod tests {
             store.clone(),
         );
         session
-            .refresh_after_sign_in(SignInRefresh::PaperlessAi(&FakeInstance::builtin()))
+            .refresh_after_sign_in(SignInRefresh::PaperlessAi {
+                client: &FakeInstance::builtin(),
+                issued_key: true,
+            })
             .await;
         let info = instance_settings::info(&pool).await;
         assert_eq!(info.kind, Some(InstanceKind::PaperlessAi));

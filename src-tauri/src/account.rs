@@ -397,14 +397,19 @@ pub async fn sign_out(
     store: &dyn CredentialStore,
 ) -> Result<(), CredentialError> {
     if let Some(client) = client {
-        match tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await {
-            Ok(Ok(())) => log::info!("API Key revoked on the Instance"),
-            Ok(Err(error)) => log::warn!("cannot revoke the API Key on the Instance: {error}"),
-            Err(_) => log::warn!("the Instance did not answer the sign-out in time"),
-        }
+        revoke(client).await;
     }
     log::info!("signed out");
     store.delete()
+}
+
+/// Revokes the API Key `client` sends, best effort: errors and timeouts are only logged.
+pub async fn revoke(client: &dyn PaperlessAiClient) {
+    match tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await {
+        Ok(Ok(())) => log::info!("API Key revoked on the Instance"),
+        Ok(Err(error)) => log::warn!("cannot revoke the API Key on the Instance: {error}"),
+        Err(_) => log::warn!("the Instance did not answer the sign-out in time"),
+    }
 }
 
 async fn save(

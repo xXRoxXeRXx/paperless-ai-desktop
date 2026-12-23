@@ -125,11 +125,11 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
     }
     let _ = match event {
         AccountEvent::Status(status) => {
-            tray::on_status(app, status);
+            tray::on_status(app, id, status);
             app.emit(sync::SYNC_STATUS_EVENT, status)
         }
         AccountEvent::Progress(progress) => {
-            tray::on_progress(app, &progress);
+            tray::on_progress(app, id, &progress);
             app.emit(sync::progress::SYNC_PROGRESS_EVENT, progress)
         }
         AccountEvent::WatchedFoldersChanged => app.emit(commands::WATCHED_FOLDERS_CHANGED, ()),

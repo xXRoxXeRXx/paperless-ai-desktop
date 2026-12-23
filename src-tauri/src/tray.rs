@@ -93,6 +93,8 @@ pub enum TrayAccount {
 /// The state the tray reflects.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TrayInput {
+    /// The id of the open Account; events of any other Account do not count.
+    pub id: Option<i64>,
     pub account: TrayAccount,
     /// The state of an open Account.
     pub status: SyncStatus,
@@ -100,6 +102,25 @@ pub struct TrayInput {
     pub failed: i64,
     /// `(done, total)` of the running Synchronization, from the last progress event.
     pub progress: Option<(u64, u64)>,
+}
+
+impl TrayInput {
+    /// Shows `current`, the state just read. For the same Account the count of Failed
+    /// Synchronizations and a running Synchronization's progress stay.
+    fn show(&mut self, current: TrayInput) {
+        if current.id.is_some() && current.id == self.id {
+            self.set_status(current.status);
+        } else {
+            *self = current;
+        }
+    }
+
+    fn set_status(&mut self, status: SyncStatus) {
+        self.status = status;
+        if status != SyncStatus::Synchronizing {
+            self.progress = None;
+        }
+    }
 }
 
 /// The texts of the tray in one language. The wording matches the main window (`status_*` keys).
@@ -292,48 +313,48 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     app.state::<CurrentLocale>()
         .subscribe(std::sync::Arc::new(move |_| apply(&handle)));
-    refresh_failed(app.handle());
+    // Again, since a change before the tray was managed did not reach it.
+    show_current(app.handle());
     Ok(())
 }
 
-/// The overall state changed. Also re-counts the Failed Synchronizations, since a run that ends
+/// The overall state of Account `id` changed. Also re-counts the Failed Synchronizations, since a run that ends
 /// may have added some.
-pub fn on_status(app: &AppHandle, status: SyncStatus) {
-    update(app, |input| {
-        input.status = status;
-        if status != SyncStatus::Synchronizing {
-            input.progress = None;
-        }
-    });
+pub fn on_status(app: &AppHandle, id: i64, status: SyncStatus) {
+    update_account(app, id, |input| input.set_status(status));
     refresh_failed(app);
 }
 
-/// Progress of the running Synchronization.
-pub fn on_progress(app: &AppHandle, progress: &SyncProgress) {
+/// Progress of the running Synchronization of Account `id`.
+pub fn on_progress(app: &AppHandle, id: i64, progress: &SyncProgress) {
     let value = (progress.total > 0).then_some((progress.done, progress.total));
-    update(app, |input| input.progress = value);
+    update_account(app, id, |input| input.progress = value);
 }
 
-/// Another Account is current now, or none: shows its state from scratch.
+/// Another Account may be current now, or none: shows its state.
 pub fn show_current(app: &AppHandle) {
-    let current = current_input(app);
-    update(app, |input| *input = current);
+    // Read while the tray's state is locked, so a status event in between is not overwritten.
+    update(app, |input| input.show(current_input(app)));
     refresh_failed(app);
 }
 
 /// The state of the current Account, before its Failed Synchronizations are counted.
 fn current_input(app: &AppHandle) -> TrayInput {
     let accounts = app.state::<Accounts>();
-    let (account, status) = match (accounts.current(), accounts.status()) {
-        (Some(current), _) => (TrayAccount::Open, current.engine.status()),
-        (None, AccountStatus::Unavailable { .. }) => {
-            (TrayAccount::Unavailable, SyncStatus::default())
-        }
-        (None, _) => (TrayAccount::SignedOut, SyncStatus::default()),
+    if let Some(current) = accounts.current() {
+        return TrayInput {
+            id: Some(current.id),
+            account: TrayAccount::Open,
+            status: current.engine.status(),
+            ..TrayInput::default()
+        };
+    }
+    let account = match accounts.last_status() {
+        AccountStatus::Unavailable { .. } => TrayAccount::Unavailable,
+        _ => TrayAccount::SignedOut,
     };
     TrayInput {
         account,
-        status,
         ..TrayInput::default()
     }
 }
@@ -346,7 +367,16 @@ pub fn refresh_failed(app: &AppHandle) {
             return;
         };
         if let Ok(failed) = crate::db::local_files::count_failed(&account.pool).await {
-            update(&app, |input| input.failed = failed);
+            update_account(&app, account.id, |input| input.failed = failed);
+        }
+    });
+}
+
+/// Changes the state of Account `id`, unless the tray shows another one by now.
+fn update_account(app: &AppHandle, id: i64, change: impl FnOnce(&mut TrayInput)) {
+    update(app, |input| {
+        if input.id == Some(id) {
+            change(input);
         }
     });
 }
@@ -434,6 +464,35 @@ mod tests {
             status,
             ..TrayInput::default()
         }
+    }
+
+    #[test]
+    fn showing_the_same_account_again_keeps_its_progress_and_failures() {
+        let current = |id, status| TrayInput {
+            id: Some(id),
+            ..input(status)
+        };
+        let mut shown = TrayInput {
+            failed: 2,
+            progress: Some((3, 10)),
+            ..current(1, SyncStatus::Synchronizing)
+        };
+        shown.show(current(1, SyncStatus::Synchronizing));
+        assert_eq!((shown.failed, shown.progress), (2, Some((3, 10))));
+
+        shown.show(current(1, SyncStatus::Paused));
+        assert_eq!((shown.status, shown.failed), (SyncStatus::Paused, 2));
+        assert_eq!(shown.progress, None);
+
+        shown.show(current(2, SyncStatus::Synchronized));
+        assert_eq!(shown, current(2, SyncStatus::Synchronized));
+
+        let signed_out = TrayInput {
+            account: TrayAccount::SignedOut,
+            ..TrayInput::default()
+        };
+        shown.show(signed_out);
+        assert_eq!(shown, signed_out);
     }
 
     #[test]
