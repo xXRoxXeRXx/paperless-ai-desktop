@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import { createRawSnippet } from "svelte";
 import { locale } from "svelte-i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import AccountChangeDialog from "#lib/app/AccountChangeDialog.svelte";
 import FolderDialog from "#lib/folders/RemoveFolderDialog.svelte";
 import en from "#lib/i18n/en.json";
 import SignOutDialog from "#lib/settings/SignOutDialog.svelte";
@@ -64,12 +63,6 @@ describe("the dialogs built on Modal", () => {
   /** Renders a dialog; `cancelled()` says whether it was cancelled. */
   type Opened = { cancelled: () => boolean; role: "dialog" | "alertdialog"; title: string; safe: string };
   const dialogs: Record<string, (busy: boolean) => Promise<Opened>> = {
-    AccountChangeDialog: async (busy) => {
-      const onCancel = vi.fn();
-      const account = { kind: "paperlessAi" as const, instanceUrl: "https://a.example", userId: "2", displayName: "bob" };
-      render(AccountChangeDialog, { account, busy, failed: false, onConfirm: vi.fn(), onCancel });
-      return { cancelled: () => onCancel.mock.calls.length > 0, role: "alertdialog", title: en.account_change_title, safe: en.account_change_cancel };
-    },
     RemoveFolderDialog: async (busy) => {
       const onCancel = vi.fn();
       render(FolderDialog, { folder: DEMO_WATCHED_FOLDERS[0], instance: "Paperless-ngx", busy, onConfirm: vi.fn(), onCancel });
@@ -102,7 +95,7 @@ describe("the dialogs built on Modal", () => {
     });
   }
 
-  for (const name of ["AccountChangeDialog", "RemoveFolderDialog", "UpdateDialog"]) {
+  for (const name of ["RemoveFolderDialog", "UpdateDialog"]) {
     it(`${name}: Escape does nothing while busy`, async () => {
       const dialog = await dialogs[name](true);
       await fireEvent.keyDown(window, { key: "Escape" });

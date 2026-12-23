@@ -272,7 +272,7 @@ export class SignInController {
   #apply(outcome: SignInOutcome): void {
     switch (outcome.kind) {
       case "signedIn":
-      case "accountChanged":
+      case "unavailable":
         // Clears password, code and key and leaves the form at the password step for the next
         // sign-in (after signing out); the username stays.
         this.backToPassword();

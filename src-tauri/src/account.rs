@@ -6,6 +6,7 @@
 //! issues (or the API Token the user pasted) is saved.
 
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
+use crate::db::accounts::{Account, Identity};
 use crate::instance::ngx::{NgxServer, NgxUser};
 use crate::instance::{
     InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient, SessionUser, SignInResult,
@@ -78,6 +79,47 @@ impl From<&StoredAccount> for AccountSummary {
     }
 }
 
+impl From<&Account> for AccountSummary {
+    fn from(account: &Account) -> Self {
+        AccountSummary {
+            kind: account.kind,
+            instance_url: account.instance_url.clone(),
+            user_id: account.user_id.clone(),
+            display_name: account.display_name.clone(),
+        }
+    }
+}
+
+impl AccountSummary {
+    pub fn identity(&self) -> Identity<'_> {
+        Identity {
+            kind: self.kind,
+            instance_url: &self.instance_url,
+            user_id: &self.user_id,
+        }
+    }
+}
+
+/// The Account the window shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AccountStatus {
+    /// No Account is signed in.
+    SignedOut,
+    SignedIn {
+        account: AccountSummary,
+    },
+    /// Signed in, but the Account's database cannot be opened (the log says why): nothing is
+    /// synchronized for it.
+    Unavailable {
+        account: AccountSummary,
+    },
+}
+
 /// Why a sign-in step failed, one per message on the sign-in form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,9 +166,9 @@ pub enum SignInFailure {
 pub enum SignInOutcome {
     /// Signed in; the credentials are saved.
     SignedIn { account: AccountSummary },
-    /// Signed in, but the local Synchronization state belongs to another Account: ask whether to
-    /// reset it. The credentials are saved; cancelling signs out again.
-    AccountChanged { account: AccountSummary },
+    /// Signed in and the credentials are saved, but the Account's database cannot be opened
+    /// ([`AccountStatus::Unavailable`]).
+    Unavailable { account: AccountSummary },
     /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
     /// The step failed. `message` is the Instance's own text, when it sent one.
@@ -194,7 +236,7 @@ pub async fn sign_in(
 /// The log line of a sign-in step: never the API Key, the password, the code or the ticket.
 fn log_outcome(instance_url: &str, outcome: &SignInOutcome) {
     match outcome {
-        SignInOutcome::SignedIn { account } | SignInOutcome::AccountChanged { account } => {
+        SignInOutcome::SignedIn { account } | SignInOutcome::Unavailable { account } => {
             log::info!("signed in to {instance_url} as user {}", account.user_id);
         }
         SignInOutcome::TwoFactor { .. } => {
@@ -965,6 +1007,21 @@ mod tests {
             })
             .unwrap(),
             json!({ "kind": "signedIn", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
+        );
+    }
+
+    #[test]
+    fn status_serializes_for_the_frontend() {
+        assert_eq!(
+            serde_json::to_value(AccountStatus::SignedOut).unwrap(),
+            json!({ "kind": "signedOut" })
+        );
+        assert_eq!(
+            serde_json::to_value(AccountStatus::Unavailable {
+                account: AccountSummary::from(&stored())
+            })
+            .unwrap(),
+            json!({ "kind": "unavailable", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
         );
     }
 }

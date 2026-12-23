@@ -167,7 +167,7 @@ impl RemoteIndex {
 
     /// Runs for the life of the app: checks every [`REFRESH_INTERVAL`] and refreshes the index when
     /// the last refresh (periodic or before a full scan) is that old. `client_for` answers the
-    /// client of the signed-in, bound Account, or `None` (signed out, Account not decided yet).
+    /// client of the Account, or `None` (signed out).
     pub async fn run_periodic<F, Fut>(self, pool: SqlitePool, client_for: F)
     where
         F: Fn() -> Fut,

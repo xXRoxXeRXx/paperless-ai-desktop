@@ -132,7 +132,7 @@ Signing out of Paperless-ngx removes the API Token from this computer, but the t
 
 ### Moving from Paperless-AI in Companion Mode
 
-If the Paperless-AI you are signed in to switches to Companion Mode, the app stops synchronizing and asks you to sign in to your Paperless-ngx. Because that is a different Account, the app asks whether to reset the sync history. After the reset, every file is checked again: files already in Paperless-ngx are recorded as Duplicates, not uploaded a second time.
+If the Paperless-AI you are signed in to switches to Companion Mode, the app stops synchronizing and asks you to sign in to your Paperless-ngx. That is a new Account, which starts without Watched Folders: add them again. Every file is then checked: files already in Paperless-ngx are recorded as Duplicates, not uploaded a second time.
 
 ## Duplicates on Paperless-ngx
 

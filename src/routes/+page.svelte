@@ -1,19 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ActivityController } from "#lib/activity/activity-controller.svelte.ts";
   import { LogsController } from "#lib/activity/logs-controller.svelte.ts";
-  import AccountChangeDialog from "#lib/app/AccountChangeDialog.svelte";
+  import AccountUnavailableScreen from "#lib/app/AccountUnavailableScreen.svelte";
   import { AppController } from "#lib/app/app-controller.svelte.ts";
   import ConnectScreen from "#lib/connect/ConnectScreen.svelte";
   import { ConnectController } from "#lib/connect/connect-controller.svelte.ts";
   import { SignInController } from "#lib/connect/sign-in-controller.svelte.ts";
-  import { WatchedFoldersController } from "#lib/folders/watched-folders-controller.svelte.ts";
-  import { InstanceController } from "#lib/instance/instance-controller.svelte.ts";
-  import MainScreen from "#lib/main/MainScreen.svelte";
-  import { ProblemsController } from "#lib/problems/problems-controller.svelte.ts";
+  import AccountScreen from "#lib/main/AccountScreen.svelte";
   import { AboutController } from "#lib/settings/about-controller.svelte.ts";
   import { SettingsController } from "#lib/settings/settings-controller.svelte.ts";
-  import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
   import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
   import UpdateDialog from "#lib/update/UpdateDialog.svelte";
   import { UpdateController } from "#lib/update/update-controller.svelte.ts";
@@ -21,21 +16,10 @@
   const app = new AppController(desktopAdapter);
   const signIn = new SignInController(desktopAdapter, (status) => app.apply(status));
   const connect = new ConnectController(desktopAdapter, (instance) => signIn.setInstance(instance));
-  const folders = new WatchedFoldersController(desktopAdapter);
-  const instance = new InstanceController(desktopAdapter);
-  const syncStatus = new SyncStatusController(desktopAdapter);
-  // Retried files move from "failed" to "pending" in the folder counts.
-  const problems = new ProblemsController(desktopAdapter, () => void folders.load());
-  const activity = new ActivityController(desktopAdapter);
   const logs = new LogsController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
-
-  // Signed out: a later sign-in must not show this Instance until its own is read.
-  $effect(() => {
-    if (!app.account) instance.forget();
-  });
 
   onMount(() => {
     let stopped = false;
@@ -57,13 +41,9 @@
 </script>
 
 {#if app.view === "main" && app.account}
-  <MainScreen
+  <AccountScreen
+    adapter={desktopAdapter}
     account={app.account}
-    {folders}
-    {instance}
-    {syncStatus}
-    {problems}
-    {activity}
     {logs}
     {settings}
     {about}
@@ -72,19 +52,13 @@
     onSignOut={() => app.signOut()}
   />
 {:else if app.view === "connect"}
-  <!-- Behind the open question, the form cannot be reached with Tab. -->
-  <div inert={app.pendingAccount !== null}>
-    <ConnectScreen controller={connect} {signIn} />
-  </div>
-  {#if app.pendingAccount}
-    <AccountChangeDialog
-      account={app.pendingAccount}
-      busy={app.resolving}
-      failed={app.resetFailed}
-      onConfirm={() => app.confirmReset()}
-      onCancel={() => app.cancelReset()}
-    />
-  {/if}
+  <ConnectScreen controller={connect} {signIn} />
+{:else if app.view === "unavailable" && app.unavailableAccount}
+  <AccountUnavailableScreen
+    account={app.unavailableAccount}
+    signingOut={app.signingOut}
+    onSignOut={() => app.signOut()}
+  />
 {:else}
   <div class="min-h-screen bg-canvas" aria-busy="true"></div>
 {/if}

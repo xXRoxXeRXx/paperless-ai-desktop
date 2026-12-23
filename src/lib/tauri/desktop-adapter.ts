@@ -42,8 +42,8 @@ export interface Account {
 export type AccountStatus =
   | { kind: "signedOut" }
   | { kind: "signedIn"; account: Account }
-  /** Signed in, but the local Synchronization state belongs to another Account: ask to reset. */
-  | { kind: "accountChanged"; account: Account };
+  /** Signed in, but the Account's database cannot be opened; the log says why. */
+  | { kind: "unavailable"; account: Account };
 
 /** Why a sign-in step failed (Rust `SignInFailure`). */
 export type SignInFailure =
@@ -69,7 +69,7 @@ export type SignInFailure =
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
 export type SignInOutcome =
   | { kind: "signedIn"; account: Account }
-  | { kind: "accountChanged"; account: Account }
+  | { kind: "unavailable"; account: Account }
   | { kind: "twoFactor"; ticket: string }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
@@ -303,7 +303,7 @@ export interface AccountPort {
   checkInstance(url: string): Promise<InstanceCheck>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
   getDefaultDeviceName(): Promise<string>;
-  /** The Account in the OS keyring and whether the local state belongs to it. */
+  /** The Account in the OS keyring and whether its database could be opened. */
   getAccount(): Promise<AccountStatus>;
   /** Signs in with username and password; saves the issued API Key on success. */
   signIn(request: PasswordSignIn): Promise<SignInOutcome>;
@@ -316,11 +316,6 @@ export interface AccountPort {
    * authenticated request. No password sign-in exists for Paperless-ngx.
    */
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome>;
-  /**
-   * After `accountChanged`, the user confirmed: forget the Synchronization history of every
-   * Watched Folder and bind the state to the signed-in Account.
-   */
-  resetSyncHistory(): Promise<Account>;
   /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
   signOut(): Promise<void>;
 }
@@ -445,10 +440,6 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   getAccount(): Promise<AccountStatus> {
     return invoke<AccountStatus>("get_account");
-  }
-
-  resetSyncHistory(): Promise<Account> {
-    return invoke<Account>("reset_sync_history");
   }
 
   signOut(): Promise<void> {

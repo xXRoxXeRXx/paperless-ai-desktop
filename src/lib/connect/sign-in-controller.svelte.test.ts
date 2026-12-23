@@ -287,21 +287,19 @@ describe("SignInController", () => {
     expect(controller.apiKey).toBe("");
   });
 
-  it("reports a different Account and leaves the form ready for the next sign-in", async () => {
-    const fake = new FakeDesktopAdapter({ binding: { instanceUrl: URL, userId: "1" } });
-    const { controller, signedIn } = setup(fake);
-    fill(controller, "bob", FAKE_PASSWORD);
-    await controller.submit();
-    controller.code = "123456";
+  it("reports an Account that cannot be opened and leaves the form ready for the next sign-in", async () => {
+    const { controller, signedIn } = setup();
+    controller.setInstance(checked("https://broken.example"));
+    fill(controller, "anna", FAKE_PASSWORD);
     await controller.submit();
 
     expect(signedIn).toHaveBeenCalledWith({
-      kind: "accountChanged",
-      account: { kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" },
+      kind: "unavailable",
+      account: { kind: "paperlessAi", instanceUrl: "https://broken.example", userId: "1", displayName: "Anna" },
     });
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
-    expect(controller.username).toBe("bob");
+    expect(controller.username).toBe("anna");
   });
 });
 

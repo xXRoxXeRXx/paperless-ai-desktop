@@ -32,20 +32,6 @@ describe("InstanceController", () => {
     expect(instance.loaded).toBe(true);
   });
 
-  it("forgets the Instance on sign-out", async () => {
-    const fake = ngx();
-    const instance = new InstanceController(fake);
-    await instance.load();
-    fake.failNext("setTikaEnabled", new Error("database locked"));
-    await instance.setTikaEnabled(true);
-
-    instance.forget();
-
-    expect(instance.info).toBeNull();
-    expect(instance.loaded).toBe(false);
-    expect(instance.tikaSaveFailed).toBe(false);
-  });
-
   it("stores the Tika setting", async () => {
     const fake = ngx();
     const instance = new InstanceController(fake);
@@ -82,20 +68,6 @@ describe("InstanceController", () => {
     await reading;
 
     expect(instance.info?.tikaEnabled).toBe(true);
-  });
-
-  it("does not bring back the previous Instance when its read answers after sign-out", async () => {
-    const fake = ngx();
-    const instance = new InstanceController(fake);
-
-    const release = fake.holdNext("getInstanceInfo");
-    const reading = instance.load();
-    instance.forget();
-    release();
-    await reading;
-
-    expect(instance.info).toBeNull();
-    expect(instance.loaded).toBe(false);
   });
 
   it("stores no Tika setting before the Instance is read", async () => {

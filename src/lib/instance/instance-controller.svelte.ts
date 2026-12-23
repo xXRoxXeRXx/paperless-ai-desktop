@@ -9,13 +9,13 @@ export type InstanceControllerPorts = InstancePort;
  * Info all show this one copy.
  */
 export class InstanceController {
-  /** `null` until read, after sign-out, or when it cannot be read. */
+  /** `null` until read, or when it cannot be read. */
   info = $state<InstanceInfo | null>(null);
   loaded = $state(false);
   tikaSaveFailed = $state(false);
 
   readonly #adapter: InstanceControllerPorts;
-  /** Counts loads, Tika changes and sign-outs: an answer read before a later one is stale. */
+  /** Counts loads and Tika changes: an answer read before a later one is stale. */
   #generation = 0;
 
   constructor(adapter: InstanceControllerPorts) {
@@ -34,18 +34,10 @@ export class InstanceController {
     } catch {
       info = null;
     }
-    // A Tika change, a newer load or a sign-out came after this read started.
+    // A Tika change or a newer load came after this read started.
     if (generation !== this.#generation) return;
     this.info = info;
     this.loaded = true;
-  }
-
-  /** Signed out: the next Account must not see this Instance, even before its own is read. */
-  forget(): void {
-    this.#generation += 1;
-    this.info = null;
-    this.loaded = false;
-    this.tikaSaveFailed = false;
   }
 
   /**

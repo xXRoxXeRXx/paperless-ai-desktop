@@ -1,4 +1,5 @@
-//! The `app_settings` key/value store. Values are stored as JSON, so any serde type fits.
+//! The `settings` key/value store, which the app database and each Account database have. Values are
+//! stored as JSON, so any serde type fits.
 
 use serde::{de::DeserializeOwned, Serialize};
 use sqlx::SqlitePool;
@@ -26,7 +27,7 @@ pub async fn get<T: DeserializeOwned>(
     pool: &SqlitePool,
     key: &str,
 ) -> Result<Option<T>, SettingsError> {
-    let raw = sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
+    let raw = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(pool)
         .await?;
@@ -50,7 +51,7 @@ pub async fn set<'e, T: Serialize + ?Sized>(
         source,
     })?;
     sqlx::query(
-        "INSERT INTO app_settings (key, value) VALUES (?, ?) \
+        "INSERT INTO settings (key, value) VALUES (?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(key)
@@ -65,7 +66,7 @@ pub async fn set<'e, T: Serialize + ?Sized>(
 pub async fn fail_writes_to(pool: &SqlitePool, key: &str) {
     for (event, name) in [("INSERT", "insert"), ("UPDATE", "update")] {
         sqlx::query(&format!(
-            "CREATE TRIGGER \"fail_{name}_{key}\" BEFORE {event} ON app_settings \
+            "CREATE TRIGGER \"fail_{name}_{key}\" BEFORE {event} ON settings \
              WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'write refused'); END"
         ))
         .execute(pool)
@@ -76,7 +77,7 @@ pub async fn fail_writes_to(pool: &SqlitePool, key: &str) {
 
 /// Removes `key`. Returns whether it was set.
 pub async fn delete(pool: &SqlitePool, key: &str) -> Result<bool, SettingsError> {
-    let result = sqlx::query("DELETE FROM app_settings WHERE key = ?")
+    let result = sqlx::query("DELETE FROM settings WHERE key = ?")
         .bind(key)
         .execute(pool)
         .await?;

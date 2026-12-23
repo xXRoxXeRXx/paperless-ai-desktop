@@ -598,15 +598,6 @@ pub async fn delete_many(pool: &SqlitePool, ids: &[i64]) -> Result<u64, sqlx::Er
     )
 }
 
-/// Forgets the Synchronization history of every Local File (switch to another Account). Takes a
-/// pool or a transaction.
-pub async fn delete_all<'e>(executor: impl sqlx::SqliteExecutor<'e>) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM local_files")
-        .execute(executor)
-        .await?
-        .rows_affected())
-}
-
 /// Tests: every Local File waiting for a retry or a poll is due now.
 #[cfg(test)]
 pub async fn make_all_due(pool: &SqlitePool) {
@@ -868,7 +859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn files_can_be_forgotten_one_by_one_or_all() {
+    async fn files_can_be_forgotten_one_by_one() {
         let pool = test_pool().await;
         let folder_id = folder(&pool, "/scans").await;
         let a = upsert_discovered(&pool, folder_id, "a.pdf", 1, 1)
@@ -880,7 +871,8 @@ mod tests {
 
         assert!(delete(&pool, a.id).await.unwrap());
         assert!(!delete(&pool, a.id).await.unwrap());
-        assert_eq!(delete_all(&pool).await.unwrap(), 1);
-        assert!(list_for_folder(&pool, folder_id).await.unwrap().is_empty());
+        let left = list_for_folder(&pool, folder_id).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].relative_path, "b.pdf");
     }
 }

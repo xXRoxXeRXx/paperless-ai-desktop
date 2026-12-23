@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { DEFAULT_PREFERENCES } from "#lib/settings/preferences.ts";
@@ -50,5 +50,41 @@ describe("app shell", () => {
     expect(await screen.findByText(en.home_tagline, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
     expect(screen.queryByTestId("settings")).not.toBeInTheDocument();
+  });
+
+  it("says that the Account's database cannot be opened, in both languages, and lets the user sign out", async () => {
+    await fake.signInWithApiKey({ url: "https://broken.example", apiKey: "pai_demo_anna" });
+    for (const [language, copy] of [["de", de], ["en", en]] as const) {
+      await storePreferences({ language });
+      const { unmount } = render(Page);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(copy.account_unavailable_title);
+      expect(screen.getByRole("heading", { name: "Anna" })).toBeInTheDocument();
+      if (language === "de") unmount();
+    }
+    await fireEvent.click(screen.getByRole("button", { name: en.main_sign_out }));
+    expect(await screen.findByText(en.home_tagline, {}, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it("shows the state of the Account signed in now, not of the previous one", async () => {
+    fake.state.latencyMs = 0;
+    await storePreferences({ language: "en" });
+    await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_anna" });
+    render(Page);
+    await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_synchronized));
+    await fireEvent.click(screen.getByRole("button", { name: en.nav_settings }));
+    await fireEvent.click(await screen.findByTestId("settings-sign-out"));
+    await screen.findByText(en.home_tagline, {}, { timeout: 3000 });
+
+    // Bob's Account was paused earlier; loading it announces no change.
+    fake.state.syncStatus = "paused";
+    await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: "paperless.example" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_check }));
+    await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+    await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_bob" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_paused));
+    await fake.signOut();
+    fake.state.syncStatus = "synchronized";
   });
 });

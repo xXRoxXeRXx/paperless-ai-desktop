@@ -4,6 +4,7 @@
 //! Only the API Key (Paperless-AI Instance) or API Token (Paperless-ngx Instance) is stored. There is no password field anywhere, so the
 //! user's password cannot be written by this module.
 
+use crate::db::accounts::Identity;
 use crate::instance::InstanceKind;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -23,9 +24,20 @@ pub struct StoredAccount {
     /// depending on `kind`. Stored as `api_key`, the name v1 entries already use.
     #[serde(rename = "api_key")]
     pub credential: String,
-    /// The Instance's user id, as text (as in `account_binding`).
+    /// The Instance's user id, as text.
     pub user_id: String,
     pub display_name: Option<String>,
+}
+
+impl StoredAccount {
+    /// Which Account the credentials belong to.
+    pub fn identity(&self) -> Identity<'_> {
+        Identity {
+            kind: self.kind,
+            instance_url: &self.instance_url,
+            user_id: &self.user_id,
+        }
+    }
 }
 
 impl fmt::Debug for StoredAccount {

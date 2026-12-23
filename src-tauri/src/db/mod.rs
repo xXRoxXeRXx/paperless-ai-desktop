@@ -1,6 +1,7 @@
-//! Local SQLite state: the pool, migrations and one module per table group.
+//! Local SQLite state (ADR-0006): the app database with the Account list and the app settings, and
+//! one database per Account with everything that belongs to it. One module per table group.
 
-pub mod account_binding;
+pub mod accounts;
 pub mod activity;
 pub mod folders;
 pub mod local_files;
@@ -11,19 +12,22 @@ mod time;
 
 pub use time::{now_ms, to_ms};
 
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
 
-/// File name of the database inside the app data directory.
-pub const DATABASE_FILE_NAME: &str = "paperless-ai-desktop.db";
+/// File name of the app database inside the app data directory.
+const APP_DATABASE_FILE: &str = "app.db";
+/// Folder of the Account databases inside the app data directory.
+const ACCOUNTS_FOLDER: &str = "accounts";
+
+static APP_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/app");
+static ACCOUNT_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/account");
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
-    #[error("the app data directory is not available: {0}")]
-    AppDataDir(String),
     #[error("the database directory could not be created: {0}")]
     CreateDir(#[from] std::io::Error),
     #[error(transparent)]
@@ -32,22 +36,27 @@ pub enum DbError {
     Migrate(#[from] sqlx::migrate::MigrateError),
 }
 
-/// Opens the database in the app data directory and brings its schema up to date.
-pub async fn init(app: &AppHandle) -> Result<SqlitePool, DbError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| DbError::AppDataDir(error.to_string()))?;
-    open(&database_path(&dir)).await
+/// Where the app database lives inside an app data directory.
+pub fn app_database_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(APP_DATABASE_FILE)
 }
 
-/// Where the database lives inside an app data directory.
-pub fn database_path(app_data_dir: &Path) -> PathBuf {
-    app_data_dir.join(DATABASE_FILE_NAME)
+/// Where the database of the Account `id` lives inside an app data directory.
+pub fn account_database_path(app_data_dir: &Path, id: i64) -> PathBuf {
+    app_data_dir.join(ACCOUNTS_FOLDER).join(format!("{id}.db"))
 }
 
-/// Opens (creating if missing) the database at `path` and runs all pending migrations.
-pub async fn open(path: &Path) -> Result<SqlitePool, DbError> {
+/// Opens (creating if missing) the app database at `path` and brings its schema up to date.
+pub async fn open_app(path: &Path) -> Result<SqlitePool, DbError> {
+    open(path, &APP_MIGRATIONS).await
+}
+
+/// Opens (creating if missing) the Account database at `path` and brings its schema up to date.
+pub async fn open_account(path: &Path) -> Result<SqlitePool, DbError> {
+    open(path, &ACCOUNT_MIGRATIONS).await
+}
+
+async fn open(path: &Path, migrations: &Migrator) -> Result<SqlitePool, DbError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -66,18 +75,37 @@ pub async fn open(path: &Path) -> Result<SqlitePool, DbError> {
         .acquire_timeout(Duration::from_secs(30))
         .connect_with(options)
         .await?;
-    migrate(&pool).await?;
+    migrations.run(&pool).await?;
     Ok(pool)
 }
 
-/// Runs every migration in `src-tauri/migrations/` that has not run yet.
-pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+/// Deletes the database file at `path` with its `-wal` and `-shm` files. Missing ones are fine.
+pub fn delete_files(path: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
-/// A private in-memory database with all migrations applied.
+/// A private in-memory Account database.
 #[cfg(test)]
 pub(crate) async fn test_pool() -> SqlitePool {
+    in_memory(&ACCOUNT_MIGRATIONS).await
+}
+
+/// A private in-memory app database.
+#[cfg(test)]
+pub(crate) async fn test_app_pool() -> SqlitePool {
+    in_memory(&APP_MIGRATIONS).await
+}
+
+#[cfg(test)]
+async fn in_memory(migrations: &Migrator) -> SqlitePool {
     let options = SqliteConnectOptions::new()
         .in_memory(true)
         .foreign_keys(true);
@@ -87,7 +115,7 @@ pub(crate) async fn test_pool() -> SqlitePool {
         .connect_with(options)
         .await
         .expect("in-memory database opens");
-    migrate(&pool).await.expect("migrations run");
+    migrations.run(&pool).await.expect("migrations run");
     pool
 }
 
@@ -95,61 +123,74 @@ pub(crate) async fn test_pool() -> SqlitePool {
 mod tests {
     use super::*;
 
-    async fn table_exists(pool: &SqlitePool, name: &str) -> bool {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+    async fn tables(pool: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_sqlx_%' ORDER BY name",
         )
-        .bind(name)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await
         .unwrap()
-            == 1
     }
 
     #[tokio::test]
-    async fn migrations_create_app_settings() {
-        let pool = test_pool().await;
-        assert!(table_exists(&pool, "app_settings").await);
-
-        let applied: Vec<i64> =
-            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert_eq!(applied.first(), Some(&1));
-    }
-
-    #[tokio::test]
-    async fn migrations_are_idempotent() {
-        let pool = test_pool().await;
-        migrate(&pool).await.expect("second run is a no-op");
-        assert!(table_exists(&pool, "app_settings").await);
-    }
-
-    #[tokio::test]
-    async fn open_creates_the_file_and_keeps_data_across_restarts() {
-        let dir = std::env::temp_dir().join(format!(
-            "paperless-ai-desktop-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let path = database_path(&dir.join("nested"));
-
-        let pool = open(&path).await.expect("database opens");
-        assert!(path.exists());
-        settings::set(&pool, "probe", &42).await.unwrap();
-        pool.close().await;
-
-        let reopened = open(&path).await.expect("database reopens");
+    async fn the_app_database_holds_only_the_accounts_and_the_settings() {
         assert_eq!(
-            settings::get::<i64>(&reopened, "probe").await.unwrap(),
-            Some(42)
+            tables(&test_app_pool().await).await,
+            ["accounts", "settings"]
         );
-        reopened.close().await;
+    }
 
-        std::fs::remove_dir_all(&dir).ok();
+    #[tokio::test]
+    async fn an_account_database_holds_everything_of_one_account() {
+        assert_eq!(
+            tables(&test_pool().await).await,
+            [
+                "activity",
+                "local_files",
+                "remote_checksums",
+                "settings",
+                "sync_state",
+                "watched_folders"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn both_databases_keep_their_data_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_database_path(&dir.path().join("nested"));
+        let account = account_database_path(&dir.path().join("nested"), 7);
+        assert!(app.ends_with("nested/app.db"));
+        assert!(account.ends_with("nested/accounts/7.db"));
+
+        for run in 0..2 {
+            let app = open_app(&app).await.expect("app database opens");
+            let account = open_account(&account)
+                .await
+                .expect("Account database opens");
+            for pool in [app, account] {
+                let expected = (run > 0).then_some(42);
+                assert_eq!(settings::get(&pool, "probe").await.unwrap(), expected);
+                settings::set(&pool, "probe", &42).await.unwrap();
+                pool.close().await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_a_database_with_its_side_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.db");
+        for name in ["1.db", "1.db-wal", "1.db-shm", "2.db"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        delete_files(&path).unwrap();
+        delete_files(&path).expect("nothing left to delete is fine");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["2.db"]);
     }
 }

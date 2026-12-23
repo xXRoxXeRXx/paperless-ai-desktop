@@ -8,10 +8,11 @@
 //!
 //! [`view`] is the pure part: state in, texts and icon out. The rest applies it to Tauri.
 
+use crate::account::AccountStatus;
+use crate::accounts::Accounts;
 use crate::locale::{CurrentLocale, Locale};
 use crate::sync::progress::SyncProgress;
-use crate::sync::{SyncEngine, SyncStatus};
-use sqlx::SqlitePool;
+use crate::sync::SyncStatus;
 use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
@@ -73,13 +74,27 @@ pub struct TrayView {
     pub tooltip: String,
     pub toggle: TrayToggle,
     pub toggle_label: String,
+    /// Only an open Account can be paused or resumed.
+    pub toggle_enabled: bool,
     pub open_label: String,
     pub quit_label: String,
+}
+
+/// Whether there is an Account whose state the tray can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayAccount {
+    #[default]
+    Open,
+    SignedOut,
+    /// Signed in, but its database cannot be opened.
+    Unavailable,
 }
 
 /// The state the tray reflects.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TrayInput {
+    pub account: TrayAccount,
+    /// The state of an open Account.
     pub status: SyncStatus,
     /// Number of Failed Synchronizations.
     pub failed: i64,
@@ -98,6 +113,7 @@ struct Texts {
     http_refused: &'static str,
     sign_in_required: &'static str,
     companion_mode: &'static str,
+    account_unavailable: &'static str,
     failed_one: &'static str,
     /// `{count}` is replaced.
     failed_other: &'static str,
@@ -116,6 +132,7 @@ const EN: Texts = Texts {
     http_refused: "Not in your home network",
     sign_in_required: "Sign-in required",
     companion_mode: "Sign in to Paperless-ngx",
+    account_unavailable: "The data of this account cannot be opened",
     failed_one: "1 file could not be synchronized",
     failed_other: "{count} files could not be synchronized",
     pause: "Pause",
@@ -133,6 +150,7 @@ const DE: Texts = Texts {
     http_refused: "Nicht in deinem Heimnetz",
     sign_in_required: "Anmeldung erforderlich",
     companion_mode: "Bei Paperless-ngx anmelden",
+    account_unavailable: "Die Daten dieses Kontos können nicht geöffnet werden",
     failed_one: "1 Datei konnte nicht synchronisiert werden",
     failed_other: "{count} Dateien konnten nicht synchronisiert werden",
     pause: "Pausieren",
@@ -152,6 +170,9 @@ fn texts(locale: Locale) -> &'static Texts {
 pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
     let texts = texts(locale);
     let (icon, status_line) = match input.status {
+        _ if input.account == TrayAccount::Unavailable => {
+            (TrayIconKind::Problem, texts.account_unavailable.to_owned())
+        }
         SyncStatus::Synchronizing => (
             TrayIconKind::Synchronizing,
             match input.progress {
@@ -190,6 +211,7 @@ pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
             TrayToggle::Resume => texts.resume,
         }
         .to_owned(),
+        toggle_enabled: input.account == TrayAccount::Open,
         open_label: texts.open.to_owned(),
         quit_label: texts.quit.to_owned(),
     }
@@ -207,15 +229,18 @@ struct Tray {
     shown_icon: Mutex<Option<TrayIconKind>>,
 }
 
-/// Builds the tray. Call once in `setup`, after the sync engine and the locale are managed.
+/// Builds the tray. Call once in `setup`, after the Accounts and the locale are managed.
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
-    let input = TrayInput {
-        status: app.state::<SyncEngine>().status(),
-        ..TrayInput::default()
-    };
+    let input = current_input(app.handle());
     let initial = view(&input, app.state::<CurrentLocale>().get());
     let status = MenuItem::with_id(app, STATUS_ID, &initial.status_line, false, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, TOGGLE_ID, &initial.toggle_label, true, None::<&str>)?;
+    let toggle = MenuItem::with_id(
+        app,
+        TOGGLE_ID,
+        &initial.toggle_label,
+        initial.toggle_enabled,
+        None::<&str>,
+    )?;
     let open = MenuItem::with_id(app, OPEN_ID, &initial.open_label, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, &initial.quit_label, true, None::<&str>)?;
     let separator = tauri::menu::PredefinedMenuItem::separator(app)?;
@@ -289,15 +314,38 @@ pub fn on_progress(app: &AppHandle, progress: &SyncProgress) {
     update(app, |input| input.progress = value);
 }
 
+/// Another Account is current now, or none: shows its state from scratch.
+pub fn show_current(app: &AppHandle) {
+    let current = current_input(app);
+    update(app, |input| *input = current);
+    refresh_failed(app);
+}
+
+/// The state of the current Account, before its Failed Synchronizations are counted.
+fn current_input(app: &AppHandle) -> TrayInput {
+    let accounts = app.state::<Accounts>();
+    let (account, status) = match (accounts.current(), accounts.status()) {
+        (Some(current), _) => (TrayAccount::Open, current.engine.status()),
+        (None, AccountStatus::Unavailable { .. }) => {
+            (TrayAccount::Unavailable, SyncStatus::default())
+        }
+        (None, _) => (TrayAccount::SignedOut, SyncStatus::default()),
+    };
+    TrayInput {
+        account,
+        status,
+        ..TrayInput::default()
+    }
+}
+
 /// Reads the number of Failed Synchronizations and shows it.
 pub fn refresh_failed(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Some(pool) = app.try_state::<SqlitePool>() else {
+        let Some(account) = app.state::<Accounts>().current() else {
             return;
         };
-        let pool = pool.inner().clone();
-        if let Ok(failed) = crate::db::local_files::count_failed(&pool).await {
+        if let Ok(failed) = crate::db::local_files::count_failed(&account.pool).await {
             update(&app, |input| input.failed = failed);
         }
     });
@@ -331,6 +379,7 @@ fn apply(app: &AppHandle) {
     let view = view(&input, locale);
     let _ = tray.status.set_text(&view.status_line);
     let _ = tray.toggle.set_text(&view.toggle_label);
+    let _ = tray.toggle.set_enabled(view.toggle_enabled);
     let _ = tray.open.set_text(&view.open_label);
     let _ = tray.quit.set_text(&view.quit_label);
     let _ = tray.icon.set_tooltip(Some(&view.tooltip));
@@ -346,7 +395,10 @@ fn apply(app: &AppHandle) {
 
 /// Pause or Resume, depending on the current state; the same as the main window's button.
 async fn toggle_pause(app: &AppHandle) {
-    let engine = app.state::<SyncEngine>().inner().clone();
+    let Some(account) = app.state::<Accounts>().current() else {
+        return;
+    };
+    let engine = account.engine;
     let result = match TrayToggle::for_status(engine.status()) {
         TrayToggle::Pause => engine.pause().await,
         TrayToggle::Resume => engine.resume().await,
@@ -494,6 +546,24 @@ mod tests {
         assert_eq!(
             view(&running(Some((0, 0))), Locale::En).status_line,
             "Synchronizing…"
+        );
+    }
+
+    #[test]
+    fn only_an_open_account_can_be_paused() {
+        let shown = |account| {
+            let input = TrayInput {
+                account,
+                ..TrayInput::default()
+            };
+            let view = view(&input, Locale::En);
+            (view.icon, view.toggle_enabled)
+        };
+        assert_eq!(shown(TrayAccount::Open), (TrayIconKind::Idle, true));
+        assert_eq!(shown(TrayAccount::SignedOut), (TrayIconKind::Idle, false));
+        assert_eq!(
+            shown(TrayAccount::Unavailable),
+            (TrayIconKind::Problem, false)
         );
     }
 

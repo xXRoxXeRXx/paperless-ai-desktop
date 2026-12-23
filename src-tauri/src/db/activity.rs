@@ -122,18 +122,6 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<ActivityEntry>, sqlx::Error> 
     Ok(rows.into_iter().map(ActivityEntry::from).collect())
 }
 
-/// Forgets every entry (e.g. when the Synchronization history is reset for another Account, whose
-/// Instance does not know these Documents).
-pub async fn clear<'e, E>(executor: E) -> Result<(), sqlx::Error>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
-{
-    sqlx::query("DELETE FROM activity")
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,13 +230,5 @@ mod tests {
             serde_json::to_string(&ActivityKind::VersionUploaded).unwrap(),
             "\"versionUploaded\""
         );
-    }
-
-    #[tokio::test]
-    async fn clear_forgets_everything() {
-        let pool = test_pool().await;
-        record(&pool, uploaded("a.pdf", Some(1))).await.unwrap();
-        clear(&pool).await.unwrap();
-        assert!(list(&pool).await.unwrap().is_empty());
     }
 }

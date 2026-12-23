@@ -61,9 +61,11 @@ impl SyncEngine {
         }
     }
 
-    /// Builds the [`ServiceContext`] for [`super::queue_runner::run_service`].
+    /// Builds the [`ServiceContext`] for [`super::queue_runner::run_service`]. `app_pool` is the app
+    /// database.
     pub fn service_context(
         &self,
+        app_pool: SqlitePool,
         hasher: Hasher,
         cancellations: FolderCancellations,
         availability: FolderAvailability,
@@ -71,6 +73,7 @@ impl SyncEngine {
     ) -> ServiceContext {
         ServiceContext {
             pool: self.pool.clone(),
+            app_pool,
             hasher,
             cancellations,
             availability,
@@ -224,16 +227,16 @@ mod tests {
     #[tokio::test]
     async fn load_starts_paused_when_database_flag_is_set() {
         let dir = tempfile::tempdir().unwrap();
-        let path = db::database_path(dir.path());
+        let path = db::account_database_path(dir.path(), 1);
 
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         let engine = SyncEngine::load(pool.clone(), Arc::new(|_| {}))
             .await
             .unwrap();
         engine.pause().await.unwrap();
         pool.close().await;
 
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         let (listener, seen) = recording_listener();
         let engine = SyncEngine::load(pool.clone(), listener).await.unwrap();
         assert!(engine.is_paused());

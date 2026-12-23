@@ -60,11 +60,15 @@ describe("FakeDesktopAdapter", () => {
     await fake.signOut();
     await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
     const other = await fake.signInWithApiKey({ url: base.url, apiKey: "pai_demo_bob" });
-    expect(other.kind).toBe("accountChanged");
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "accountChanged" });
-    // Anna's sign-in bound the history to her; the reset binds it to Bob.
-    await expect(fake.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn" });
+    expect(other.kind).toBe("signedIn");
+    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { userId: "2" } });
+  });
+
+  it("answers unavailable for an Account whose database cannot be opened", async () => {
+    const fake = new FakeDesktopAdapter();
+    const outcome = await fake.signInWithApiKey({ url: "https://broken.example", apiKey: "pai_demo_anna" });
+    expect(outcome).toMatchObject({ kind: "unavailable", account: { userId: "1" } });
+    await expect(fake.getAccount()).resolves.toEqual(outcome);
   });
 
   it("names the Paperless-ngx server behind each demo address", () => {
@@ -353,7 +357,6 @@ describe("TauriDesktopAdapter", () => {
     await expect(fake.getInstanceInfo()).resolves.toEqual({
       kind: "paperlessNgx", archiveMode: null, version: "2.16.3", tikaEnabled: false,
     });
-    // The history is bound to this Paperless-ngx Account: the same sign-in is not a different Account.
     await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { kind: "paperlessNgx", userId: "3" } });
   });
 
@@ -397,16 +400,6 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.openDocument(42);
     expect(tauri.invoke).toHaveBeenCalledWith("open_document", { documentId: 42 });
-  });
-
-  it("fake clears the Activity log when the Synchronization history is reset", async () => {
-    const fake = new FakeDesktopAdapter({
-      account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
-      activity: DEMO_ACTIVITY,
-    });
-    await expect(fake.listActivity()).resolves.toHaveLength(DEMO_ACTIVITY.length);
-    await fake.resetSyncHistory();
-    await expect(fake.listActivity()).resolves.toEqual([]);
   });
 
   it("opens the native folder picker for one folder", async () => {
@@ -500,9 +493,6 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.signOut();
     expect(tauri.invoke).toHaveBeenCalledWith("sign_out");
-    tauri.invoke.mockResolvedValue({ kind: "paperlessAi", instanceUrl: "https://x", userId: "2", displayName: "bob" });
-    await expect(adapter.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
-    expect(tauri.invoke).toHaveBeenCalledWith("reset_sync_history");
     tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");
     await expect(adapter.getDefaultDeviceName()).resolves.toBe("Paperless-AI Desktop (pc)");
     expect(tauri.invoke).toHaveBeenCalledWith("default_device_name");

@@ -1,15 +1,13 @@
 //! Instance clients and sign-in session orchestration.
 //!
 //! Centralizes:
-//! - Building clients for the signed-in Account (matching [`InstanceKind`] in one place),
-//! - Caching the Paperless-ngx client per Account (without global `static` state),
-//! - Refreshing Instance settings at start,
-//! - Finishing a sign-in step (refresh settings -> check binding -> delete credentials on unknown
-//!   binding -> trigger scan).
+//! - Building clients for one Account (matching [`InstanceKind`] in one place),
+//! - Caching the Account's Paperless-ngx client (without global `static` state),
+//! - Refreshing Instance settings at start and after a sign-in.
 
-use crate::account::{self, AccountSummary, SignInFailure, SignInOutcome};
-use crate::binding::{self, AccountStatus};
+use crate::account;
 use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
+use crate::db::accounts::{Account, Identity};
 use crate::instance::ngx::NgxServer;
 use crate::instance::{
     HttpInstanceClient, InstanceClient, InstanceKind, NgxInstanceClient, PaperlessAiClient,
@@ -17,7 +15,6 @@ use crate::instance::{
 use crate::instance_settings;
 use crate::remote_index::PaperlessAiInstance;
 use sqlx::SqlitePool;
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 /// The credential store behind an `Arc`, shared with [`InstanceSession`].
@@ -30,7 +27,7 @@ enum ConnectedClient {
     PaperlessNgx(Arc<NgxInstanceClient>),
 }
 
-/// What the sign-in follow-up refreshes before checking the Account binding.
+/// What a sign-in learned about the Instance, stored for the Account ([`InstanceSession::refresh_after_sign_in`]).
 pub enum SignInRefresh<'a> {
     /// Paperless-AI: read `/api/session` from the client that just signed in.
     PaperlessAi(&'a dyn PaperlessAiClient),
@@ -38,58 +35,39 @@ pub enum SignInRefresh<'a> {
     PaperlessNgx(Option<&'a NgxServer>),
 }
 
-/// Manages Instance clients (including the cached Paperless-ngx client) and Account/binding
-/// queries against the credential store and database. Cheap to clone.
+/// Manages the Instance clients of one Account (including the cached Paperless-ngx client) on top of
+/// the credential store and the Account's database. Cheap to clone.
 #[derive(Clone)]
 pub struct InstanceSession {
+    account: Arc<Account>,
     pool: SqlitePool,
     credentials: SharedCredentialStore,
     ngx_cache: Arc<Mutex<CachedNgx>>,
 }
 
 impl InstanceSession {
-    pub fn new(pool: SqlitePool, credentials: SharedCredentialStore) -> Self {
+    /// The session of `account`; `pool` is that Account's database.
+    pub fn new(account: Account, pool: SqlitePool, credentials: SharedCredentialStore) -> Self {
         Self {
+            account: Arc::new(account),
             pool,
             credentials,
             ngx_cache: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub fn credentials(&self) -> &SharedCredentialStore {
-        &self.credentials
+    /// This Account's stored credentials; `None` while it is signed out. Credentials of another
+    /// Account never count, so nothing of this Account can be sent with them. An unreadable store
+    /// counts as signed out.
+    pub fn stored_account(&self) -> Option<StoredAccount> {
+        stored_account(self.credentials.as_ref(), self.account.identity())
     }
 
-    /// Whether an Account is stored in the credential store. An unreadable store counts as signed
-    /// out.
-    pub fn is_signed_in(&self) -> bool {
-        matches!(self.credentials.load(), Ok(Some(_)))
-    }
-
-    /// The stored Account and whether the local state belongs to it. An unreadable store counts as
-    /// signed out.
-    pub async fn account_status(&self) -> Result<AccountStatus, sqlx::Error> {
-        let Some(stored) = self.credentials.load().ok().flatten() else {
-            return Ok(AccountStatus::SignedOut);
-        };
-        binding::status_for(&self.pool, AccountSummary::from(&stored)).await
-    }
-
-    /// The stored Account when the local state is bound to it; `None` when signed out or while the
-    /// user has not decided about a different Account.
-    pub async fn bound_account(&self) -> Option<StoredAccount> {
-        let stored = self.credentials.load().ok()??;
-        match binding::status_for(&self.pool, AccountSummary::from(&stored)).await {
-            Ok(AccountStatus::SignedIn { .. }) => Some(stored),
-            _ => None,
-        }
-    }
-
-    /// The client the sync engine uses for the bound Account, of either kind of Instance.
+    /// The client the sync engine uses for this Account, of either kind of Instance.
     /// A Paperless-AI Instance is wrapped in [`PaperlessAiInstance`], which answers checksum lookups
     /// from the local remote checksum index.
     pub async fn sync_client(&self) -> Option<Arc<dyn InstanceClient>> {
-        let stored = self.bound_account().await?;
+        let stored = self.stored_account()?;
         match self.build_client(&stored).await? {
             ConnectedClient::PaperlessAi(client) => Some(Arc::new(PaperlessAiInstance::new(
                 client,
@@ -99,37 +77,19 @@ impl InstanceSession {
         }
     }
 
-    /// A Paperless-AI client for the bound Account. `None` for a Paperless-ngx Account: nothing may
+    /// A Paperless-AI client for this Account. `None` for a Paperless-ngx Account: nothing may
     /// send Paperless-AI requests with its token.
     pub async fn paperless_ai_client(&self) -> Option<Arc<dyn PaperlessAiClient>> {
-        let stored = self.bound_account().await?;
+        let stored = self.stored_account()?;
         match self.build_client(&stored).await? {
             ConnectedClient::PaperlessAi(client) => Some(client),
             ConnectedClient::PaperlessNgx(_) => None,
         }
     }
 
-    /// The client that revokes the stored credentials at sign-out: only a Paperless-AI Instance can
-    /// revoke its API Key. Paperless-ngx has no API to revoke a token, so it is not asked at all.
-    pub async fn revoking_client(
-        &self,
-        stored: &StoredAccount,
-    ) -> Option<Arc<dyn PaperlessAiClient>> {
-        match self.build_client(stored).await? {
-            ConnectedClient::PaperlessAi(client) => Some(client),
-            ConnectedClient::PaperlessNgx(_) => None,
-        }
-    }
-
-    /// Signs out (also to cancel signing in to a different Account): revokes the API Key on a
-    /// Paperless-AI Instance when reachable, removes credentials from the store, and clears any
-    /// cached Paperless-ngx client. Local state stays.
+    /// Signs this Account out (see [`sign_out`]) and drops its cached Paperless-ngx client.
     pub async fn sign_out(&self) -> Result<(), CredentialError> {
-        let client = match self.credentials.load().ok().flatten() {
-            Some(stored) => self.revoking_client(&stored).await,
-            None => None,
-        };
-        let result = account::sign_out(client.as_deref(), self.credentials.as_ref()).await;
+        let result = sign_out(self.credentials.as_ref()).await;
         self.clear_ngx_cache();
         result
     }
@@ -149,47 +109,34 @@ impl InstanceSession {
         }
     }
 
-    /// At start: re-reads what the Instance allows for the stored Account. Returns `true` when the
-    /// local state is bound to the stored Account and a full scan should run.
+    /// At start: re-reads what the Instance allows. Returns whether the Account is signed in, so a
+    /// full scan should run.
     pub async fn refresh_at_start(&self) -> bool {
-        let Ok(Some(stored)) = self.credentials.load() else {
+        let Some(stored) = self.stored_account() else {
             return false;
         };
         self.refresh_settings(&stored).await;
-        matches!(
-            binding::status_for(&self.pool, AccountSummary::from(&stored)).await,
-            Ok(AccountStatus::SignedIn { .. })
-        )
+        true
     }
 
-    /// Finishes a sign-in step using this session's pool and credential store.
-    pub async fn complete_sign_in<F, Fut>(
-        &self,
-        outcome: SignInOutcome,
-        refresh: SignInRefresh<'_>,
-        scan: F,
-    ) -> SignInOutcome
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = ()>,
-    {
-        complete_sign_in(
-            &self.pool,
-            self.credentials.as_ref(),
-            outcome,
-            refresh,
-            scan,
-        )
-        .await
+    /// After a sign-in: stores what the Instance allows.
+    pub async fn refresh_after_sign_in(&self, refresh: SignInRefresh<'_>) {
+        match refresh {
+            SignInRefresh::PaperlessAi(client) => {
+                instance_settings::refresh(&self.pool, client).await
+            }
+            SignInRefresh::PaperlessNgx(Some(server)) => {
+                instance_settings::store_ngx(&self.pool, server).await
+            }
+            SignInRefresh::PaperlessNgx(None) => {}
+        }
     }
 
     /// The single place where [`InstanceKind`] is matched to construct an Instance client.
     async fn build_client(&self, stored: &StoredAccount) -> Option<ConnectedClient> {
         match stored.kind {
             InstanceKind::PaperlessAi => {
-                let client =
-                    HttpInstanceClient::new(&stored.instance_url, Some(stored.credential.clone()))
-                        .ok()?;
+                let client = paperless_ai_http_client(stored)?;
                 Some(ConnectedClient::PaperlessAi(Arc::new(client)))
             }
             InstanceKind::PaperlessNgx => {
@@ -237,258 +184,131 @@ impl InstanceSession {
     }
 }
 
-/// Finishes a sign-in step: when it succeeded, refreshes Instance settings, checks the Account
-/// binding, deletes the saved credentials if the binding cannot be checked, and calls `scan` when
-/// the local state belongs to the signed-in Account.
-pub async fn complete_sign_in<F, Fut>(
-    pool: &SqlitePool,
-    credentials: &dyn CredentialStore,
-    outcome: SignInOutcome,
-    refresh: SignInRefresh<'_>,
-    scan: F,
-) -> SignInOutcome
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = ()>,
-{
-    let SignInOutcome::SignedIn { account } = outcome else {
-        return outcome;
-    };
-    match refresh {
-        SignInRefresh::PaperlessAi(client) => instance_settings::refresh(pool, client).await,
-        SignInRefresh::PaperlessNgx(Some(server)) => {
-            instance_settings::store_ngx(pool, server).await
-        }
-        SignInRefresh::PaperlessNgx(None) => {}
+/// The credentials in `store` when they belong to the Account `identity`.
+fn stored_account(store: &dyn CredentialStore, identity: Identity<'_>) -> Option<StoredAccount> {
+    let stored = store.load().ok()??;
+    (stored.identity() == identity).then_some(stored)
+}
+
+/// Signs out: revokes the API Key on a Paperless-AI Instance when reachable and removes the
+/// credentials from the store. Local state stays.
+pub async fn sign_out(credentials: &dyn CredentialStore) -> Result<(), CredentialError> {
+    let client = credentials
+        .load()
+        .ok()
+        .flatten()
+        .and_then(|stored| revoking_client(&stored));
+    let client = client
+        .as_ref()
+        .map(|client| client as &dyn PaperlessAiClient);
+    account::sign_out(client, credentials).await
+}
+
+/// The client that revokes the stored credentials at sign-out: only a Paperless-AI Instance can
+/// revoke its API Key. Paperless-ngx has no API to revoke a token, so it is not asked at all.
+fn revoking_client(stored: &StoredAccount) -> Option<HttpInstanceClient> {
+    match stored.kind {
+        InstanceKind::PaperlessAi => paperless_ai_http_client(stored),
+        InstanceKind::PaperlessNgx => None,
     }
-    match binding::status_for(pool, account).await {
-        Ok(AccountStatus::AccountChanged { account }) => SignInOutcome::AccountChanged { account },
-        Ok(AccountStatus::SignedIn { account }) => {
-            scan().await;
-            SignInOutcome::SignedIn { account }
-        }
-        Ok(AccountStatus::SignedOut) | Err(_) => {
-            // The state cannot be checked: do not stay signed in with an unknown binding.
-            let _ = credentials.delete();
-            SignInOutcome::failed(SignInFailure::Other)
-        }
-    }
+}
+
+fn paperless_ai_http_client(stored: &StoredAccount) -> Option<HttpInstanceClient> {
+    HttpInstanceClient::new(&stored.instance_url, Some(stored.credential.clone())).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::Credentials;
     use crate::credentials::MemoryStore;
     use crate::db::{folders, local_files, test_pool};
-    use crate::instance::fake::FAKE_PASSWORD;
     use crate::instance::{ArchiveMode, FakeInstance};
-    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const URL: &str = "https://paperless.example";
 
     fn stored(kind: InstanceKind, user_id: &str, token: &str) -> StoredAccount {
         StoredAccount {
             kind,
-            instance_url: "https://paperless.example".into(),
+            instance_url: URL.into(),
             credential: token.into(),
             user_id: user_id.into(),
             display_name: Some("Anna".into()),
         }
     }
 
+    fn account(kind: InstanceKind, user_id: &str) -> Account {
+        Account {
+            id: 1,
+            kind,
+            instance_url: URL.into(),
+            user_id: user_id.into(),
+            display_name: "Anna".into(),
+            name: "Anna".into(),
+            added_at: 1,
+        }
+    }
+
     #[tokio::test]
-    async fn sign_in_follow_up_refreshes_settings_binds_account_and_triggers_scan() {
-        let pool = test_pool().await;
-        let store = MemoryStore::default();
-        let fake = FakeInstance::builtin().signed_out();
-
-        let outcome = account::sign_in(
-            &fake,
-            &store,
-            "https://paperless.example",
-            "My Laptop",
-            Credentials::Password {
-                username: "anna",
-                password: FAKE_PASSWORD,
-            },
-        )
-        .await;
-
-        let scanned = Arc::new(AtomicBool::new(false));
-        let flag = scanned.clone();
-        let finished = complete_sign_in(
-            &pool,
-            &store,
-            outcome,
-            SignInRefresh::PaperlessAi(&fake),
-            move || async move {
-                flag.store(true, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert!(matches!(finished, SignInOutcome::SignedIn { .. }));
-        assert!(
-            scanned.load(Ordering::SeqCst),
-            "bound sign-in triggers scan"
+    async fn credentials_of_another_account_give_no_client() {
+        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
+        let session = InstanceSession::new(
+            account(InstanceKind::PaperlessAi, "1"),
+            test_pool().await,
+            store.clone(),
         );
+        assert!(session.sync_client().await.is_none(), "signed out");
+
+        let mine = stored(InstanceKind::PaperlessAi, "1", "key-1");
+        for other in [
+            stored(InstanceKind::PaperlessAi, "2", "key-2"),
+            stored(InstanceKind::PaperlessNgx, "1", "tok-1"),
+            StoredAccount {
+                instance_url: "https://other.example".into(),
+                ..mine.clone()
+            },
+        ] {
+            store.save(&other).unwrap();
+            assert!(session.stored_account().is_none());
+            assert!(session.sync_client().await.is_none());
+            assert!(session.paperless_ai_client().await.is_none());
+            assert!(!session.refresh_at_start().await);
+        }
+
+        store.save(&mine).unwrap();
+        assert!(session.sync_client().await.is_some());
+        assert!(session.paperless_ai_client().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_stores_what_the_instance_allows() {
+        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
+        let pool = test_pool().await;
+        let session = InstanceSession::new(
+            account(InstanceKind::PaperlessAi, "1"),
+            pool.clone(),
+            store.clone(),
+        );
+        session
+            .refresh_after_sign_in(SignInRefresh::PaperlessAi(&FakeInstance::builtin()))
+            .await;
         let info = instance_settings::info(&pool).await;
         assert_eq!(info.kind, Some(InstanceKind::PaperlessAi));
         assert_eq!(info.archive_mode, Some(ArchiveMode::Builtin));
-        assert!(store.load().unwrap().is_some());
-    }
 
-    #[tokio::test]
-    async fn sign_in_follow_up_with_different_account_returns_account_changed_without_scanning() {
         let pool = test_pool().await;
-        let store = MemoryStore::default();
-        let fake = FakeInstance::builtin().signed_out();
-
-        // Bind the database to a previous account first.
-        let previous = AccountSummary {
-            kind: InstanceKind::PaperlessAi,
-            instance_url: "https://other.example".into(),
-            user_id: "99".into(),
-            display_name: "Other".into(),
-        };
-        binding::check_binding(&pool, &previous).await.unwrap();
-
-        let outcome = account::sign_in(
-            &fake,
-            &store,
-            "https://paperless.example",
-            "My Laptop",
-            Credentials::Password {
-                username: "anna",
-                password: FAKE_PASSWORD,
-            },
-        )
-        .await;
-
-        let scanned = Arc::new(AtomicBool::new(false));
-        let flag = scanned.clone();
-        let finished = complete_sign_in(
-            &pool,
-            &store,
-            outcome,
-            SignInRefresh::PaperlessAi(&fake),
-            move || async move {
-                flag.store(true, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert!(matches!(finished, SignInOutcome::AccountChanged { .. }));
-        assert!(
-            !scanned.load(Ordering::SeqCst),
-            "must not scan before the user decides about the different account"
+        let session = InstanceSession::new(
+            account(InstanceKind::PaperlessNgx, "7"),
+            pool.clone(),
+            store,
         );
-        assert!(
-            store.load().unwrap().is_some(),
-            "credentials stay until the user resets or signs out"
-        );
-    }
-
-    #[tokio::test]
-    async fn sign_in_follow_up_deletes_credentials_when_binding_cannot_be_checked() {
-        let pool = test_pool().await;
-        let store = MemoryStore::default();
-        let fake = FakeInstance::builtin().signed_out();
-
-        let outcome = account::sign_in(
-            &fake,
-            &store,
-            "https://paperless.example",
-            "My Laptop",
-            Credentials::Password {
-                username: "anna",
-                password: FAKE_PASSWORD,
-            },
-        )
-        .await;
-        assert!(store.load().unwrap().is_some());
-
-        // Close the pool so `binding::status_for` fails.
-        pool.close().await;
-
-        let scanned = Arc::new(AtomicBool::new(false));
-        let flag = scanned.clone();
-        let finished = complete_sign_in(
-            &pool,
-            &store,
-            outcome,
-            SignInRefresh::PaperlessAi(&fake),
-            move || async move {
-                flag.store(true, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert_eq!(finished, SignInOutcome::failed(SignInFailure::Other));
-        assert!(
-            store.load().unwrap().is_none(),
-            "credentials must be deleted when binding cannot be checked"
-        );
-        assert!(!scanned.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn sign_in_follow_up_passes_through_non_signed_in_outcomes() {
-        let pool = test_pool().await;
-        let store = MemoryStore::default();
-        let fake = FakeInstance::builtin();
-        let failed = SignInOutcome::failed(SignInFailure::WrongCredentials);
-
-        let scanned = Arc::new(AtomicBool::new(false));
-        let flag = scanned.clone();
-        let finished = complete_sign_in(
-            &pool,
-            &store,
-            failed.clone(),
-            SignInRefresh::PaperlessAi(&fake),
-            move || async move {
-                flag.store(true, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert_eq!(finished, failed);
-        assert!(!scanned.load(Ordering::SeqCst));
-        assert_eq!(instance_settings::kind(&pool).await, None);
-    }
-
-    #[tokio::test]
-    async fn sign_in_follow_up_stores_ngx_server_info_and_triggers_scan() {
-        let pool = test_pool().await;
-        let store = MemoryStore::default();
-        let account = AccountSummary {
-            kind: InstanceKind::PaperlessNgx,
-            instance_url: "https://ngx.example".into(),
-            user_id: "7".into(),
-            display_name: "Anna".into(),
-        };
         let server = NgxServer {
             api_version: 9,
             server_api_version: 9,
             version: Some("2.16.3".into()),
         };
-
-        let scanned = Arc::new(AtomicBool::new(false));
-        let flag = scanned.clone();
-        let finished = complete_sign_in(
-            &pool,
-            &store,
-            SignInOutcome::SignedIn {
-                account: account.clone(),
-            },
-            SignInRefresh::PaperlessNgx(Some(&server)),
-            move || async move {
-                flag.store(true, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert_eq!(finished, SignInOutcome::SignedIn { account });
-        assert!(scanned.load(Ordering::SeqCst));
+        session
+            .refresh_after_sign_in(SignInRefresh::PaperlessNgx(Some(&server)))
+            .await;
         let info = instance_settings::info(&pool).await;
         assert_eq!(info.kind, Some(InstanceKind::PaperlessNgx));
         assert_eq!(info.version.as_deref(), Some("2.16.3"));
@@ -496,24 +316,11 @@ mod tests {
         assert_eq!(instance_settings::api_version(&pool).await, Some(9));
     }
 
-    #[tokio::test]
-    async fn revoking_client_only_exists_for_paperless_ai() {
-        let pool = test_pool().await;
-        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
-        let session = InstanceSession::new(pool, store);
-
+    #[test]
+    fn only_paperless_ai_is_asked_to_revoke() {
+        assert!(revoking_client(&stored(InstanceKind::PaperlessAi, "3", "secret")).is_some());
         assert!(
-            session
-                .revoking_client(&stored(InstanceKind::PaperlessAi, "3", "secret"))
-                .await
-                .is_some(),
-            "Paperless-AI revokes its API Key on sign-out"
-        );
-        assert!(
-            session
-                .revoking_client(&stored(InstanceKind::PaperlessNgx, "3", "secret"))
-                .await
-                .is_none(),
+            revoking_client(&stored(InstanceKind::PaperlessNgx, "3", "secret")).is_none(),
             "no request may go to Paperless-ngx at sign-out"
         );
     }
@@ -529,7 +336,11 @@ mod tests {
         store
             .save(&stored(InstanceKind::PaperlessNgx, "3", "secret"))
             .unwrap();
-        let session = InstanceSession::new(pool.clone(), store.clone());
+        let session = InstanceSession::new(
+            account(InstanceKind::PaperlessNgx, "3"),
+            pool.clone(),
+            store.clone(),
+        );
 
         session.sign_out().await.unwrap();
 
@@ -545,24 +356,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ngx_client_cache_is_scoped_to_session_and_invalidated_on_account_change_or_sign_out() {
-        let pool = test_pool().await;
+    async fn the_ngx_client_is_cached_until_the_token_changes_or_the_account_signs_out() {
         let store: SharedCredentialStore = Arc::new(MemoryStore::default());
-        let session = InstanceSession::new(pool.clone(), store.clone());
+        let session = InstanceSession::new(
+            account(InstanceKind::PaperlessNgx, "1"),
+            test_pool().await,
+            store.clone(),
+        );
 
-        // Signed out -> no clients.
-        assert!(session.sync_client().await.is_none());
-        assert!(session.paperless_ai_client().await.is_none());
-
-        // Signed in to Paperless-ngx -> sync_client cached, paperless_ai_client is None.
-        let ngx_one = stored(InstanceKind::PaperlessNgx, "1", "tok-1");
-        store.save(&ngx_one).unwrap();
+        store
+            .save(&stored(InstanceKind::PaperlessNgx, "1", "tok-1"))
+            .unwrap();
         let first = session.sync_client().await.expect("ngx sync client");
         let second = session.sync_client().await.expect("cached ngx client");
-        assert!(
-            Arc::ptr_eq(&first, &second),
-            "same account reuses cached Paperless-ngx client"
-        );
+        assert!(Arc::ptr_eq(&first, &second));
         assert!(
             session.paperless_ai_client().await.is_none(),
             "Paperless-ngx never builds a PaperlessAiClient"
@@ -579,18 +386,5 @@ mod tests {
         store.save(&ngx_two).unwrap();
         let fourth = session.sync_client().await.expect("rebuilt after sign-out");
         assert!(!Arc::ptr_eq(&third, &fourth));
-    }
-
-    #[tokio::test]
-    async fn bound_paperless_ai_account_provides_both_clients() {
-        let pool = test_pool().await;
-        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
-        let session = InstanceSession::new(pool, store.clone());
-
-        store
-            .save(&stored(InstanceKind::PaperlessAi, "1", "key-1"))
-            .unwrap();
-        assert!(session.sync_client().await.is_some());
-        assert!(session.paperless_ai_client().await.is_some());
     }
 }

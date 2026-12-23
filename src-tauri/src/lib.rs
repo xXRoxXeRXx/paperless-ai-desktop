@@ -1,6 +1,6 @@
 pub mod account;
+pub mod accounts;
 pub mod autostart;
-pub mod binding;
 mod commands;
 pub mod credentials;
 pub mod db;
@@ -23,6 +23,7 @@ pub mod update;
 pub mod watched_folders;
 pub mod watcher;
 
+use accounts::{AccountEvent, Accounts};
 use tauri::{Emitter, Manager};
 
 /// The product name shown in window titles and installers.
@@ -48,108 +49,31 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS
             );
-            let pool = tauri::async_runtime::block_on(db::init(app.handle()))?;
+            let data_dir = app.path().app_data_dir()?;
+            let app_pool =
+                tauri::async_runtime::block_on(db::open_app(&db::app_database_path(&data_dir)))?;
             // The Rust-side locale (tray menu) follows the Language setting from the start.
-            let stored = tauri::async_runtime::block_on(preferences::load(&pool));
+            let stored = tauri::async_runtime::block_on(preferences::load(&app_pool));
             app.manage(locale::CurrentLocale::new(locale::for_setting(
                 stored.language,
             )));
-            app.manage(pool);
-            let scan_pool = app.state::<sqlx::SqlitePool>().inner().clone();
+            app.manage(commands::AppDatabase(app_pool.clone()));
             let credentials: instance_session::SharedCredentialStore =
                 std::sync::Arc::new(credentials::KeyringStore::default());
-            let session = instance_session::InstanceSession::new(scan_pool.clone(), credentials);
-            app.manage(session.clone());
-            let cancellations = watched_folders::cancel::FolderCancellations::default();
-            let scans = watched_folders::scan_requests::ScanRequests::default();
-            app.manage(cancellations.clone());
-            app.manage(scans.clone());
-            let (folder_watcher, watch_pipeline) =
-                watcher::start(scan_pool.clone(), scans.clone())?;
-            app.manage(folder_watcher.clone());
-            tauri::async_runtime::spawn(watch_pipeline);
-
-            let availability = watched_folders::availability::FolderAvailability::default();
-            let volumes = removable::ActiveRemovableVolumes::default();
-            app.manage(availability.clone());
-            app.manage(volumes.clone());
-            // One shared limit of parallel hashes for every caller (the queue runner).
-            let hasher = hashing::Hasher::default();
-            app.manage(hasher.clone());
-            // The remote checksum index: refreshed before each full scan (commands::scan_all)
-            // and every 10 minutes while the app runs.
-            let remote_index = remote_index::RemoteIndex::default();
-            app.manage(remote_index.clone());
-            let index_session = session.clone();
-            tauri::async_runtime::spawn(remote_index.run_periodic(scan_pool.clone(), move || {
-                let session = index_session.clone();
-                async move { session.paperless_ai_client().await }
-            }));
+            app.manage(credentials.clone());
             let handle = app.handle().clone();
-            let on_change: watched_folders::availability::ChangeListener =
-                std::sync::Arc::new(move || {
-                    let _ = handle.emit(commands::WATCHED_FOLDERS_CHANGED, ());
-                });
-            let watch: std::sync::Arc<dyn watcher::FolderWatch> =
-                std::sync::Arc::new(folder_watcher);
-            tauri::async_runtime::spawn(watched_folders::availability::run(
-                scan_pool.clone(),
-                availability.clone(),
-                watch.clone(),
-                scans.clone(),
-                on_change.clone(),
-            ));
-            tauri::async_runtime::spawn(removable::run(
-                removable::RemovableVolumeCoordinator::new(
-                    scan_pool.clone(),
-                    watch,
-                    scans.clone(),
-                    availability,
-                    volumes,
-                    on_change,
-                ),
-            ));
-            // Queued Synchronization: works through the pending Local Files while signed in.
-            let progress_app = app.handle().clone();
-            let progress: sync::progress::ProgressSink = std::sync::Arc::new(move |event| {
-                tray::on_progress(&progress_app, &event);
-                let _ = progress_app.emit(sync::progress::SYNC_PROGRESS_EVENT, event);
-            });
-            // Pause/resume: the stored flag survives restarts (sync_state.paused). A sync paused
-            // only to install an update resumes now.
-            if let Err(error) =
-                tauri::async_runtime::block_on(update::resume_after_restart(&scan_pool))
-            {
-                log::warn!("resume after update: {error}");
-            }
-            // Overall state and pause/resume control behind one SyncEngine facade.
-            let status_app = app.handle().clone();
-            let sync_engine = tauri::async_runtime::block_on(sync::SyncEngine::load(
-                scan_pool.clone(),
-                std::sync::Arc::new(move |status| {
-                    tray::on_status(&status_app, status);
-                    let _ = status_app.emit(sync::SYNC_STATUS_EVENT, status);
-                }),
-            ))?;
-            app.manage(sync_engine.clone());
-            let queue_session = session;
-            let service = sync_engine.service_context(
-                hasher,
-                cancellations.clone(),
-                app.state::<watched_folders::availability::FolderAvailability>()
-                    .inner()
-                    .clone(),
-                progress,
-            );
-            tauri::async_runtime::spawn(sync::queue_runner::run_service(service, move || {
-                let session = queue_session.clone();
-                async move { session.sync_client().await }
-            }));
-            tauri::async_runtime::spawn(scanner::run(scan_pool, scans, cancellations));
-            // The tray reads the sync engine and the locale managed above.
+            let accounts = tauri::async_runtime::block_on(Accounts::load(accounts::Shared {
+                data_dir,
+                app_pool,
+                credentials,
+                hasher: hashing::Hasher::default(),
+                events: std::sync::Arc::new(move |id, event| on_account_event(&handle, id, event)),
+            }))?;
+            app.manage(accounts.clone());
+            // The tray reads the Accounts and the locale managed above.
             tray::setup(app)?;
             show_window_unless_hidden(app.handle(), stored.start_with_system);
-            commands::refresh_at_start(app.handle());
+            accounts.refresh_at_start();
             Ok(())
         })
         // Closing the window keeps the app running in the tray; Quit in the tray menu exits.
@@ -163,7 +87,6 @@ pub fn run() {
             commands::sign_in_with_code,
             commands::sign_in_with_api_key,
             commands::sign_in_with_api_token,
-            commands::reset_sync_history,
             commands::sign_out,
             commands::list_watched_folders,
             commands::add_watched_folder,
@@ -191,14 +114,35 @@ pub fn run() {
         .expect("error while running Paperless-AI Desktop");
 }
 
+/// Shows an Account's event in the tray and the window. Both show only the current Account so far.
+fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
+    // Not managed yet while the Accounts load: the tray and the window read the state themselves.
+    if !app
+        .try_state::<Accounts>()
+        .is_some_and(|accounts| accounts.is_current(id))
+    {
+        return;
+    }
+    let _ = match event {
+        AccountEvent::Status(status) => {
+            tray::on_status(app, status);
+            app.emit(sync::SYNC_STATUS_EVENT, status)
+        }
+        AccountEvent::Progress(progress) => {
+            tray::on_progress(app, &progress);
+            app.emit(sync::progress::SYNC_PROGRESS_EVENT, progress)
+        }
+        AccountEvent::WatchedFoldersChanged => app.emit(commands::WATCHED_FOLDERS_CHANGED, ()),
+    };
+}
+
 /// The window starts invisible (`tauri.conf.json`). It shows unless the login item started the
 /// app with `--hidden` while an Account is signed in; then the app waits in the tray. Also makes
 /// the login item follow the setting (release builds only).
 fn show_window_unless_hidden(app: &tauri::AppHandle, start_with_system: bool) {
     let args = std::env::args_os().collect::<Vec<_>>();
-    let signed_in = app
-        .state::<instance_session::InstanceSession>()
-        .is_signed_in();
+    // An Account that cannot be opened shows the window too: the user has to see that.
+    let signed_in = app.state::<Accounts>().current().is_some();
     if !autostart::should_start_hidden(&args, signed_in) {
         // Queued: `setup` runs before the event loop, and showing the window here blocks it.
         let handle = app.clone();

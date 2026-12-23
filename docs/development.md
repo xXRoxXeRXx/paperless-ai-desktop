@@ -36,6 +36,7 @@ The address entered on the connect screen picks the Instance:
 | `away` (as `http://away.local`) | Paperless-AI whose status after sign-in is "HTTP refused" |
 | `old`, `setup`, `missing` | Paperless-AI too old, without an archive, not found |
 | `sso` | Paperless-AI without password sign-in |
+| `broken` | Paperless-AI whose Account database cannot be opened after sign-in |
 | anything else | Paperless-AI with the Built-in Archive |
 
 Sign-in:

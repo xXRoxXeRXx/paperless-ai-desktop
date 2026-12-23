@@ -857,14 +857,14 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let db_path = data.path().join("sync.db");
         let fake = Arc::new(FakeInstance::ngx(9).with_pending_polls(1));
-        let pool = crate::db::open(&db_path).await.unwrap();
+        let pool = crate::db::open_account(&db_path).await.unwrap();
         let fixture = Fixture::with(pool, tempfile::tempdir().unwrap(), fake.clone()).await;
         let (file, _) = fixture.upload("scan.pdf", b"scan").await;
         assert!(fixture.poll_after(FAST_POLL).await.outcomes.is_empty());
         fixture.pool.close().await;
 
         // The app starts again: the stored task is polled.
-        let pool = crate::db::open(&db_path).await.unwrap();
+        let pool = crate::db::open_account(&db_path).await.unwrap();
         let polled = poll_due(&pool, fake.as_ref(), now_ms() + 3_600_000)
             .await
             .unwrap();

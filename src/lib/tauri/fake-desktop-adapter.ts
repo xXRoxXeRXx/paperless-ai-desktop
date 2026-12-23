@@ -191,7 +191,6 @@ const ADAPTER_METHODS: Record<keyof DesktopAdapter, true> = {
   signInWithCode: true,
   signInWithApiKey: true,
   signInWithApiToken: true,
-  resetSyncHistory: true,
   signOut: true,
   pickFolder: true,
   listWatchedFolders: true,
@@ -231,11 +230,6 @@ export interface FakeDesktopState {
   deviceName: string;
   /** The Account "in the keyring". */
   account: Account | null;
-  /** The Account the local Synchronization state belongs to (`account_binding`). */
-  /** `kind` absent = a binding from before the kind was stored, i.e. Paperless-AI. */
-  binding: { instanceUrl: string; userId: string; kind?: InstanceKind } | null;
-  /** How often the Synchronization history was reset, for tests. */
-  syncHistoryResets: number;
   users: FakeUser[];
   /** Valid personal API Keys: key -> user id. */
   apiKeys: Record<string, number>;
@@ -272,7 +266,7 @@ export interface FakeDesktopState {
   activity: ActivityEntry[];
   /** Document ids "Open in Paperless-AI" was used for. */
   openedDocuments: number[];
-  /** Stored settings, as in `app_settings`. */
+  /** Stored settings, as in the app database. */
   preferences: Preferences;
   /** The system refuses to change the login item ("Start with the system"). */
   loginItemRefused: boolean;
@@ -328,8 +322,6 @@ export class FakeDesktopAdapter implements DesktopAdapter {
       appVersion: "0.0.0-dev",
       deviceName: "Paperless-AI Desktop (fake-pc)",
       account: null,
-      binding: null,
-      syncHistoryResets: 0,
       users: DEMO_USERS,
       apiKeys: DEMO_API_KEYS,
       apiTokens: DEMO_API_TOKENS,
@@ -489,17 +481,6 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     return account ? this.statusFor(account) : { kind: "signedOut" };
   }
 
-  async resetSyncHistory(): Promise<Account> {
-    await this.delay();
-    const account = this.state.account;
-    if (!account) throw new Error("nobody is signed in");
-    this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId, kind: account.kind };
-    this.state.syncHistoryResets += 1;
-    // Like the backend: the old Instance's Documents are no longer linked.
-    this.state.activity = [];
-    return account;
-  }
-
   async signOut(): Promise<void> {
     await this.delay();
     this.state.account = null;
@@ -568,7 +549,7 @@ export class FakeDesktopAdapter implements DesktopAdapter {
     this.state.instanceKind = "paperlessNgx";
     this.state.archiveMode = null;
     this.state.instanceVersion = server.version;
-    return this.statusFor(account) as SignInOutcome;
+    return this.statusFor(account);
   }
 
   async pickFolder(_title: string): Promise<string | null> {
@@ -849,21 +830,12 @@ export class FakeDesktopAdapter implements DesktopAdapter {
         this.setSyncStatus("httpRefused");
       }
     }
-    return this.statusFor(account) as SignInOutcome;
+    return this.statusFor(account);
   }
 
-  /** Like the Rust `binding::status_for`: binds when nothing is bound, else compares. */
-  private statusFor(account: Account): AccountStatus {
-    const binding = this.state.binding;
-    if (!binding) {
-      this.state.binding = { instanceUrl: account.instanceUrl, userId: account.userId, kind: account.kind };
-      return { kind: "signedIn", account };
-    }
-    const same =
-      binding.instanceUrl === account.instanceUrl &&
-      binding.userId === account.userId &&
-      (binding.kind ?? "paperlessAi") === account.kind;
-    return { kind: same ? "signedIn" : "accountChanged", account };
+  /** Like the Rust `Accounts::status`: a host with `broken` has an Account database that cannot be opened. */
+  private statusFor(account: Account): Exclude<AccountStatus, { kind: "signedOut" }> {
+    return { kind: hostOf(account.instanceUrl).includes("broken") ? "unavailable" : "signedIn", account };
   }
 
   private delay(): Promise<void> {

@@ -8,17 +8,17 @@ use crate::instance::ngx::NgxServer;
 use crate::instance::{ArchiveMode, InstanceKind, PaperlessAiClient};
 use sqlx::SqlitePool;
 
-/// `app_settings` key of the Instance's archive mode (`"builtin"`, `"paperless"` or `null`).
+/// `settings` key of the Instance's archive mode (`"builtin"`, `"paperless"` or `null`).
 pub const ARCHIVE_MODE_SETTING: &str = "instance.archive_mode";
 
-/// `app_settings` key of the version the Instance reported: Paperless-AI's (e.g. `"4.9.0"`) or
+/// `settings` key of the version the Instance reported: Paperless-AI's (e.g. `"4.9.0"`) or
 /// Paperless-ngx's (e.g. `"2.16.3"`).
 pub const VERSION_SETTING: &str = "instance.version";
 
-/// `app_settings` key of the kind of Instance (`"paperlessAi"` or `"paperlessNgx"`).
+/// `settings` key of the kind of Instance (`"paperlessAi"` or `"paperlessNgx"`).
 pub const KIND_SETTING: &str = "instance.kind";
 
-/// `app_settings` key of the API version negotiated with a Paperless-ngx Instance (`9` or `10`);
+/// `settings` key of the API version negotiated with a Paperless-ngx Instance (`9` or `10`);
 /// `null` for a Paperless-AI Instance.
 pub const API_VERSION_SETTING: &str = "instance.api_version";
 
