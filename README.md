@@ -20,7 +20,7 @@ One of these servers (the "Instance"):
 | **Paperless-ngx** | **2.16 or newer** | API Token | From 3.0 |
 
 - **Paperless-AI in Companion Mode** (its documents live in Paperless-ngx): connect the app to that **Paperless-ngx** instead, with an API Token. Paperless-AI still processes the documents, as it does with every upload to Paperless-ngx. If you enter the Paperless-AI address, the app tells you so.
-- `https://` for the server address. Plain `http://` is accepted only for addresses in your home network (for example `192.168.x.x`, `nas.local`, `localhost`); the app then shows a "Not encrypted" note.
+- `https://` for the server address. Plain `http://` is accepted only for addresses in your home network (for example `192.168.x.x`, `nas.local`, `localhost`); the app then shows a "Not encrypted" note. If the name points outside your home network later, for example while you travel, the app sends nothing until you are back. The app connects to `http://` addresses directly, not through a proxy.
 - Paperless-ngx 3.5 and newer answer only to the host names in `PAPERLESS_ALLOWED_HOSTS`. If the app reports that Paperless-ngx refuses the address, add the host name you entered there.
 
 ### Supported files

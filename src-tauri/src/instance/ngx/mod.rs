@@ -110,10 +110,10 @@ impl NgxInstanceClient {
             })?;
         authorization.set_sensitive(true);
         Ok(NgxInstanceClient {
+            http: build_http_client(&base_url)?,
             base_url,
             host,
             authorization,
-            http: build_http_client()?,
             server: RwLock::new(None),
             negotiating: tokio::sync::Mutex::new(()),
             known_api_version: None,

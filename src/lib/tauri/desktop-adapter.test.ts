@@ -168,6 +168,12 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     expect(handler).toHaveBeenCalledWith("companionMode");
   });
 
+  it("has a demo http:// address that is outside the home network after the sign-in", async () => {
+    const fake = new FakeDesktopAdapter();
+    await fake.signIn({ url: "http://away.local", username: "anna", password: FAKE_PASSWORD, deviceName: "pc" });
+    await expect(fake.getSyncStatus()).resolves.toBe("httpRefused");
+  });
+
   it("normalises and refuses Exclusion Patterns like the Rust side", async () => {
     const fake = new FakeDesktopAdapter();
     const { folder } = (await fake.addWatchedFolder("/scans")) as { folder: { id: number } };

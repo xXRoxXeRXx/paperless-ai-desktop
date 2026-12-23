@@ -4,6 +4,8 @@
 //!   5 s, 30 s, 2 min, 10 min, then every 30 min; never a Failed Synchronization. The Instance
 //!   counts as Offline and the runner waits with the same schedule.
 //! - 429: every upload waits the `Retry-After` seconds; the file is not charged an attempt.
+//! - `http://` to a host that is outside the user's network now: nothing is sent and no row
+//!   changes; the runner looks again every minute.
 //! - 401: the runner stops until the user signs in again; no row changes.
 //! - Signed out while running: the run stops; no row changes.
 
@@ -22,6 +24,9 @@ pub const BACKOFF: [Duration; 5] = [
 /// The wait after a 429 without a `Retry-After` header.
 pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// The wait after a refused `http://` connection. Looking again only resolves the name.
+pub const HTTP_REFUSED_DELAY: Duration = Duration::from_secs(60);
+
 /// The wait before attempt number `failures + 1`, after `failures` failed attempts in a row
 /// (counted from 1; 0 is treated as 1).
 pub fn backoff(failures: u32) -> Duration {
@@ -36,6 +41,8 @@ pub enum Interruption {
     Offline,
     /// 429: wait this long before any further upload.
     RateLimited(Duration),
+    /// `http://` to a host outside the user's network: wait until it is local again.
+    HttpRefused,
     /// 401: wait for the user to sign in again.
     SignInRequired,
     /// The user signed out: the run ends; nothing is sent with the old credentials.
@@ -52,6 +59,7 @@ impl Interruption {
                     .map(Duration::from_secs)
                     .unwrap_or(DEFAULT_RETRY_AFTER),
             )),
+            InstanceError::HttpRefused { .. } => Some(Self::HttpRefused),
             InstanceError::Unauthorized { .. } => Some(Self::SignInRequired),
             InstanceError::SignedOut => Some(Self::SignedOut),
             _ => None,
@@ -104,6 +112,10 @@ mod tests {
                 message: None
             }),
             Some(Interruption::SignInRequired)
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::HttpRefused { host: "nas".into() }),
+            Some(Interruption::HttpRefused)
         );
         assert_eq!(
             Interruption::of(&InstanceError::SignedOut),

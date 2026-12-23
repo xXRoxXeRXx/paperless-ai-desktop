@@ -844,6 +844,10 @@ export class FakeDesktopAdapter implements DesktopAdapter {
         this.state.archiveMode = "paperless";
         this.setSyncStatus("companionMode");
       }
+      // `http://away.local`: the computer moves to a network where the name is not local.
+      if (!check.encrypted && new URL(account.instanceUrl).hostname.includes("away")) {
+        this.setSyncStatus("httpRefused");
+      }
     }
     return this.statusFor(account) as SignInOutcome;
   }

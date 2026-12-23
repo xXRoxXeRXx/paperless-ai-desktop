@@ -39,6 +39,7 @@
     synchronizing: { dot: "bg-info live", text: "text-info" },
     paused: { dot: "bg-warn", text: "text-warn" },
     offline: { dot: "bg-warn", text: "text-warn" },
+    httpRefused: { dot: "bg-warn", text: "text-warn" },
     signInRequired: { dot: "bg-danger", text: "text-danger" },
     companionMode: { dot: "bg-warn", text: "text-warn" },
   };
@@ -63,6 +64,8 @@
         {$_("status_paused")}
       {:else if view.kind === "offline"}
         {$_("status_offline")}
+      {:else if view.kind === "httpRefused"}
+        {$_("status_http_refused")}
       {:else if view.kind === "companionMode"}
         {$_("status_companion_mode")}
       {:else}
@@ -92,6 +95,10 @@
     {:else if view.kind === "offline"}
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-offline-hint">
         {$_("status_offline_hint", { values: { host } })}
+      </p>
+    {:else if view.kind === "httpRefused"}
+      <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-http-refused-hint">
+        {$_("status_http_refused_hint", { values: { host } })}
       </p>
     {:else if view.kind === "signInRequired"}
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-sign-in-required-hint">

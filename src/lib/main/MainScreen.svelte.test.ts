@@ -254,6 +254,20 @@ describe("SyncStatusPanel in the header", () => {
     expect(screen.queryByRole("button", { name: en.status_pause })).not.toBeInTheDocument();
   });
 
+  it("explains why nothing is sent to an http:// address outside the home network", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter();
+    await renderWith(fake);
+    fake.setSyncStatus("httpRefused");
+    expect(await screen.findByTestId("sync-status-title")).toHaveTextContent(en.status_http_refused);
+    expect(screen.getByTestId("sync-http-refused-hint")).toHaveTextContent("so nothing is sent");
+    expect(screen.getByRole("button", { name: en.status_pause })).toBeInTheDocument();
+
+    await locale.set("de");
+    expect(await screen.findByText(de.status_http_refused)).toBeInTheDocument();
+    expect(screen.getByTestId("sync-http-refused-hint")).toHaveTextContent("Deshalb wird nichts gesendet");
+  });
+
   it("sends a Paperless-AI that now keeps its archive in Paperless-ngx to the connect screen", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter();

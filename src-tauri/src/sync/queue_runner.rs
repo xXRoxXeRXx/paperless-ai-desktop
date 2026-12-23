@@ -18,14 +18,14 @@
 //! - The runner talks to the Instance only through [`InstanceClient`] (FR-30).
 //! - A call that does not get through stops the run (see `super::retry`): network errors and
 //!   5xx back the file off and make the state Offline, 429 waits `Retry-After`, 401 waits for a
-//!   new sign-in. None of them is a Failed Synchronization.
+//!   new sign-in, a refused `http://` address waits until it is local again. None of them is a Failed Synchronization.
 //! - A sign-out stops the run: no file and no call to the Instance starts after it began
 //!   ([`SyncControl::begin_sign_out`]; the run's client refuses with
 //!   [`InstanceError::SignedOut`]). The rows stay as they are.
 
 use super::control::{StartRefresh, SyncControl};
 use super::progress::{ProgressSink, ProgressTracker};
-use super::retry::{backoff, Interruption};
+use super::retry::{backoff, Interruption, HTTP_REFUSED_DELAY};
 use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
@@ -698,6 +698,7 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
                 *offline_runs = 0;
                 (SyncStatus::Synchronizing, wait)
             }
+            Some(Interruption::HttpRefused) => (SyncStatus::HttpRefused, HTTP_REFUSED_DELAY),
             Some(Interruption::SignInRequired) => (SyncStatus::SignInRequired, IDLE_POLL),
             // The sign-out sets the state shown; the next run finds no client.
             Some(Interruption::SignedOut) => {
@@ -765,7 +766,8 @@ where
     let due = local_files::count_due_pending(&service.pool, now_ms())
         .await
         .unwrap_or_default();
-    if due > 0 && status.get() != SyncStatus::Offline {
+    // Offline and HttpRefused stay until a run gets through.
+    if due > 0 && !matches!(status.get(), SyncStatus::Offline | SyncStatus::HttpRefused) {
         status.set(SyncStatus::Synchronizing);
     }
     match run_until_idle(&service.with_client(client, sign_outs)).await {
@@ -1081,6 +1083,66 @@ mod tests {
         .await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_http_address_stops_the_run_and_leaves_the_rows_alone() {
+        for (fake, refused_call) in [
+            (FakeInstance::builtin(), CallKind::Upload),
+            (FakeInstance::ngx(9), CallKind::FindDocumentByChecksum),
+        ] {
+            let fixture = Fixture::new(fake).await;
+            fixture.add_many(1).await;
+            let before = fixture.outcomes().await;
+            let refused = InstanceError::HttpRefused {
+                host: "nas.example.com".into(),
+            };
+            fixture.fake.fail_next(refused_call, refused.clone());
+
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+            assert_eq!(
+                outcome,
+                RunOutcome::Interrupted(refused, RunSummary::default())
+            );
+            assert_eq!(
+                after_run(&outcome, &mut 0),
+                (SyncStatus::HttpRefused, HTTP_REFUSED_DELAY)
+            );
+            assert_eq!(fixture.outcomes().await, before);
+
+            // Local again: the same row is due at once and goes through.
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+            assert!(
+                matches!(outcome, RunOutcome::Idle(summary) if summary.uploaded == 1),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_service_shows_a_refused_http_address_and_goes_on_when_woken() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        fixture.add_many(1).await;
+        fixture.fake.fail_next(
+            CallKind::Upload,
+            InstanceError::HttpRefused {
+                host: "nas.example.com".into(),
+            },
+        );
+        let status = SyncStatusBoard::default();
+        let service = fixture.spawn_service(status.clone());
+        wait_for("http refused", Duration::from_secs(3), || {
+            status.get() == SyncStatus::HttpRefused
+        })
+        .await;
+
+        fixture.control.wake();
+        wait_for("synchronized", Duration::from_secs(3), || {
+            status.get() == SyncStatus::Synchronized
+        })
+        .await;
+        assert_eq!(fixture.fake.documents().len(), 1);
         service.abort();
     }
 

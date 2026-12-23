@@ -9,20 +9,24 @@
 //! - TLS is rustls with the platform verifier, so certificates trusted by the OS (including a
 //!   private CA at home) are accepted.
 
+use super::address::http_allowed;
+use super::local_only::{LocalOnlyResolver, SystemResolver};
 use super::transport::{self, Refusal};
 use super::{
     DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult,
     UploadResult,
 };
 use async_trait::async_trait;
+use reqwest::dns::Resolve;
 use reqwest::header::HeaderValue;
 use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use url::{Host, Url};
 
 /// The oldest Paperless-AI version the client works with.
 pub const MIN_INSTANCE_VERSION: semver::Version = semver::Version::new(4, 9, 0);
@@ -51,7 +55,7 @@ impl HttpInstanceClient {
     /// A client for the Instance at `base_url` (e.g. `https://paperless.example`), using `api_key`
     /// when one is given.
     pub fn new(base_url: &str, api_key: Option<String>) -> Result<Self, InstanceError> {
-        let http = build_http_client()?;
+        let http = build_http_client(base_url)?;
         Ok(HttpInstanceClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: RwLock::new(api_key),
@@ -120,12 +124,39 @@ fn user_agent() -> String {
 
 /// The reqwest client both kinds of Instance use: rustls with the platform verifier, no
 /// redirects (a credential must not follow them elsewhere), the app's User-Agent.
-pub(super) fn build_http_client() -> Result<reqwest::Client, InstanceError> {
-    reqwest::Client::builder()
+///
+/// For an `http://` address the client connects only within the user's network, checked at each
+/// new connection ([`LocalOnlyResolver`]), and never through a proxy: the proxy would resolve the
+/// name itself.
+pub(super) fn build_http_client(base_url: &str) -> Result<reqwest::Client, InstanceError> {
+    build_http_client_with(base_url, Arc::new(SystemResolver))
+}
+
+fn build_http_client_with(
+    base_url: &str,
+    resolver: Arc<dyn Resolve>,
+) -> Result<reqwest::Client, InstanceError> {
+    let mut builder = reqwest::Client::builder()
         .user_agent(user_agent())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(120))
+        .read_timeout(Duration::from_secs(120));
+    if let Some(url) = Url::parse(base_url)
+        .ok()
+        .filter(|url| url.scheme() == "http")
+    {
+        // An IP address is never resolved, so it is checked here.
+        let host = url.host_str().unwrap_or_default();
+        if !matches!(url.host(), Some(Host::Domain(_))) && !http_allowed(host, &[]) {
+            return Err(InstanceError::HttpRefused {
+                host: host.to_owned(),
+            });
+        }
+        builder = builder
+            .no_proxy()
+            .dns_resolver(LocalOnlyResolver::new(resolver));
+    }
+    builder
         .build()
         .map_err(|error| InstanceError::Other(format!("HTTP client: {error}")))
 }
@@ -540,6 +571,55 @@ mod tests {
             client.get_session().await,
             Err(InstanceError::Network(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn plain_http_is_sent_only_while_the_name_is_local() {
+        use crate::instance::local_only::test_resolver::FixedResolver;
+        let server = MockServer::start().await;
+        Mock::given(path("/api/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session_body("4.9.0")))
+            .mount(&server)
+            .await;
+        let base_url = format!("http://paperless.example.com:{}", server.address().port());
+        let resolver = FixedResolver::new(&["203.0.113.7"]);
+        let client = HttpInstanceClient {
+            base_url: base_url.clone(),
+            api_key: RwLock::new(Some(KEY.to_owned())),
+            http: build_http_client_with(&base_url, resolver.clone()).unwrap(),
+        };
+
+        // Away: refused, and nothing is sent.
+        assert_eq!(
+            client.get_session().await.unwrap_err(),
+            InstanceError::HttpRefused {
+                host: "paperless.example.com".into()
+            }
+        );
+        // The name does not resolve at all: offline.
+        resolver.set(&[]);
+        assert!(matches!(
+            client.get_session().await,
+            Err(InstanceError::Network(_))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        // At home again: the same client goes on.
+        resolver.set(&["127.0.0.1"]);
+        assert!(client.get_session().await.is_ok());
+    }
+
+    #[test]
+    fn plain_http_to_a_public_ip_address_gets_no_client() {
+        for (url, allowed) in [
+            ("http://203.0.113.7:8000", false),
+            ("HTTP://[2001:db8::1]", false),
+            ("http://192.168.1.5", true),
+            ("http://[fd00::2]:8000", true),
+            ("https://203.0.113.7", true),
+        ] {
+            assert_eq!(build_http_client(url).is_ok(), allowed, "{url}");
+        }
     }
 
     #[tokio::test]

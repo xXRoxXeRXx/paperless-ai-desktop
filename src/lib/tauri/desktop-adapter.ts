@@ -153,11 +153,19 @@ export type AddFolderOutcome =
 
 /**
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
- * again with back-off; `signInRequired`: the Instance answered 401 and nothing runs until the
+ * again with back-off; `httpRefused`: the address is `http://` and its host is outside the user's
+ * network now, so nothing is sent until it is local again; `signInRequired`: the Instance answered 401 and nothing runs until the
  * user signs in again; `companionMode`: at start the signed-in Paperless-AI reported that its
  * archive is now Paperless-ngx, so nothing runs until the user signs in to that Paperless-ngx.
  */
-export type SyncStatus = "synchronized" | "synchronizing" | "paused" | "offline" | "signInRequired" | "companionMode";
+export type SyncStatus =
+  | "synchronized"
+  | "synchronizing"
+  | "paused"
+  | "offline"
+  | "httpRefused"
+  | "signInRequired"
+  | "companionMode";
 
 /** Progress of the running Synchronization (Rust `SyncProgress`, event `sync-progress`). */
 export interface SyncProgress {

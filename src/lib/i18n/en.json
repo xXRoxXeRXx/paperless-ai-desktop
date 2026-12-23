@@ -125,6 +125,8 @@
   "status_paused_hint": "No new files are uploaded until you resume.",
   "status_offline": "Offline",
   "status_offline_hint": "Waiting for {host}. The app tries again on its own.",
+  "status_http_refused": "Not in your home network",
+  "status_http_refused_hint": "{host} is outside your home network right now, and its address is not encrypted (http://), so nothing is sent. Synchronization continues once you are back in your home network. To synchronize from anywhere, sign in with an https:// address.",
   "status_sign_in_required": "Sign-in required",
   "status_sign_in_required_hint": "{host} no longer accepts this device's API key. Please sign in again; your watched folders and synchronization state are kept.",
   "status_sign_in_required_hint_ngx": "{host} no longer accepts your API token. Please sign in again; your watched folders and synchronization state are kept.",

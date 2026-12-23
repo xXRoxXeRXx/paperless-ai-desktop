@@ -95,6 +95,7 @@ struct Texts {
     synchronizing_count: &'static str,
     paused: &'static str,
     offline: &'static str,
+    http_refused: &'static str,
     sign_in_required: &'static str,
     companion_mode: &'static str,
     failed_one: &'static str,
@@ -112,6 +113,7 @@ const EN: Texts = Texts {
     synchronizing_count: "Synchronizing {done} of {total}",
     paused: "Paused",
     offline: "Offline",
+    http_refused: "Not in your home network",
     sign_in_required: "Sign-in required",
     companion_mode: "Sign in to Paperless-ngx",
     failed_one: "1 file could not be synchronized",
@@ -128,6 +130,7 @@ const DE: Texts = Texts {
     synchronizing_count: "Synchronisiere {done} von {total}",
     paused: "Pausiert",
     offline: "Offline",
+    http_refused: "Nicht in deinem Heimnetz",
     sign_in_required: "Anmeldung erforderlich",
     companion_mode: "Bei Paperless-ngx anmelden",
     failed_one: "1 Datei konnte nicht synchronisiert werden",
@@ -162,6 +165,7 @@ pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
         ),
         SyncStatus::Paused => (TrayIconKind::Paused, texts.paused.to_owned()),
         SyncStatus::Offline => (TrayIconKind::Problem, texts.offline.to_owned()),
+        SyncStatus::HttpRefused => (TrayIconKind::Problem, texts.http_refused.to_owned()),
         SyncStatus::SignInRequired => (TrayIconKind::Problem, texts.sign_in_required.to_owned()),
         SyncStatus::CompanionMode => (TrayIconKind::Problem, texts.companion_mode.to_owned()),
         SyncStatus::Synchronized if input.failed == 1 => {
@@ -390,6 +394,7 @@ mod tests {
         );
         assert_eq!(icon(input(SyncStatus::Paused)), TrayIconKind::Paused);
         assert_eq!(icon(input(SyncStatus::Offline)), TrayIconKind::Problem);
+        assert_eq!(icon(input(SyncStatus::HttpRefused)), TrayIconKind::Problem);
         assert_eq!(
             icon(input(SyncStatus::SignInRequired)),
             TrayIconKind::Problem
@@ -428,6 +433,10 @@ mod tests {
         assert_eq!(line(input(SyncStatus::Synchronizing)), "Synchronizing…");
         assert_eq!(line(input(SyncStatus::Paused)), "Paused");
         assert_eq!(line(input(SyncStatus::Offline)), "Offline");
+        assert_eq!(
+            line(input(SyncStatus::HttpRefused)),
+            "Not in your home network"
+        );
         assert_eq!(line(input(SyncStatus::SignInRequired)), "Sign-in required");
         assert_eq!(
             line(input(SyncStatus::CompanionMode)),
@@ -446,6 +455,10 @@ mod tests {
         let line = |input: TrayInput| view(&input, Locale::De).status_line;
         assert_eq!(line(input(SyncStatus::Synchronized)), "Synchronisiert");
         assert_eq!(line(input(SyncStatus::Paused)), "Pausiert");
+        assert_eq!(
+            line(input(SyncStatus::HttpRefused)),
+            "Nicht in deinem Heimnetz"
+        );
         assert_eq!(
             line(input(SyncStatus::SignInRequired)),
             "Anmeldung erforderlich"

@@ -331,6 +331,7 @@ fn ngx_failure(error: InstanceError) -> SignInOutcome {
             reason: SignInFailure::HostNotAllowed,
             message: Some(host),
         },
+        InstanceError::HttpRefused { .. } => SignInOutcome::failed(SignInFailure::Refused),
         InstanceError::Network(_) | InstanceError::Server { .. } => {
             SignInOutcome::failed(SignInFailure::Unreachable)
         }
@@ -413,6 +414,7 @@ fn failure(error: InstanceError, code_step: bool) -> SignInOutcome {
         }
         InstanceError::Forbidden { .. } => SignInFailure::Forbidden,
         InstanceError::RateLimited { .. } => SignInFailure::RateLimited,
+        InstanceError::HttpRefused { .. } => SignInFailure::Refused,
         InstanceError::Network(_) => SignInFailure::Unreachable,
         _ => SignInFailure::Other,
     };

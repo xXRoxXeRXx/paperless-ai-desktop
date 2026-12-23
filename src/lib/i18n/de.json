@@ -125,6 +125,8 @@
   "status_paused_hint": "Bis du fortsetzt, werden keine neuen Dateien hochgeladen.",
   "status_offline": "Offline",
   "status_offline_hint": "Warte auf {host}. Die App versucht es selbst erneut.",
+  "status_http_refused": "Nicht in deinem Heimnetz",
+  "status_http_refused_hint": "{host} liegt gerade außerhalb deines Heimnetzes, und die Adresse ist unverschlüsselt (http://). Deshalb wird nichts gesendet. Die Synchronisierung läuft weiter, sobald du wieder in deinem Heimnetz bist. Um von überall zu synchronisieren, melde dich mit einer https://-Adresse an.",
   "status_sign_in_required": "Anmeldung erforderlich",
   "status_sign_in_required_hint": "{host} akzeptiert den API-Schlüssel dieses Geräts nicht mehr. Bitte melde dich erneut an; deine überwachten Ordner und der Synchronisierungsstand bleiben erhalten.",
   "status_sign_in_required_hint_ngx": "{host} akzeptiert dein API-Token nicht mehr. Bitte melde dich erneut an; deine überwachten Ordner und der Synchronisierungsstand bleiben erhalten.",

@@ -25,7 +25,7 @@ pub enum NgxProbe {
 
 /// Asks the server at `base_url` (normalised, no trailing `/`) whether it is Paperless-ngx.
 pub async fn probe(base_url: &str) -> NgxProbe {
-    let Ok(http) = build_http_client() else {
+    let Ok(http) = build_http_client(base_url) else {
         return NgxProbe::NotPaperlessNgx;
     };
     let url = format!("{}{UI_SETTINGS_PATH}", base_url.trim_end_matches('/'));

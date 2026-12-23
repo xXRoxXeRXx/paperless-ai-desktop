@@ -48,6 +48,9 @@ pub enum InstanceError {
         "Paperless-ngx does not accept the host name {host}: add it to PAPERLESS_ALLOWED_HOSTS"
     )]
     HostNotAllowed { host: String },
+    /// Plain `http://`, and `host` is outside the user's network now: the call was not sent.
+    #[error("not sent: {host} is outside the local network and the address is not encrypted")]
+    HttpRefused { host: String },
     /// The Account was signed out while Synchronization ran: the call was not sent.
     #[error("signed out: the call was not sent")]
     SignedOut,
@@ -62,6 +65,7 @@ impl InstanceError {
         matches!(
             self,
             InstanceError::Network(_)
+                | InstanceError::HttpRefused { .. }
                 | InstanceError::RateLimited { .. }
                 | InstanceError::Server { .. }
         )
@@ -93,6 +97,7 @@ mod tests {
     #[test]
     fn only_network_rate_limit_and_server_errors_are_transient() {
         assert!(InstanceError::Network("down".into()).is_transient());
+        assert!(InstanceError::HttpRefused { host: "nas".into() }.is_transient());
         assert!(InstanceError::RateLimited {
             retry_after_secs: Some(5)
         }

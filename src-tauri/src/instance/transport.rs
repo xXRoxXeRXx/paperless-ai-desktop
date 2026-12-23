@@ -1,9 +1,9 @@
 //! Sending a request to an Instance, shared by both clients: execute it, log `METHOD path ->
 //! status` (never headers, query strings or bodies), map a failed connection to
-//! [`InstanceError::Network`], and hand a non-2xx answer as a [`Refusal`] to the client's own
+//! [`InstanceError::Network`] (or [`InstanceError::HttpRefused`]), and hand a non-2xx answer as a [`Refusal`] to the client's own
 //! status mapping.
 
-use super::InstanceError;
+use super::{local_only, InstanceError};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -73,6 +73,11 @@ pub(crate) fn retry_after_secs(headers: &HeaderMap) -> Option<u64> {
 }
 
 pub(crate) fn network_error(error: reqwest::Error) -> InstanceError {
+    if let Some(refusal) = local_only::refusal_in(&error) {
+        return InstanceError::HttpRefused {
+            host: refusal.host.clone(),
+        };
+    }
     // reqwest errors name the URL but never headers, so a credential cannot leak through them.
     InstanceError::Network(error.without_url().to_string())
 }

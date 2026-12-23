@@ -18,6 +18,9 @@ pub enum SyncStatus {
     Paused,
     /// The Instance cannot be reached (network error or 5xx); the runner waits and tries again.
     Offline,
+    /// The address is `http://` and its host is outside the user's network now: nothing is sent
+    /// until it is local again.
+    HttpRefused,
     /// The Instance answered 401; nothing runs until the user signs in again.
     SignInRequired,
     /// The signed-in Paperless-AI Instance now reports Companion Mode (its archive is Paperless-ngx):
@@ -69,13 +72,16 @@ impl SyncStatusBoard {
         }
     }
 
-    /// After a sign-in: a pending "Sign-in required" (or the start check's Companion Mode, which
-    /// the next run checks again) no longer holds. Returns whether one did.
+    /// After a sign-in: a pending "Sign-in required" (or a refused `http://` address or the start
+    /// check's Companion Mode, which the next run checks again) no longer holds. Returns whether one did.
     pub fn clear_after_sign_in(&self) -> bool {
         let cleared = {
             let mut current = self.lock();
             let was = *current;
-            let clear = matches!(was, SyncStatus::SignInRequired | SyncStatus::CompanionMode);
+            let clear = matches!(
+                was,
+                SyncStatus::SignInRequired | SyncStatus::CompanionMode | SyncStatus::HttpRefused
+            );
             if clear {
                 *current = SyncStatus::Synchronized;
             }
@@ -130,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn only_sign_in_required_and_companion_mode_are_cleared_by_a_sign_in() {
+    fn only_states_that_depend_on_the_account_are_cleared_by_a_sign_in() {
         let (board, seen) = recording();
         board.set(SyncStatus::Offline);
         assert!(!board.clear_after_sign_in());
@@ -148,9 +154,11 @@ mod tests {
             ]
         );
 
-        board.set(SyncStatus::CompanionMode);
-        assert!(board.clear_after_sign_in());
-        assert_eq!(board.get(), SyncStatus::Synchronized);
+        for status in [SyncStatus::CompanionMode, SyncStatus::HttpRefused] {
+            board.set(status);
+            assert!(board.clear_after_sign_in());
+            assert_eq!(board.get(), SyncStatus::Synchronized);
+        }
     }
 
     #[test]
@@ -162,6 +170,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SyncStatus::Offline).unwrap(),
             "offline"
+        );
+        assert_eq!(
+            serde_json::to_value(SyncStatus::HttpRefused).unwrap(),
+            "httpRefused"
         );
     }
 }

@@ -12,6 +12,7 @@ mod error;
 pub mod fake;
 pub mod http;
 mod kind;
+mod local_only;
 pub mod ngx;
 mod transport;
 mod types;
