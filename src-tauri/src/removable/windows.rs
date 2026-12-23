@@ -140,6 +140,32 @@ struct DevBroadcastVolume {
     dbcv_flags: u16,
 }
 
+/// The drives a `WM_DEVICECHANGE` structure names, one bit per letter; 0 when it describes no
+/// volume or is too short to hold them.
+///
+/// # Safety
+/// `header` must point to a readable structure of at least `dbch_size` bytes that starts with a
+/// `DevBroadcastHdr`.
+#[cfg(target_os = "windows")]
+unsafe fn volume_unitmask(header: *const DevBroadcastHdr) -> u32 {
+    /// Up to the end of the last field read here.
+    const NEEDED: usize =
+        std::mem::offset_of!(DevBroadcastVolume, dbcv_unitmask) + std::mem::size_of::<u32>();
+    if (*header).dbch_devicetype != DBT_DEVTYP_VOLUME || ((*header).dbch_size as usize) < NEEDED {
+        return 0;
+    }
+    (*header.cast::<DevBroadcastVolume>()).dbcv_unitmask
+}
+
+/// The drive letters set in `unitmask` (bit 0 is `A`).
+#[cfg(target_os = "windows")]
+fn drive_letters(unitmask: u32) -> impl Iterator<Item = char> {
+    ('A'..='Z')
+        .enumerate()
+        .filter(move |(bit, _)| unitmask & (1 << bit) != 0)
+        .map(|(_, letter)| letter)
+}
+
 #[cfg(target_os = "windows")]
 pub struct WindowsRemovableMediaMonitor {
     is_running: Arc<AtomicBool>,
@@ -212,33 +238,17 @@ unsafe extern "system" fn window_proc(
             let event_type = wparam as u32;
 
             if event_type == DBT_DEVICEARRIVAL && lparam != 0 {
-                let hdr = lparam as *const DevBroadcastHdr;
-                if (*hdr).dbch_devicetype == DBT_DEVTYP_VOLUME {
-                    let vol = lparam as *const DevBroadcastVolume;
-                    let unitmask = (*vol).dbcv_unitmask;
-                    for bit in 0..26 {
-                        if (unitmask & (1 << bit)) != 0 {
-                            let drive_letter = (b'A' + bit as u8) as char;
-                            if let Some(info) = get_volume_info_for_drive(drive_letter) {
-                                let _ = ctx.tx.blocking_send(VolumeEvent::Arrival(info));
-                            }
-                        }
+                for drive_letter in drive_letters(volume_unitmask(lparam as *const _)) {
+                    if let Some(info) = get_volume_info_for_drive(drive_letter) {
+                        let _ = ctx.tx.blocking_send(VolumeEvent::Arrival(info));
                     }
                 }
             } else if event_type == DBT_DEVICEREMOVECOMPLETE && lparam != 0 {
-                let hdr = lparam as *const DevBroadcastHdr;
-                if (*hdr).dbch_devicetype == DBT_DEVTYP_VOLUME {
-                    let vol = lparam as *const DevBroadcastVolume;
-                    let unitmask = (*vol).dbcv_unitmask;
-                    for bit in 0..26 {
-                        if (unitmask & (1 << bit)) != 0 {
-                            let drive_letter = (b'A' + bit as u8) as char;
-                            let drive_str = format!("{}:\\", drive_letter);
-                            let _ = ctx.tx.blocking_send(VolumeEvent::Removal(
-                                VolumeRemoval::MountPath(drive_str),
-                            ));
-                        }
-                    }
+                for drive_letter in drive_letters(volume_unitmask(lparam as *const _)) {
+                    let drive_str = format!("{}:\\", drive_letter);
+                    let _ = ctx
+                        .tx
+                        .blocking_send(VolumeEvent::Removal(VolumeRemoval::MountPath(drive_str)));
                 }
             }
         }
@@ -306,5 +316,46 @@ fn run_message_loop(tx: Sender<VolumeEvent>, is_running: Arc<AtomicBool>) {
 
         DestroyWindow(hwnd);
         is_running.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    /// What `volume_unitmask` reads from a structure of the given type and claimed size that names
+    /// the drives E and F.
+    fn unitmask(devicetype: u32, size: usize) -> u32 {
+        let volume = DevBroadcastVolume {
+            dbcv_size: size as u32,
+            dbcv_devicetype: devicetype,
+            dbcv_reserved: 0,
+            dbcv_unitmask: 0b11_0000,
+            dbcv_flags: 0,
+        };
+        // SAFETY: the structure is complete, whatever size it claims.
+        unsafe { volume_unitmask((&raw const volume).cast()) }
+    }
+
+    #[test]
+    fn only_a_complete_volume_structure_names_drives() {
+        const DBT_DEVTYP_PORT: u32 = 3;
+        let complete = std::mem::size_of::<DevBroadcastVolume>();
+        let header_only = std::mem::size_of::<DevBroadcastHdr>();
+
+        assert_eq!(unitmask(DBT_DEVTYP_VOLUME, complete), 0b11_0000);
+        assert_eq!(unitmask(DBT_DEVTYP_PORT, complete), 0);
+        for too_small in [0, header_only, header_only + 3] {
+            assert_eq!(unitmask(DBT_DEVTYP_VOLUME, too_small), 0, "{too_small}");
+        }
+    }
+
+    #[test]
+    fn each_bit_is_a_drive_letter() {
+        let letters = |unitmask| drive_letters(unitmask).collect::<String>();
+        assert_eq!(letters(0), "");
+        assert_eq!(letters(0b11_0001), "AEF");
+        // Bits past Z name no drive.
+        assert_eq!(letters(1 << 25 | 1 << 26 | 1 << 31), "Z");
     }
 }
