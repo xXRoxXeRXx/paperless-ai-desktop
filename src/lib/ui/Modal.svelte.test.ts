@@ -4,7 +4,7 @@ import { locale } from "svelte-i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import FolderDialog from "#lib/folders/RemoveFolderDialog.svelte";
 import en from "#lib/i18n/en.json";
-import SignOutDialog from "#lib/settings/SignOutDialog.svelte";
+import SignOutDialog from "#lib/accounts/SignOutDialog.svelte";
 import { DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import UpdateDialog from "#lib/update/UpdateDialog.svelte";
 import { UpdateController } from "../update/update-controller.svelte";

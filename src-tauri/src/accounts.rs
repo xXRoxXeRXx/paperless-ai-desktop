@@ -5,10 +5,12 @@
 //! start (with the app, or when it is added) until [`AccountRuntime::stop`].
 //!
 //! An Account is signed in while the keyring holds its credentials; any number can be. The window
-//! shows one of them so far: the *current* one. An Account that is signed out is loaded too but
-//! sends nothing.
+//! shows all of them, the tray one of them so far: the *current* one. An Account that is signed out
+//! is loaded too but sends nothing.
 
-use crate::account::{self, AccountStatus, AccountSummary, SignInFailure, SignInOutcome};
+use crate::account::{
+    self, AccountEntry, AccountState, AccountStatus, AccountSummary, SignInFailure, SignInOutcome,
+};
 use crate::background::BackgroundWork;
 use crate::credentials::{on_keyring, CredentialError, StoredAccount};
 use crate::db::{self, accounts, accounts::Account, DbError};
@@ -317,6 +319,8 @@ impl AccountRuntime {
 struct Entry {
     account: Account,
     runtime: Option<AccountRuntime>,
+    /// Whether the keyring held its credentials when it was last read.
+    signed_in: bool,
 }
 
 /// The Account of a sign-in, with its credentials saved.
@@ -336,7 +340,8 @@ pub struct Accounts {
     /// The id of the current Account: the one signed in last, or at start the first one that is
     /// signed in.
     current: Arc<Mutex<Option<i64>>>,
-    /// Held while an Account is added, signed in or signed out, so two sign-ins do not add it twice.
+    /// Held while an Account is added, signed in or signed out, so two sign-ins do not add it twice,
+    /// and while the keyring is read, so an older answer does not undo such a change.
     changing: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -354,11 +359,11 @@ impl Accounts {
             current: Arc::default(),
             changing: Arc::default(),
         };
-        accounts.refresh_current().await;
+        accounts.refresh().await;
         Ok(accounts)
     }
 
-    /// Whether `id` is the Account the window shows.
+    /// Whether `id` is the Account the tray shows.
     pub fn is_current(&self, id: i64) -> bool {
         *lock(&self.current) == Some(id)
     }
@@ -368,20 +373,33 @@ impl Accounts {
         self.entry(id)?.runtime
     }
 
-    /// The Account the window shows; `None` when no Account is signed in or its database cannot be
+    /// The Account the tray shows; `None` when no Account is signed in or its database cannot be
     /// opened.
     pub fn current(&self) -> Option<AccountRuntime> {
         self.current_entry()?.runtime
     }
 
-    /// Which Account the window shows, read from the keyring. While the keyring cannot be read, the
-    /// last answer stands. The tray has to follow ([`crate::tray::show_current`]).
-    pub async fn status(&self) -> AccountStatus {
-        self.refresh_current().await;
-        self.last_status()
+    /// Every Account in the order they were added, with its state read from the keyring. While the
+    /// keyring cannot be read, the last answer stands. The tray has to follow
+    /// ([`crate::tray::show_current`]).
+    pub async fn list(&self) -> Vec<AccountEntry> {
+        let _changing = self.changing.lock().await;
+        self.refresh().await;
+        lock(&self.entries)
+            .iter()
+            .map(|entry| AccountEntry {
+                account: AccountSummary::from(&entry.account),
+                state: match (&entry.runtime, entry.signed_in) {
+                    (None, _) => AccountState::Unavailable,
+                    (Some(_), true) => AccountState::SignedIn,
+                    (Some(_), false) => AccountState::SignedOut,
+                },
+                signed_in: entry.signed_in,
+            })
+            .collect()
     }
 
-    /// Which Account the window shows, as last read from the keyring.
+    /// Which Account the tray shows, as last read from the keyring.
     pub fn last_status(&self) -> AccountStatus {
         match self.current_entry() {
             None => AccountStatus::SignedOut,
@@ -395,19 +413,19 @@ impl Accounts {
         }
     }
 
-    /// An Account can read its credentials. When no Account is current, because the keyring was not
-    /// available at start, one becomes current now. Returns whether that happened: then the tray and
-    /// the window have to follow.
-    pub async fn credentials_found(&self) -> bool {
-        // A sign-in in progress makes its Account current itself.
+    /// The Account `id` can read its credentials. Returns whether it counted as signed out so far,
+    /// because the keyring was not available at start: then the tray and the window have to follow.
+    pub async fn credentials_found(&self, id: i64) -> bool {
+        // A sign-in in progress marks its Account itself; the next run asks again.
         let Ok(_changing) = self.changing.try_lock() else {
             return false;
         };
-        if lock(&self.current).is_some() {
+        let signed_in = || self.entry(id).is_some_and(|entry| entry.signed_in);
+        if signed_in() {
             return false;
         }
-        self.refresh_current().await;
-        lock(&self.current).is_some()
+        self.refresh().await;
+        signed_in()
     }
 
     /// At start, in the background: every signed-in Account asks its Instance what it allows and
@@ -471,7 +489,9 @@ impl Accounts {
     /// Signs the Account `id` out: stops its running Synchronization first
     /// ([`SyncEngine::change_credentials`]), then revokes the API Key where possible and removes the
     /// credentials. The Account and its local state stay. Every other Account stays signed in; if
-    /// `id` was the current one, the window then shows the first of them.
+    /// `id` was the current one, the tray then shows the first of them. This may find another Account
+    /// signed in whose credentials could not be read before, so the window has to ask for the list
+    /// again, also after an error.
     pub async fn sign_out(&self, id: i64) -> Result<(), CredentialError> {
         // A sign-in meanwhile would save credentials that this then removes.
         let _changing = self.changing.lock().await;
@@ -486,9 +506,10 @@ impl Accounts {
             None => instance_session::sign_out(&self.shared.credentials, id).await,
         };
         if result.is_ok() {
-            self.replace_current(Some(id), None);
+            // Also when the keyring cannot be read any more.
+            self.update_entry(id, |entry| entry.signed_in = false);
         }
-        self.refresh_current().await;
+        self.refresh().await;
         result
     }
 
@@ -569,6 +590,10 @@ impl Accounts {
                 let (account, replaced) = self.insert(credentials, display_name).await?;
                 (start(account, &self.shared).await, replaced)
             }
+        };
+        let entry = Entry {
+            signed_in: true,
+            ..entry
         };
         let mut entries = lock(&self.entries);
         match entries
@@ -653,31 +678,35 @@ impl Accounts {
         .await
     }
 
-    /// Reads from the keyring whether the current Account is still signed in. When it is not, the
-    /// first Account that is signed in becomes current. One whose database cannot be opened is
-    /// current only while no other is signed in, so it does not hide them. A keyring that is not
-    /// available says nothing about an Account, so the current one stays.
-    async fn refresh_current(&self) {
-        let before = *lock(&self.current);
-        let mut entries: Vec<Entry> = lock(&self.entries).clone();
-        // In the order of preference: those that can be opened, the current one first.
-        entries.sort_by_key(|entry| (entry.runtime.is_none(), Some(entry.account.id) != before));
-        let mut next = None;
+    /// Reads from the keyring which Accounts are signed in. A keyring that is not available says
+    /// nothing about an Account, so its last answer stands. When the current Account is not signed
+    /// in any more, the first one that is becomes current. One whose database cannot be opened is
+    /// current only while no other is signed in, so it does not hide them. The caller holds
+    /// `changing` (or has the only copy).
+    async fn refresh(&self) {
+        let entries: Vec<Entry> = lock(&self.entries).clone();
         for Entry { account, .. } in &entries {
-            let is_current = Some(account.id) == before;
-            if self.signed_in(account).await.unwrap_or(is_current) {
-                next = Some(account.id);
-                break;
+            if let Some(signed_in) = self.signed_in(account).await {
+                self.update_entry(account.id, |entry| entry.signed_in = signed_in);
             }
         }
-        self.replace_current(before, next);
+        let entries = lock(&self.entries);
+        let mut current = lock(&self.current);
+        // In the order of preference: those that can be opened, the current one first.
+        *current = entries
+            .iter()
+            .filter(|entry| entry.signed_in)
+            .map(|entry| (entry.runtime.is_none(), entry.account.id))
+            .min_by_key(|(unavailable, id)| (*unavailable, Some(*id) != *current))
+            .map(|(_, id)| id);
     }
 
-    /// Makes `next` current, unless a sign-in or sign-out has changed it from `before` by now.
-    fn replace_current(&self, before: Option<i64>, next: Option<i64>) {
-        let mut current = lock(&self.current);
-        if *current == before {
-            *current = next;
+    fn update_entry(&self, id: i64, change: impl FnOnce(&mut Entry)) {
+        if let Some(entry) = lock(&self.entries)
+            .iter_mut()
+            .find(|entry| entry.account.id == id)
+        {
+            change(entry);
         }
     }
 
@@ -722,7 +751,11 @@ async fn start(account: Account, shared: &Shared) -> Entry {
             None
         }
     };
-    Entry { account, runtime }
+    Entry {
+        account,
+        runtime,
+        signed_in: false,
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -759,6 +792,21 @@ mod tests {
             instance_url: URL.into(),
             user_id: user_id.into(),
             display_name: format!("User {user_id}"),
+            name: format!("User {user_id}"),
+        }
+    }
+
+    impl Accounts {
+        /// The current Account, read from the keyring.
+        async fn status(&self) -> AccountStatus {
+            self.list().await;
+            self.last_status()
+        }
+
+        /// The state of each Account, in the order they were added.
+        async fn states(&self) -> Vec<AccountState> {
+            let entries = self.list().await;
+            entries.into_iter().map(|entry| entry.state).collect()
         }
     }
 
@@ -994,6 +1042,10 @@ mod tests {
         assert!(accounts.current().is_none());
         assert_eq!(accounts.runtimes().len(), 1);
         assert_eq!(
+            accounts.states().await,
+            [AccountState::SignedOut, AccountState::Unavailable]
+        );
+        assert_eq!(
             app.sign_in(&accounts, "2").await,
             SignInOutcome::Unavailable {
                 account: summary(2, "2")
@@ -1001,8 +1053,10 @@ mod tests {
             "still broken"
         );
 
+        assert!(accounts.list().await[1].signed_in);
         sign_out_current(&accounts).await.unwrap();
         assert!(app.store.load(2).unwrap().is_none());
+        assert!(!accounts.list().await[1].signed_in, "still unavailable");
         assert!(matches!(
             app.sign_in(&accounts, "1").await,
             SignInOutcome::SignedIn { .. }
@@ -1131,6 +1185,8 @@ mod tests {
                 signed_in.push(runtime.session.sync_client().await.is_some());
             }
             assert_eq!(signed_in, [false, true, true]);
+            let (signed_in, signed_out) = (AccountState::SignedIn, AccountState::SignedOut);
+            assert_eq!(accounts.states().await, [signed_out, signed_in, signed_in]);
 
             // The current Account loses its entry while the app runs.
             app.store.delete(2).unwrap();
@@ -1213,9 +1269,11 @@ mod tests {
         assert_eq!(accounts.status().await, signed_in);
         store.locked.store(true, Ordering::SeqCst);
         assert_eq!(accounts.status().await, signed_in, "the last answer stands");
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
         assert!(accounts.is_current(1));
         sign_out_current(&accounts).await.unwrap();
         assert_eq!(accounts.status().await, AccountStatus::SignedOut);
+        assert_eq!(accounts.states().await, [AccountState::SignedOut]);
         quit(accounts).await;
     }
 
@@ -1345,15 +1403,15 @@ mod tests {
             runtime.start_due.load(Ordering::SeqCst)
         })
         .await;
-        assert!(!accounts.credentials_found().await, "still locked");
+        assert!(!accounts.credentials_found(1).await, "still locked");
         assert!(!found.load(Ordering::SeqCst));
 
         store.locked.store(false, Ordering::SeqCst);
         accounts.wake();
         wait_for("finding the credentials", || found.load(Ordering::SeqCst)).await;
-        assert!(accounts.credentials_found().await);
+        assert!(accounts.credentials_found(1).await);
         assert!(accounts.is_current(1));
-        assert!(!accounts.credentials_found().await, "only once");
+        assert!(!accounts.credentials_found(1).await, "only once");
         wait_for("the late start", || {
             !runtime.start_due.load(Ordering::SeqCst)
         })
@@ -1466,7 +1524,7 @@ mod tests {
             let (accounts, runtime) = (accounts.clone(), runtime.clone());
             let reading = tokio::spawn(async move {
                 match read {
-                    0 => drop(accounts.status().await),
+                    0 => drop(accounts.list().await),
                     1 => drop(runtime.session.sync_client().await),
                     _ => drop(accounts.sign_out(1).await),
                 }

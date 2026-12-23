@@ -2,55 +2,26 @@
   import Check from "lucide-svelte/icons/check";
   import CircleX from "lucide-svelte/icons/circle-x";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
-  import LogOut from "lucide-svelte/icons/log-out";
   import Monitor from "lucide-svelte/icons/monitor";
   import Moon from "lucide-svelte/icons/moon";
   import Sun from "lucide-svelte/icons/sun";
-  import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
-  import type { InstanceController } from "../instance/instance-controller.svelte";
-  import type { Account, AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
+  import type { AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
   import type { UpdateController } from "../update/update-controller.svelte";
-  import SignOutDialog from "./SignOutDialog.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, PARALLELISM_OPTIONS, THEME_OPTIONS } from "./preferences";
   import type { SettingsController } from "./settings-controller.svelte";
 
-  let {
-    controller,
-    instance,
-    updates,
-    account,
-    signingOut = false,
-    onSignOut,
-  }: {
-    controller: SettingsController;
-    instance: InstanceController;
-    updates: UpdateController;
-    account: Account;
-    signingOut?: boolean;
-    onSignOut?: () => void;
-  } = $props();
-
-  // The archive mode is read each time the page opens.
-  onMount(() => void instance.load());
-
-  const archiveMode = $derived(instance.info?.archiveMode ?? null);
-
-  const signOut = () => onSignOut?.();
-  const ngxVersion = $derived(instance.info?.kind === "paperlessNgx" ? (instance.info.version ?? "") : null);
+  let { controller, updates }: { controller: SettingsController; updates: UpdateController } = $props();
 
   const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
 
   const segment =
     "relative flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-[0.83rem] font-medium text-muted transition-colors hover:text-fg has-[:checked]:bg-surface has-[:checked]:text-fg has-[:checked]:shadow-xs dark:has-[:checked]:bg-surface-3 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent";
   const group = "grid gap-1 rounded-xl border border-border bg-surface-2 p-1";
-  const row = "grid gap-1 px-4 py-3 sm:grid-cols-[180px_1fr] sm:items-center sm:gap-4";
-  const term = "text-[0.83rem] text-muted";
-  const value = "min-w-0 text-[0.88rem] text-fg";
 </script>
 
-<!-- Settings: the Account, how the app looks, how it synchronizes and how it updates. -->
+<!-- Settings: how the app looks, how it synchronizes and how it updates. -->
 <div data-testid="settings">
   {#if controller.saveFailed}
     <div class="alert alert-danger mb-6" role="alert" data-testid="settings-save-failed">
@@ -59,86 +30,7 @@
     </div>
   {/if}
 
-  <section aria-labelledby="settings-account" data-testid="settings-account">
-    <h2 id="settings-account" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_account")}</h2>
-    <div class="mt-3 rounded-xl border border-border bg-sheet shadow-card">
-      <dl class="divide-y divide-border">
-        <div class={row}>
-          <dt class={term}>{$_("settings_account_user")}</dt>
-          <dd class="{value} flex items-center gap-2.5">
-            <span
-              class="grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-[0.8rem] font-semibold text-accent-text"
-              aria-hidden="true"
-            >
-              {account.displayName.trim().charAt(0).toUpperCase()}
-            </span>
-            <span class="truncate font-medium" data-testid="settings-account-user">{account.displayName}</span>
-          </dd>
-        </div>
-        <div class={row}>
-          <dt class={term}>{$_("settings_account_instance")}</dt>
-          <dd class="{value} truncate font-mono text-[0.83rem]" data-testid="settings-account-instance">
-            {account.instanceUrl}
-          </dd>
-        </div>
-        <div class={row}>
-          <dt class={term}>
-            {$_(account.kind === "paperlessNgx" ? "settings_account_archive" : "settings_account_mode")}
-          </dt>
-          <dd class={value} data-testid="settings-account-mode">
-            {#if !instance.loaded}
-              <span class="text-faint">…</span>
-            {:else if ngxVersion !== null}
-              <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
-                {ngxVersion ? $_("main_kind_ngx", { values: { version: ngxVersion } }) : $_("main_kind_ngx_unknown")}
-              </span>
-            {:else if archiveMode === "builtin"}
-              <span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.75rem] font-medium text-muted">
-                {$_("main_mode_builtin")}
-              </span>
-            {:else}
-              <span class="text-muted">{$_("settings_account_mode_unknown")}</span>
-            {/if}
-          </dd>
-        </div>
-      </dl>
-      {#if instance.info?.kind === "paperlessNgx"}
-        <SwitchRow
-          class="border-t border-border"
-          id="settings-tika"
-          title={$_("settings_tika")}
-          hint={$_("settings_tika_hint")}
-          checked={instance.info.tikaEnabled}
-          onChange={(checked) => instance.setTikaEnabled(checked)}
-        />
-        {#if instance.tikaSaveFailed}
-          <div class="alert alert-danger mx-4 mb-4" role="alert" data-testid="settings-tika-failed">
-            <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <div class="min-w-0 flex-1 font-medium text-fg">{$_("settings_tika_failed")}</div>
-          </div>
-        {/if}
-      {/if}
-      <div class="flex flex-wrap items-center gap-3 rounded-b-xl border-t border-border bg-surface-2/70 px-4 py-3">
-        <p class="hint min-w-0 flex-1 basis-64">{$_("settings_sign_out_hint")}</p>
-        <button
-          class="btn btn-secondary"
-          type="button"
-          disabled={signingOut}
-          onclick={() => controller.requestSignOut(account.kind, signOut)}
-          data-testid="settings-sign-out"
-        >
-          {#if signingOut}
-            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-          {:else}
-            <LogOut class="size-4" aria-hidden="true" />
-          {/if}
-          {$_("main_sign_out")}
-        </button>
-      </div>
-    </div>
-  </section>
-
-  <section class="mt-8" aria-labelledby="settings-appearance">
+  <section aria-labelledby="settings-appearance">
     <h2 id="settings-appearance" class="text-[15px] font-semibold tracking-tight text-fg">
       {$_("settings_appearance")}
     </h2>
@@ -291,7 +183,3 @@
     </div>
   </section>
 </div>
-
-{#if controller.confirmingSignOut}
-  <SignOutDialog onConfirm={() => controller.confirmSignOut(signOut)} onCancel={() => controller.cancelSignOut()} />
-{/if}

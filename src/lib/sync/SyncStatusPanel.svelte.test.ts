@@ -10,6 +10,7 @@ import SyncStatusPanel from "./SyncStatusPanel.svelte";
 
 function renderSignInRequired(instanceKind: InstanceKind) {
   const controller = new SyncStatusController(new FakeDesktopAdapter({ syncStatus: "signInRequired" }));
+  void controller.load();
   return render(SyncStatusPanel, { controller, instanceUrl: "https://paperless.example", instanceKind });
 }
 
@@ -32,6 +33,25 @@ describe("SyncStatusPanel", () => {
       }
     }
     await locale.set("en");
+  });
+
+  it("asks to sign in while signed out, although nothing is wrong with Synchronization", async () => {
+    const controller = new SyncStatusController(new FakeDesktopAdapter());
+    await controller.load();
+    for (const [lang, messages] of [
+      ["de", de],
+      ["en", en],
+    ] as const) {
+      await locale.set(lang);
+      const { unmount } = render(SyncStatusPanel, {
+        controller, instanceUrl: "https://paperless.example", instanceKind: "paperlessAi", signedOut: true,
+      });
+      expect(screen.getByTestId("sync-status-title")).toHaveTextContent(messages.status_sign_in_required);
+      expect(screen.getByTestId("sync-sign-in-required-hint")).toHaveTextContent(messages.status_signed_out_hint);
+      expect(screen.getByRole("button", { name: messages.status_sign_in_again })).toBeInTheDocument();
+      expect(screen.queryByTestId("sync-toggle")).not.toBeInTheDocument();
+      unmount();
+    }
   });
 
   it("never calls the API Token of a Paperless-ngx Account an API key", async () => {

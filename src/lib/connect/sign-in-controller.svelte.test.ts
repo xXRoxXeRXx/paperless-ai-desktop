@@ -44,7 +44,7 @@ describe("SignInController with an API Token", () => {
     controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
     await controller.submit();
     expect(signedIn).toHaveBeenCalledWith(
-      signedInAs({ id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster" }),
+      signedInAs({ id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" }),
     );
     expect(controller.apiToken).toBe("");
   });
@@ -97,9 +97,9 @@ describe("SignInController", () => {
 
     await controller.submit();
 
-    const account = { id: 1, kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
+    const account = { id: 1, kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" };
     expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
-    expect(await fake.getAccount()).toEqual({ kind: "signedIn", account });
+    expect(await fake.listAccounts()).toEqual([{ account, state: "signedIn", signedIn: true }]);
     expect(fake.deviceNames).toEqual(["Paperless-AI Desktop (fake-pc)"]);
     expect(controller.password).toBe("");
     expect(controller.failure).toBeNull();
@@ -135,7 +135,7 @@ describe("SignInController", () => {
 
     controller.code = "123456";
     await controller.submit();
-    expect(signedIn).toHaveBeenCalledWith(signedInAs({ id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob", name: "bob" }));
     expect(fake.deviceNames).toHaveLength(3);
   });
 
@@ -224,7 +224,7 @@ describe("SignInController", () => {
     expect(controller.busy).toBe(true);
     expect(controller.canSubmitPassword).toBe(false);
     controller.cancel();
-    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" } });
+    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" } });
     await pending;
 
     expect(controller.busy).toBe(false);
@@ -256,8 +256,8 @@ describe("SignInController", () => {
 
     await controller.submit();
 
-    expect(signedIn).toHaveBeenCalledWith(signedInAs({ id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
-    expect(await fake.getAccount()).toMatchObject({ account: { userId: "2" } });
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob", name: "bob" }));
+    expect(await fake.listAccounts()).toMatchObject([{ account: { userId: "2" } }]);
     expect(controller.apiKey).toBe("");
   });
 
@@ -295,7 +295,7 @@ describe("SignInController", () => {
 
     expect(signedIn).toHaveBeenCalledWith({
       kind: "unavailable",
-      account: { id: 1, kind: "paperlessAi", instanceUrl: "https://broken.example", userId: "1", displayName: "Anna" },
+      account: { id: 1, kind: "paperlessAi", instanceUrl: "https://broken.example", userId: "1", displayName: "Anna", name: "Anna" },
     });
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
@@ -330,7 +330,7 @@ describe("SignInController and the checked Instance", () => {
     await controller.submit();
     expect(controller.busy).toBe(false);
     expect(signedIn).not.toHaveBeenCalled();
-    expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
+    expect(await fake.listAccounts()).toEqual([]);
   });
 
   it("leaves the code step when the checked address changes or is discarded", async () => {
@@ -381,7 +381,7 @@ describe("SignInController and the checked Instance", () => {
 
     const pending = controller.submit();
     controller.setInstance(checked("https://other.example"));
-    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" } });
+    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" } });
     await pending;
 
     expect(controller.busy).toBe(false);

@@ -3,34 +3,35 @@
   import LogIn from "lucide-svelte/icons/log-in";
   import Pause from "lucide-svelte/icons/pause";
   import Play from "lucide-svelte/icons/play";
-  import { onMount } from "svelte";
+  import Plus from "lucide-svelte/icons/plus";
   import { _, locale } from "svelte-i18n";
   import type { InstanceKind } from "../tauri/desktop-adapter";
-  import { formatRate, instanceHost, type SyncStatusController } from "./sync-status-controller.svelte";
+  import { formatRate, instanceHost, type StatusView, type SyncStatusController } from "./sync-status-controller.svelte";
 
   let {
     controller,
     instanceUrl,
     instanceKind,
+    signedOut = false,
     onSignInAgain,
+    onAddAccount,
   }: {
     controller: SyncStatusController;
     instanceUrl: string;
     instanceKind: InstanceKind;
+    /** The Account has no credentials: nothing runs, whatever the backend reported last. */
+    signedOut?: boolean;
     onSignInAgain?: () => void;
+    onAddAccount?: () => void;
   } = $props();
 
-  onMount(() => {
-    void controller.load();
-    return controller.watch();
-  });
-
-  const view = $derived(controller.view);
+  const view = $derived<StatusView>(signedOut ? { kind: "signInRequired" } : controller.view);
   const host = $derived(instanceHost(instanceUrl));
   /** A Paperless-AI Instance refused this device's API Key, a Paperless-ngx Instance the user's API Token. */
-  const signInRequiredHint = $derived(
-    instanceKind === "paperlessNgx" ? "status_sign_in_required_hint_ngx" : "status_sign_in_required_hint",
-  );
+  const signInRequiredHint = $derived.by(() => {
+    if (signedOut) return "status_signed_out_hint";
+    return instanceKind === "paperlessNgx" ? "status_sign_in_required_hint_ngx" : "status_sign_in_required_hint";
+  });
 
   /** Dot and text colour per state (tokens --success, --info, --warn, --danger). */
   const TONE: Record<string, { dot: string; text: string }> = {
@@ -122,11 +123,11 @@
     <button
       class="btn btn-primary shrink-0"
       type="button"
-      onclick={() => onSignInAgain?.()}
-      data-testid="sync-sign-in-to-ngx"
+      onclick={() => onAddAccount?.()}
+      data-testid="sync-add-ngx"
     >
-      <LogIn class="size-4" aria-hidden="true" />
-      {$_("status_companion_mode_sign_in")}
+      <Plus class="size-4" aria-hidden="true" />
+      {$_("status_companion_mode_add")}
     </button>
   {:else if view.kind !== "loading"}
     <button

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import type { FailedSynchronization } from "../tauri/desktop-adapter";
@@ -136,10 +136,16 @@ describe("helpers", () => {
   });
 });
 
+/** The section only shows the list; the Account's session loads it. */
+function loading(controller: ProblemsController): ProblemsController {
+  void controller.load();
+  return controller;
+}
+
 describe("ProblemsSection", () => {
   it("lists file name, Watched Folder, reason and time", async () => {
     await locale.set("en");
-    render(ProblemsSection, { controller: new ProblemsController(demo()) });
+    render(ProblemsSection, { controller: loading(new ProblemsController(demo())) });
     const rows = await screen.findAllByTestId("failed-synchronization");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByTestId("failed-file-name")).toHaveTextContent("Mietvertrag-2026.docx");
@@ -168,7 +174,7 @@ describe("ProblemsSection", () => {
     ] as const) {
       await locale.set(lang);
       const { unmount } = render(ProblemsSection, {
-        controller: new ProblemsController(new FakeDesktopAdapter({ failedSynchronizations: items })),
+        controller: loading(new ProblemsController(new FakeDesktopAdapter({ failedSynchronizations: items }))),
       });
       const rows = await screen.findAllByTestId("failed-synchronization");
       const reasons = rows.map((row) => within(row).getByTestId("failed-reason"));
@@ -185,7 +191,7 @@ describe("ProblemsSection", () => {
 
   it("is hidden when nothing failed", async () => {
     await locale.set("en");
-    const controller = new ProblemsController(new FakeDesktopAdapter());
+    const controller = loading(new ProblemsController(new FakeDesktopAdapter()));
     render(ProblemsSection, { controller });
     await tick();
     expect(controller.loaded).toBe(true);
@@ -195,7 +201,9 @@ describe("ProblemsSection", () => {
   it("retries one, then the section disappears after Retry all", async () => {
     await locale.set("en");
     const fake = demo();
-    render(ProblemsSection, { controller: new ProblemsController(fake) });
+    const controller = loading(new ProblemsController(fake));
+    onTestFinished(controller.watch());
+    render(ProblemsSection, { controller });
     await fireEvent.click(await screen.findByRole("button", { name: "Retry Mietvertrag-2026.docx" }));
     expect(await screen.findAllByTestId("failed-synchronization")).toHaveLength(1);
     // One left: no "Retry all".
@@ -217,7 +225,7 @@ describe("ProblemsSection", () => {
       missingFiles: [102],
     });
     const reveal = vi.spyOn(fake, "revealLocalFile");
-    render(ProblemsSection, { controller: new ProblemsController(fake) });
+    render(ProblemsSection, { controller: loading(new ProblemsController(fake)) });
     expect(await screen.findByRole("heading", { name: new RegExp(de.problems_title) })).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Mietvertrag-2026.docx im Ordner zeigen" }));
     expect(reveal).toHaveBeenCalledWith(101);

@@ -82,7 +82,7 @@ pub fn run() {
             commands::get_app_version,
             commands::check_instance,
             commands::default_device_name,
-            commands::get_account,
+            commands::list_accounts,
             commands::sign_in,
             commands::sign_in_with_code,
             commands::sign_in_with_api_key,
@@ -125,9 +125,9 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
         AccountEvent::CredentialsFound => {
             let (app, accounts) = (app.clone(), accounts.inner().clone());
             tauri::async_runtime::spawn(async move {
-                if accounts.credentials_found().await {
+                if accounts.credentials_found(id).await {
                     tray::show_current(&app);
-                    let _ = app.emit(commands::ACCOUNT_CHANGED, ());
+                    let _ = app.emit(commands::ACCOUNTS_CHANGED, ());
                 }
             });
         }

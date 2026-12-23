@@ -6,7 +6,6 @@ import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { UpdateController } from "../update/update-controller.svelte";
-import { InstanceController } from "../instance/instance-controller.svelte";
 import { applyAppearance, DEFAULT_PREFERENCES, effectiveTheme, PARALLELISM_OPTIONS } from "./preferences";
 import SettingsView from "./SettingsView.svelte";
 import { SettingsController, uiLocaleFor } from "./settings-controller.svelte";
@@ -33,34 +32,6 @@ const root = () => document.createElement("html");
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-describe("sign-out confirmation", () => {
-  it("signs out of Paperless-AI at once", () => {
-    const controller = new SettingsController(new FakeDesktopAdapter(), root());
-    const signOut = vi.fn();
-    controller.requestSignOut("paperlessAi", signOut);
-    expect(signOut).toHaveBeenCalledOnce();
-    expect(controller.confirmingSignOut).toBe(false);
-  });
-
-  it("asks before signing out of Paperless-ngx, whose API Token stays valid", () => {
-    const controller = new SettingsController(new FakeDesktopAdapter(), root());
-    const signOut = vi.fn();
-    controller.requestSignOut("paperlessNgx", signOut);
-    expect(controller.confirmingSignOut).toBe(true);
-    expect(signOut).not.toHaveBeenCalled();
-
-    controller.cancelSignOut();
-    expect(controller.confirmingSignOut).toBe(false);
-    controller.confirmSignOut(signOut);
-    expect(signOut).not.toHaveBeenCalled();
-
-    controller.requestSignOut("paperlessNgx", signOut);
-    controller.confirmSignOut(signOut);
-    expect(signOut).toHaveBeenCalledOnce();
-    expect(controller.confirmingSignOut).toBe(false);
-  });
 });
 
 describe("parallelism options", () => {
@@ -198,10 +169,8 @@ describe("SettingsView", () => {
     const element = root();
     const controller = new SettingsController(fake, element);
     await controller.load();
-    const instance = new InstanceController(fake);
-    const account = { id: 1, kind: "paperlessAi" as const, instanceUrl: "https://paperless.example", userId: "1", displayName: "Anna" };
     const updates = new UpdateController(fake);
-    render(SettingsView, { controller, instance, updates, account });
+    render(SettingsView, { controller, updates });
     return { element, controller };
   }
 

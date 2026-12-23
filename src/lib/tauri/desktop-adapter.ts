@@ -29,7 +29,7 @@ export type InstanceCheck =
   | { kind: "httpRefused" }
   | { kind: "notFound" };
 
-/** The signed-in Account (Rust `AccountSummary`). */
+/** An Account (Rust `AccountSummary`). */
 export interface Account {
   /** The Account's id in the app; ids are never reused. */
   id: number;
@@ -39,14 +39,24 @@ export interface Account {
   userId: string;
   /** The display name, or the username when the Account has none. */
   displayName: string;
+  /** The Account Name. */
+  name: string;
 }
 
-/** The Account the app starts with (Rust `AccountStatus`). */
-export type AccountStatus =
-  | { kind: "signedOut" }
-  | { kind: "signedIn"; account: Account }
-  /** Signed in, but the Account's database cannot be opened; the log says why. */
-  | { kind: "unavailable"; account: Account };
+/**
+ * Whether an Account can synchronize (Rust `AccountState`). `signedOut`: the keyring holds no
+ * credentials for it; its Watched Folders and history stay. `unavailable`: its database cannot be
+ * opened; the log says why.
+ */
+export type AccountState = "signedIn" | "signedOut" | "unavailable";
+
+/** One entry of the Account list (Rust `AccountEntry`). */
+export interface AccountEntry {
+  account: Account;
+  state: AccountState;
+  /** There are credentials for it; says so also for an `unavailable` Account. */
+  signedIn: boolean;
+}
 
 /** Why a sign-in step failed (Rust `SignInFailure`). */
 export type SignInFailure =
@@ -306,8 +316,8 @@ export interface AccountPort {
   checkInstance(url: string): Promise<InstanceCheck>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
   getDefaultDeviceName(): Promise<string>;
-  /** The Account in the OS keyring and whether its database could be opened. */
-  getAccount(): Promise<AccountStatus>;
+  /** Every Account in the order they were added. */
+  listAccounts(): Promise<AccountEntry[]>;
   /** Signs in with username and password; saves the issued API Key on success. */
   signIn(request: PasswordSignIn): Promise<SignInOutcome>;
   /** The second step for Accounts with two-factor authentication. */
@@ -325,10 +335,10 @@ export interface AccountPort {
    */
   signOut(accountId: number): Promise<void>;
   /**
-   * Calls `handler` when `getAccount` answers another Account without the user signing in or out:
-   * the keyring was locked at start and can be read now. Resolves to a function that stops it.
+   * Calls `handler` when `listAccounts` may answer something else: the keyring was locked at start
+   * and can be read now, which a sign-out of any Account can bring about, too. Resolves to a function that stops it.
    */
-  onAccountChanged(handler: () => void): Promise<() => void>;
+  onAccountsChanged(handler: () => void): Promise<() => void>;
 }
 
 /** Watched Folders and their Exclusion Patterns. */
@@ -451,16 +461,16 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<string>("default_device_name");
   }
 
-  getAccount(): Promise<AccountStatus> {
-    return invoke<AccountStatus>("get_account");
+  listAccounts(): Promise<AccountEntry[]> {
+    return invoke<AccountEntry[]>("list_accounts");
   }
 
   signOut(accountId: number): Promise<void> {
     return invoke<void>("sign_out", { accountId });
   }
 
-  onAccountChanged(handler: () => void): Promise<() => void> {
-    return listen("account-changed", () => handler());
+  onAccountsChanged(handler: () => void): Promise<() => void> {
+    return listen("accounts-changed", () => handler());
   }
 
   forAccount(accountId: number): AccountPorts {

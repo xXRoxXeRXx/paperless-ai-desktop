@@ -64,6 +64,14 @@ export class ConnectController {
     this.#setResult(null);
   }
 
+  /** Starts afresh for another sign-in. The address of a known Account is checked at once. */
+  open(url = ""): void {
+    this.setUrl("");
+    if (url === "") return;
+    this.setUrl(url);
+    void this.check();
+  }
+
   async check(): Promise<void> {
     if (!this.canCheck) return;
     const request = ++this.#request;

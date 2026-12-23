@@ -99,8 +99,12 @@ export class WatchedFoldersController {
   /** Counts list reads and saved changes: a list read before a later one is out of date. */
   #generation = 0;
 
-  constructor(adapter: WatchedFoldersControllerPorts) {
+  readonly #onFilesForgotten: () => void;
+
+  /** `onFilesForgotten` runs after Local Files of a folder were forgotten (its problems go, too). */
+  constructor(adapter: WatchedFoldersControllerPorts, onFilesForgotten: () => void = () => {}) {
     this.#adapter = adapter;
+    this.#onFilesForgotten = onFilesForgotten;
   }
 
   /**
@@ -170,6 +174,7 @@ export class WatchedFoldersController {
       this.#generation += 1;
       this.folders = this.folders.filter((candidate) => candidate.id !== folder.id);
       this.removalCandidate = null;
+      this.#onFilesForgotten();
       await this.load();
     } catch {
       this.removalCandidate = null;
@@ -231,7 +236,9 @@ export class WatchedFoldersController {
       this.savingPatterns = false;
     }
     // Excluded Local Files were forgotten: the counts changed.
-    if (saved) await this.load();
+    if (!saved) return;
+    this.#onFilesForgotten();
+    await this.load();
   }
 
   dismissProblem(): void {

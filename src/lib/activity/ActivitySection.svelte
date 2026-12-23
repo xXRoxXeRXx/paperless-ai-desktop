@@ -42,7 +42,7 @@
   }
 </script>
 
-<section class="mt-8" aria-labelledby="activity-title" data-testid="activity">
+<section aria-labelledby="activity-title" data-testid="activity">
   <div class="flex items-baseline justify-between gap-3">
     <h2 id="activity-title" class="text-[15px] font-semibold tracking-tight text-fg">{$_("activity_title")}</h2>
     {#if controller.items.length > 0}

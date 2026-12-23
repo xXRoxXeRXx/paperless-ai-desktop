@@ -54,24 +54,27 @@ describe("FakeDesktopAdapter", () => {
     await expect(fake.signInWithCode({ ...base, ticket, code: EXPIRING_CODE })).resolves.toMatchObject({
       reason: "ticketExpired",
     });
-    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(fake.listAccounts()).resolves.toEqual([]);
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
-      kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+      kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna" },
     });
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { displayName: "Anna" } });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedIn", account: { displayName: "Anna" } }]);
 
     await fake.signOut();
-    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedOut" }]);
     const other = await fake.signInWithApiKey({ url: base.url, apiKey: "pai_demo_bob" });
     expect(other.kind).toBe("signedIn");
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { userId: "2" } });
+    await expect(fake.listAccounts()).resolves.toMatchObject([
+      { state: "signedOut", account: { userId: "1" } },
+      { state: "signedIn", account: { userId: "2" } },
+    ]);
   });
 
   it("answers unavailable for an Account whose database cannot be opened", async () => {
     const fake = new FakeDesktopAdapter();
     const outcome = await fake.signInWithApiKey({ url: "https://broken.example", apiKey: "pai_demo_anna" });
     expect(outcome).toMatchObject({ kind: "unavailable", account: { userId: "1" } });
-    await expect(fake.getAccount()).resolves.toEqual(outcome);
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "unavailable", account: { userId: "1" } }]);
   });
 
   it("names the Paperless-ngx server behind each demo address", () => {
@@ -262,12 +265,12 @@ describe("TauriDesktopAdapter", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
-  it("listens for the backend's account-changed event", async () => {
+  it("listens for the backend's accounts-changed event", async () => {
     tauri.listen.mockResolvedValue(vi.fn());
     const handler = vi.fn();
-    await new TauriDesktopAdapter().onAccountChanged(handler);
-    expect(tauri.listen).toHaveBeenCalledWith("account-changed", expect.any(Function));
-    tauri.listen.mock.calls[0][1]({ event: "account-changed", id: 1, payload: null });
+    await new TauriDesktopAdapter().onAccountsChanged(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("accounts-changed", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "accounts-changed", id: 1, payload: null });
     expect(handler).toHaveBeenCalledOnce();
   });
 
@@ -367,16 +370,16 @@ describe("TauriDesktopAdapter", () => {
     await expect(fake.signInWithApiToken({ url: "https://badhost.example", apiToken: "ngx_demo_anna" })).resolves.toEqual({
       kind: "failed", reason: "hostNotAllowed", message: "badhost.example",
     });
-    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(fake.listAccounts()).resolves.toEqual([]);
 
     await expect(fake.signInWithApiToken({ url: "ngx2.example/", apiToken: " ngx_demo_anna " })).resolves.toEqual({
       kind: "signedIn",
-      account: { id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster" },
+      account: { id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" },
     });
     await expect(fake.getInstanceInfo()).resolves.toEqual({
       kind: "paperlessNgx", archiveMode: null, version: "2.16.3", tikaEnabled: false,
     });
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { kind: "paperlessNgx", userId: "3" } });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedIn", account: { kind: "paperlessNgx", userId: "3" } }]);
   });
 
   it("lists, retries and reveals Failed Synchronizations through commands", async () => {
@@ -504,11 +507,11 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
   });
 
-  it("reads the Account and the device name", async () => {
+  it("lists the Accounts and reads the device name", async () => {
     const adapter = new TauriDesktopAdapter();
-    tauri.invoke.mockResolvedValue({ kind: "signedOut" });
-    await expect(adapter.getAccount()).resolves.toEqual({ kind: "signedOut" });
-    expect(tauri.invoke).toHaveBeenCalledWith("get_account");
+    tauri.invoke.mockResolvedValue([]);
+    await expect(adapter.listAccounts()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_accounts");
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.signOut(4);
     expect(tauri.invoke).toHaveBeenCalledWith("sign_out", { accountId: 4 });

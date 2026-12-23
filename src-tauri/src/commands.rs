@@ -1,6 +1,6 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
-use crate::account::{self, AccountStatus, Credentials, SignInFailure, SignInOutcome};
+use crate::account::{self, AccountEntry, Credentials, SignInFailure, SignInOutcome};
 use crate::accounts::{AccountRuntime, Accounts};
 use crate::credentials::StoredAccount;
 use crate::db;
@@ -19,14 +19,14 @@ use crate::watched_folders::{
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// The app database as Tauri state (the Account databases belong to [`Accounts`]).
 pub struct AppDatabase(pub SqlitePool);
 
-/// The frontend event that tells the window to ask for the Account again: the keyring was not
-/// available at start, and now an Account is signed in.
-pub const ACCOUNT_CHANGED: &str = "account-changed";
+/// The frontend event that tells the window to ask for the Accounts again: credentials the keyring
+/// did not give out at start can be read now, or an Account was signed out.
+pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
 
 /// The Account a command names. An unknown id is an error, never a fallback to another Account.
 fn account(app: &AppHandle, id: i64) -> Result<AccountRuntime, String> {
@@ -53,14 +53,14 @@ pub fn default_device_name() -> String {
     account::this_device_name()
 }
 
-/// Which Account is signed in and whether its database could be opened. While the keyring cannot be
-/// read, the last answer stands.
+/// Every Account in the order they were added, with whether it is signed in and its database could be
+/// opened. While the keyring cannot be read, the last answer stands.
 #[tauri::command]
-pub async fn get_account(app: AppHandle) -> AccountStatus {
-    let status = app.state::<Accounts>().inner().clone().status().await;
+pub async fn list_accounts(app: AppHandle) -> Vec<AccountEntry> {
+    let entries = app.state::<Accounts>().inner().clone().list().await;
     // The keyring may have become readable since the tray was last told.
     crate::tray::show_current(&app);
-    status
+    entries
 }
 
 /// Every Watched Folder with its path and the number of Local Files per state.
@@ -371,6 +371,8 @@ pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
     let accounts = app.state::<Accounts>().inner().clone();
     let result = accounts.sign_out(account_id).await;
     crate::tray::show_current(&app);
+    // Reading the keyring may have found another Account signed in.
+    let _ = app.emit(ACCOUNTS_CHANGED, ());
     result.map_err(|error| error.to_string())
 }
 

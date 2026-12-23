@@ -9,12 +9,15 @@ export type ProblemsError =
   | { kind: "revealFailed"; fileName: string; message: string };
 
 /** The desktop adapter ports ProblemsController uses. */
-export type ProblemsControllerPorts = ProblemsPort & Pick<SyncPort, "onSyncStatusChanged">;
+export type ProblemsControllerPorts = ProblemsPort & Pick<SyncPort, "onSyncStatusChanged" | "onSyncProgress">;
+
+/** How long to wait during a run before reading the list again: many files can finish in a second. */
+export const PROGRESS_RELOAD_MS = 2000;
 
 /**
  * The Problems view: the Failed Synchronizations, retrying one or all, and showing a Local File
- * in the file manager. Reloads whenever the overall Synchronization state changes, so new
- * failures show up after a run.
+ * in the file manager. Reloads whenever the overall Synchronization state changes and now and then
+ * during a run, so new failures show up.
  */
 export class ProblemsController {
   items = $state<FailedSynchronization[]>([]);
@@ -26,6 +29,8 @@ export class ProblemsController {
 
   readonly #adapter: ProblemsControllerPorts;
   readonly #onRetried: () => void;
+  /** Counts list reads: only the answer of the latest one counts. */
+  #generation = 0;
 
   /** `onRetried` runs after files went back to the queue (e.g. to refresh the folder counts). */
   constructor(adapter: ProblemsControllerPorts, onRetried: () => void = () => {}) {
@@ -34,19 +39,38 @@ export class ProblemsController {
   }
 
   async load(): Promise<void> {
+    const generation = ++this.#generation;
     try {
-      this.items = await this.#adapter.listFailedSynchronizations();
+      const items = await this.#adapter.listFailedSynchronizations();
+      if (generation !== this.#generation) return;
+      this.items = items;
       if (this.error?.kind === "loadFailed") this.error = null;
     } catch {
-      this.error = { kind: "loadFailed" };
+      if (generation === this.#generation) this.error = { kind: "loadFailed" };
     } finally {
       this.loaded = true;
     }
   }
 
-  /** Reloads on each change of the overall state. Returns a function that stops it. */
+  /**
+   * Reloads on each change of the overall state, and during a run at most every
+   * `PROGRESS_RELOAD_MS`. Returns a function that stops it.
+   */
   watch(): () => void {
-    return subscribeAll([this.#adapter.onSyncStatusChanged(() => void this.load())]);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const stop = subscribeAll([
+      this.#adapter.onSyncStatusChanged(() => void this.load()),
+      this.#adapter.onSyncProgress(() => {
+        timer ??= setTimeout(() => {
+          timer = null;
+          void this.load();
+        }, PROGRESS_RELOAD_MS);
+      }),
+    ]);
+    return () => {
+      stop();
+      if (timer !== null) clearTimeout(timer);
+    };
   }
 
   isRetrying(id: number): boolean {

@@ -1,4 +1,4 @@
-import { cleanup as cleanupDom, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { get } from "svelte/store";
 import { locale } from "svelte-i18n";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +6,6 @@ import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import cargoToml from "../../../src-tauri/Cargo.toml?raw";
 import packageJson from "../../../package.json?raw";
-import type { Account } from "../tauri/desktop-adapter";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import {
   AboutController,
@@ -16,13 +15,11 @@ import {
   loadLicenseList,
   REPOSITORY_URL,
 } from "./about-controller.svelte";
-import { InstanceController } from "../instance/instance-controller.svelte";
 import { UpdateController } from "../update/update-controller.svelte";
 import InfoView from "./InfoView.svelte";
+import { LogsController } from "./logs-controller.svelte";
 import SettingsView from "./SettingsView.svelte";
 import { SettingsController } from "./settings-controller.svelte";
-
-const ACCOUNT: Account = { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example/ai", userId: "7", displayName: "Anna Schmidt" };
 
 const LICENSES: LicenseList = {
   rust: [
@@ -39,7 +36,7 @@ async function storeLanguage(fake: FakeDesktopAdapter, language: "de" | "en") {
 }
 
 function signedInFake(initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {}) {
-  return new FakeDesktopAdapter({ appVersion: "0.1.0", archiveMode: "builtin", instanceVersion: "4.9.2", ...initial });
+  return new FakeDesktopAdapter({ appVersion: "0.1.0", ...initial });
 }
 
 describe("AboutController", () => {
@@ -143,127 +140,20 @@ describe("generated licence list", () => {
   });
 });
 
-describe("Settings account and Info", () => {
-  async function renderWith(
-    fake: FakeDesktopAdapter,
-    licenses: LicenseList = LICENSES,
-    signingOut = false,
-    account: Account = ACCOUNT,
-  ) {
+describe("Settings and Info", () => {
+  async function renderSettings(fake: FakeDesktopAdapter) {
     // The stored language wins over the locale set before rendering.
     await storeLanguage(fake, get(locale) === "de" ? "de" : "en");
     const controller = new SettingsController(fake, document.createElement("html"));
     await controller.load();
-    const instance = new InstanceController(fake);
-    const onSignOut = vi.fn();
-    const updates = new UpdateController(fake);
-    render(SettingsView, { controller, instance, updates, account, signingOut, onSignOut });
-    return { instance, onSignOut };
+    render(SettingsView, { controller, updates: new UpdateController(fake) });
   }
 
   function renderInfo(fake: FakeDesktopAdapter, licenses: LicenseList = LICENSES) {
-    render(InfoView, { about: new AboutController(fake, async () => licenses), instance: new InstanceController(fake) });
+    render(InfoView, { about: new AboutController(fake, async () => licenses), logs: new LogsController(fake) });
   }
 
-  it("shows the Account with Instance, archive mode and user, and signs out", async () => {
-    await locale.set("en");
-    const { onSignOut } = await renderWith(signedInFake({ archiveMode: "builtin" }));
-    const account = within(screen.getByTestId("settings-account"));
-    expect(account.getByRole("heading", { name: en.settings_account })).toBeInTheDocument();
-    expect(account.getByTestId("settings-account-user")).toHaveTextContent("Anna Schmidt");
-    expect(account.getByTestId("settings-account-instance")).toHaveTextContent("https://paperless.example/ai");
-    expect(await account.findByText(en.main_mode_builtin)).toBeInTheDocument();
-    expect(account.getByText(en.settings_sign_out_hint)).toBeInTheDocument();
-
-    await fireEvent.click(account.getByRole("button", { name: en.main_sign_out }));
-    expect(onSignOut).toHaveBeenCalledOnce();
-  });
-
-  it("names Paperless-ngx with its version instead of an archive mode", async () => {
-    await locale.set("en");
-    const ngx: Account = { ...ACCOUNT, kind: "paperlessNgx", instanceUrl: "https://ngx3.example" };
-    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" });
-    await renderWith(fake, LICENSES, false, ngx);
-    expect(await screen.findByText("Paperless-ngx 3.5.1")).toBeInTheDocument();
-    expect(screen.getByText(en.settings_account_archive)).toBeInTheDocument();
-    expect(screen.queryByText(en.settings_account_mode)).toBeNull();
-    cleanupDom();
-
-    await locale.set("de");
-    await renderWith(signedInFake(), LICENSES, false, ACCOUNT);
-    expect(await screen.findByText(de.main_mode_builtin)).toBeInTheDocument();
-    expect(screen.getByText(de.settings_account_mode)).toBeInTheDocument();
-    expect(screen.queryByText(de.settings_account_archive)).toBeNull();
-  });
-
-  it("offers the Tika setting for Paperless-ngx only", async () => {
-    await locale.set("en");
-    const fake = signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "3.5.1" });
-    await renderWith(fake);
-
-    const tika = await screen.findByRole("switch", { name: en.settings_tika });
-    expect(tika).not.toBeChecked();
-    expect(screen.getByText(en.settings_tika_hint)).toBeInTheDocument();
-    await fireEvent.click(tika);
-    await waitFor(async () => expect((await fake.getInstanceInfo()).tikaEnabled).toBe(true));
-    expect(tika).toBeChecked();
-  });
-
-  it("does not offer the Tika setting for Paperless-AI, and names it in German", async () => {
-    await locale.set("en");
-    await renderWith(signedInFake());
-    expect(await screen.findByText(en.main_mode_builtin)).toBeInTheDocument();
-    expect(screen.queryByRole("switch", { name: en.settings_tika })).toBeNull();
-    cleanupDom();
-
-    await locale.set("de");
-    await renderWith(signedInFake({ instanceKind: "paperlessNgx", archiveMode: null, instanceVersion: "2.16.3" }));
-    expect(await screen.findByRole("switch", { name: de.settings_tika })).toBeInTheDocument();
-  });
-
-  it("says when the archive mode is not known yet, in German", async () => {
-    await locale.set("de");
-    await renderWith(signedInFake({ archiveMode: null }));
-    expect(await screen.findByText(de.settings_account_mode_unknown)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: de.settings_account })).toBeInTheDocument();
-  });
-
-  it("asks before signing out of Paperless-ngx and says the token stays valid", async () => {
-    await locale.set("en");
-    const ngx: Account = { ...ACCOUNT, kind: "paperlessNgx", instanceUrl: "https://ngx3.example" };
-    const { onSignOut } = await renderWith(signedInFake(), LICENSES, false, ngx);
-
-    await fireEvent.click(screen.getByTestId("settings-sign-out"));
-    const dialog = screen.getByRole("alertdialog", { name: en.sign_out_ngx_title });
-    expect(dialog).toHaveTextContent(en.sign_out_ngx_text);
-    expect(within(dialog).getByRole("button", { name: en.sign_out_ngx_cancel })).toHaveFocus();
-    expect(onSignOut).not.toHaveBeenCalled();
-
-    await fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(onSignOut).not.toHaveBeenCalled();
-
-    await fireEvent.click(screen.getByTestId("settings-sign-out"));
-    await fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: en.main_sign_out }));
-    expect(onSignOut).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-  });
-
-  it("names the token in German", async () => {
-    await locale.set("de");
-    const ngx: Account = { ...ACCOUNT, kind: "paperlessNgx" };
-    await renderWith(signedInFake(), LICENSES, false, ngx);
-    await fireEvent.click(screen.getByTestId("settings-sign-out"));
-    expect(screen.getByRole("alertdialog")).toHaveTextContent(de.sign_out_ngx_text);
-  });
-
-  it("disables sign out while it runs", async () => {
-    await locale.set("en");
-    await renderWith(signedInFake(), LICENSES, true);
-    expect(screen.getByTestId("settings-sign-out")).toBeDisabled();
-  });
-
-  it("shows both versions, opens the repository and the licences", async () => {
+  it("shows the version, opens the repository and the licences", async () => {
     await locale.set("en");
     const fake = signedInFake();
     const openRepository = vi.spyOn(fake, "openRepository");
@@ -271,7 +161,6 @@ describe("Settings account and Info", () => {
     const about = within(screen.getByTestId("settings-about"));
     expect(about.getByRole("heading", { name: en.app_name })).toBeInTheDocument();
     await waitFor(() => expect(about.getByTestId("settings-app-version")).toHaveTextContent("0.1.0"));
-    expect(about.getByTestId("settings-instance-version")).toHaveTextContent("4.9.2");
     expect(about.getByText(en.settings_about_license_value)).toBeInTheDocument();
 
     await fireEvent.click(about.getByRole("button", { name: /github\.com\/xXRoxXeRXx\/paperless-ai-desktop/ }));
@@ -293,20 +182,36 @@ describe("Settings account and Info", () => {
     expect(about.queryByTestId("settings-licenses")).not.toBeInTheDocument();
   });
 
-  it("shows unknown versions and a failed repository opening in German", async () => {
+  it("shows an unknown version and a failed repository opening in German", async () => {
     await locale.set("de");
-    const fake = signedInFake({ instanceVersion: null });
+    const fake = signedInFake();
+    fake.failAlways("getAppVersion");
     fake.failAlways("openRepository", "no browser");
     renderInfo(fake);
-    await waitFor(() => expect(screen.getByTestId("settings-instance-version")).toHaveTextContent(de.settings_about_unknown));
+    await waitFor(() => expect(screen.getByTestId("settings-app-version")).toHaveTextContent(de.settings_about_unknown));
     await fireEvent.click(screen.getByTestId("settings-repository"));
     expect(await screen.findByTestId("settings-open-failed")).toHaveTextContent(de.settings_about_open_failed);
+  });
+
+  it("opens the log folder and says when it could not, in both languages", async () => {
+    await locale.set("en");
+    const fake = signedInFake();
+    const openLogFolder = vi.spyOn(fake, "openLogFolder");
+    renderInfo(fake);
+    expect(screen.getByText(en.logs_files_hint)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: en.logs_files_open }));
+    expect(openLogFolder).toHaveBeenCalledOnce();
+
+    await locale.set("de");
+    fake.failNext("openLogFolder", new Error("no file manager"));
+    await fireEvent.click(screen.getByRole("button", { name: de.logs_files_open }));
+    expect(await screen.findByTestId("logs-folder-failed")).toHaveTextContent(de.logs_files_failed);
   });
 
   it("checks for updates on request and turns the automatic check off", async () => {
     await locale.set("en");
     const fake = signedInFake();
-    await renderWith(fake);
+    await renderSettings(fake);
     expect(screen.getByTestId("settings-updates-status")).toHaveTextContent(en.settings_updates_none);
     await fireEvent.click(screen.getByRole("button", { name: en.settings_updates_check }));
     await waitFor(() => expect(screen.getByTestId("settings-updates-status")).toHaveTextContent(en.settings_updates_current));
@@ -327,7 +232,7 @@ describe("Settings account and Info", () => {
     const updates = new UpdateController(fake);
     await updates.check();
     updates.later();
-    render(SettingsView, { controller, instance: new InstanceController(fake), updates, account: ACCOUNT });
+    render(SettingsView, { controller, updates });
     expect(screen.getByTestId("settings-updates-status")).toHaveTextContent("Version 0.2.0 ist verfügbar.");
     await fireEvent.click(screen.getByRole("button", { name: de.settings_updates_show }));
     expect(updates.dialogOpen).toBe(true);

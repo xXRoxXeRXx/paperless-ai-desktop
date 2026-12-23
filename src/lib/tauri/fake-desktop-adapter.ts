@@ -2,8 +2,8 @@ import { DEFAULT_PREFERENCES } from "../settings/preferences";
 import { FakeAccount, type FakeAccountHost, type FakeAccountState } from "./fake-account";
 import type {
   Account,
+  AccountEntry,
   AccountPorts,
-  AccountStatus,
   ActivityEntry,
   AddFolderOutcome,
   ApiKeySignIn,
@@ -189,13 +189,13 @@ const APP_METHODS: Record<AppMethod, true> = {
   getAppVersion: true,
   checkInstance: true,
   getDefaultDeviceName: true,
-  getAccount: true,
+  listAccounts: true,
   signIn: true,
   signInWithCode: true,
   signInWithApiKey: true,
   signInWithApiToken: true,
   signOut: true,
-  onAccountChanged: true,
+  onAccountsChanged: true,
   openRepository: true,
   openLogFolder: true,
   checkForUpdate: true,
@@ -283,7 +283,7 @@ const ACCOUNT_OPTIONS = new Set<string>(
  * Tests talk to it as the app does, through the `DesktopAdapter` methods, and do not read or
  * write `state`:
  * - set up with the constructor's options, or with adapter calls (`setPreferences`, a sign-in);
- * - check what happened with adapter calls (`getPreferences`, `getAccount`, …), or with
+ * - check what happened with adapter calls (`getPreferences`, `listAccounts`, …), or with
  *   `vi.spyOn` for commands that answer nothing (`openLogFolder`);
  * - play a backend that fails with `failNext` / `failAlways`, or that answers late with
  *   `holdNext` / `holdAll`;
@@ -293,7 +293,7 @@ const ACCOUNT_OPTIONS = new Set<string>(
  *   `setFileManagerFailure`, `expireTickets`.
  *
  * Each Account has its own state: `forAccount(id)` answers its ports and hooks. The fake's own
- * ports and hooks are those of the current Account.
+ * ports and hooks are those of the current Account: the one signed in last.
  */
 export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** The fake's internals: the browser demo uses them; tests should not (see above). */
@@ -306,7 +306,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   readonly #host: FakeAccountHost;
   /** In the order they were added; the first may be a stand-in no Account has signed in to yet. */
   readonly #accounts: FakeAccount[];
-  /** The Account the window shows; when none is signed in, the one shown last. */
+  /** The Account signed in last; after its sign-out the first one still signed in, if any. */
   #current: FakeAccount;
 
   constructor(options: FakeOptions = {}) {
@@ -438,18 +438,22 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return this.state.deviceName;
   }
 
-  async getAccount(): Promise<AccountStatus> {
-    const { account, signedIn } = this.#current.state;
-    return account && signedIn ? statusFor(account) : { kind: "signedOut" };
+  async listAccounts(): Promise<AccountEntry[]> {
+    return this.#accounts.flatMap(({ state: { account, signedIn } }) => {
+      if (!account) return [];
+      const state = isBroken(account) ? "unavailable" : signedIn ? "signedIn" : "signedOut";
+      return [{ account: { ...account }, state, signedIn } as const];
+    });
   }
 
-  /** Like the backend: the Account keeps its state, and the first one still signed in is shown. */
+  /** Like the backend: the Account keeps its state. */
   async signOut(accountId = this.#current.state.account?.id): Promise<void> {
     await this.delay();
     const entry = this.#accounts.find((candidate) => candidate.state.account?.id === accountId);
     if (!entry?.state.signedIn) return;
     entry.credentialsChanged(false);
     if (entry === this.#current) this.#current = this.#firstSignedIn() ?? entry;
+    this.#accountsChanged();
   }
 
   #firstSignedIn(): FakeAccount | undefined {
@@ -458,7 +462,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   readonly #accountListeners = new Set<() => void>();
 
-  async onAccountChanged(handler: () => void): Promise<() => void> {
+  async onAccountsChanged(handler: () => void): Promise<() => void> {
     this.#accountListeners.add(handler);
     return () => this.#accountListeners.delete(handler);
   }
@@ -466,6 +470,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** Test and demo hook: the keyring, locked so far, is unlocked and holds `account`. */
   unlockKeyring(account: Account): void {
     this.#makeCurrent(account);
+    this.#accountsChanged();
+  }
+
+  #accountsChanged(): void {
     for (const listener of this.#accountListeners) listener();
   }
 
@@ -642,7 +650,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     entry.state.instanceKind = "paperlessNgx";
     entry.state.archiveMode = null;
     entry.state.instanceVersion = server.version;
-    return statusFor(entry.state.account!);
+    return outcomeFor(entry.state.account!);
   }
 
   async openRepository(): Promise<void> {
@@ -742,7 +750,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       // `http://away.local`: the computer moves to a network where the name is not local.
       if (!check.encrypted && hostOf(instanceUrl).includes("away")) entry.setSyncStatus("httpRefused");
     }
-    return statusFor(entry.state.account!);
+    return outcomeFor(entry.state.account!);
   }
 
   /**
@@ -753,7 +761,9 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     const known = this.#accounts.find(({ state: { account } }) =>
       account?.kind === kind && account.instanceUrl === instanceUrl && account.userId === String(userId));
     const id = known?.state.account?.id ?? Math.max(0, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
-    return this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName });
+    // The Account Name stays when the user signs in again.
+    const name = known?.state.account?.name ?? displayName;
+    return this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName, name });
   }
 
   #makeCurrent(account: Account): FakeAccount {
@@ -777,8 +787,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   }
 }
 
-/** Like the Rust `Accounts::status`. */
-function statusFor(account: Account): Exclude<AccountStatus, { kind: "signedOut" }> {
+function outcomeFor(account: Account): SignInOutcome {
   return { kind: isBroken(account) ? "unavailable" : "signedIn", account };
 }
 

@@ -1,6 +1,6 @@
 import { getLocaleFromNavigator, locale } from "svelte-i18n";
 import { resolveLocale } from "../i18n/index";
-import type { InstanceKind, LanguageSetting, Preferences, PreferencesPort } from "../tauri/desktop-adapter";
+import type { LanguageSetting, Preferences, PreferencesPort } from "../tauri/desktop-adapter";
 import { applyAppearance, DARK_SCHEME_QUERY, DEFAULT_PREFERENCES } from "./preferences";
 
 /** The UI language a setting stands for; `system` is the language the webview reports. */
@@ -21,8 +21,6 @@ export class SettingsController {
   loaded = $state(false);
   saving = $state(false);
   saveFailed = $state(false);
-  /** Signing out of Paperless-ngx waits for this question: its API Token stays valid there. */
-  confirmingSignOut = $state(false);
 
   readonly #adapter: SettingsControllerPorts;
   readonly #root: HTMLElement | null;
@@ -38,26 +36,6 @@ export class SettingsController {
     this.#adapter = adapter;
     this.#root = root;
     this.#media = typeof globalThis.matchMedia === "function" ? globalThis.matchMedia(DARK_SCHEME_QUERY) : null;
-  }
-
-  /**
-   * Sign out was pressed. A Paperless-ngx Account asks first, since the app cannot revoke its
-   * API Token; a Paperless-AI Account signs out at once.
-   */
-  requestSignOut(kind: InstanceKind, signOut: () => void): void {
-    if (kind === "paperlessNgx") this.confirmingSignOut = true;
-    else signOut();
-  }
-
-  /** The user confirmed signing out of Paperless-ngx. */
-  confirmSignOut(signOut: () => void): void {
-    if (!this.confirmingSignOut) return;
-    this.confirmingSignOut = false;
-    signOut();
-  }
-
-  cancelSignOut(): void {
-    this.confirmingSignOut = false;
   }
 
   /** Reads the stored preferences and applies them. */

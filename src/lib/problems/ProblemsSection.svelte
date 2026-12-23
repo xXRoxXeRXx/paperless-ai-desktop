@@ -5,17 +5,11 @@
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import RotateCw from "lucide-svelte/icons/rotate-cw";
   import X from "lucide-svelte/icons/x";
-  import { onMount } from "svelte";
   import { _, locale } from "svelte-i18n";
   import FailureReasonText from "../sync/FailureReasonText.svelte";
   import { formatFailedAt, locationOf, type ProblemsController, type ProblemsError } from "./problems-controller.svelte";
 
   let { controller }: { controller: ProblemsController } = $props();
-
-  onMount(() => {
-    void controller.load();
-    return controller.watch();
-  });
 
   function errorText(error: ProblemsError): string {
     switch (error.kind) {
@@ -33,7 +27,8 @@
   const visible = $derived(controller.items.length > 0 || controller.error !== null);
 </script>
 
-<!-- Shown only while there are Failed Synchronizations (or the list could not be read). -->
+<!-- Shown only while there are Failed Synchronizations (or the list could not be read). The Account's
+     session loads the list and keeps it up to date. -->
 {#if controller.loaded && visible}
   <section class="mt-6" aria-labelledby="problems-title" data-testid="problems">
     <div class="flex items-center justify-between gap-3">

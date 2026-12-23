@@ -1,8 +1,8 @@
-import type { AccountPort, AccountStatus, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import type { AccountPort, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
 import type { ConnectedInstance } from "./connect-controller.svelte";
 
-/** A finished sign-in: signed in, or signed in to an Account the local state does not belong to. */
-export type SignedIn = Exclude<AccountStatus, { kind: "signedOut" }>;
+/** A finished sign-in; `unavailable` when the Account's database cannot be opened. */
+export type SignedIn = Extract<SignInOutcome, { kind: "signedIn" | "unavailable" }>;
 
 /**
  * `password`: username, password and device name. `code`: the two-factor code. `apiKey`: a
@@ -241,6 +241,12 @@ export class SignInController {
     this.apiToken = "";
     this.#ticket = null;
     this.failure = null;
+  }
+
+  /** Forgets everything the user typed, for the next sign-in. */
+  reset(): void {
+    this.backToPassword();
+    this.username = "";
   }
 
   /**

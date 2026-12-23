@@ -113,14 +113,14 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     expect(failed).toEqual([2, 0, 0, 0]);
     expect(paused).toEqual([false, false, true, false]);
     expect(DEMO_ACCOUNTS.map((entry) => entry.signedIn)).toEqual([true, true, true, false]);
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { id: 1 } });
+    expect((await fake.listAccounts()).map((entry) => entry.state)).toEqual(["signedIn", "signedIn", "signedIn", "signedOut"]);
   });
 
   it("selects the demo Accounts from the page's query", async () => {
     expect(demoAccounts("")).toHaveLength(4);
     expect(demoAccounts("?accounts=one")).toEqual(DEMO_ACCOUNTS.slice(0, 1));
     const none = new FakeDesktopAdapter({ accounts: demoAccounts("?accounts=none") });
-    await expect(none.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(none.listAccounts()).resolves.toEqual([]);
   });
 
   it("keeps the state and the events of the Accounts apart", async () => {
@@ -145,12 +145,13 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     await expect(fake.forAccount(broken.account.id).getSyncStatus()).rejects.toMatch("no usable Account");
   });
 
-  it("shows the next Account after a sign-out, and the kept state after signing in again", async () => {
+  it("keeps an Account and its state across a sign-out and signing in again", async () => {
     const fake = demo();
     await fake.signOut(1);
-    await expect(fake.getAccount()).resolves.toMatchObject({ account: { id: 2 } });
+    expect((await fake.listAccounts())[0]).toMatchObject({ account: { id: 1 }, state: "signedOut" });
     await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_anna" });
-    await expect(fake.getAccount()).resolves.toMatchObject({ account: { id: 1 } });
+    expect(await fake.listAccounts()).toHaveLength(4);
+    expect((await fake.listAccounts())[0]).toMatchObject({ account: { id: 1, name: "Private" }, state: "signedIn" });
     await expect(fake.listWatchedFolders()).resolves.toHaveLength(DEMO_WATCHED_FOLDERS.length);
   });
 

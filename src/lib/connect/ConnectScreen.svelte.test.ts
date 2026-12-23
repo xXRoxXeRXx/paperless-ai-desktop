@@ -161,7 +161,7 @@ describe("ConnectScreen", () => {
     await vi.waitFor(() =>
       expect(signedIn).toHaveBeenCalledWith({
         kind: "signedIn",
-        account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+        account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna" },
       }),
     );
   });

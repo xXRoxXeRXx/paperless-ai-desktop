@@ -1,31 +1,35 @@
-import type { Account, AccountPort, AccountStatus } from "../tauri/desktop-adapter";
+import { AccountSession, type AccountSessionPorts } from "../accounts/account-session.svelte";
+import type { SignedIn } from "../connect/sign-in-controller.svelte";
+import type { AccountEntry, AccountPort } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
-/**
- * `loading` until the keyring has been read; then the connect screen, the main window, or the
- * message that the signed-in Account's database cannot be opened.
- */
-export type AppView = "loading" | "connect" | "main" | "unavailable";
+/** `loading` until the Accounts have been read; then the connect screen or the main window. */
+export type AppView = "loading" | "connect" | "main";
+
+/** What the main window shows: the selected Account, or a page of the app itself. */
+export type AppPage = "account" | "settings" | "info";
 
 /** The desktop adapter ports AppController uses. */
-export type AppControllerPorts = Pick<AccountPort, "getAccount" | "signOut" | "onAccountChanged">;
+export type AppControllerPorts = AccountSessionPorts & Pick<AccountPort, "listAccounts" | "onAccountsChanged">;
 
 /**
- * Which screen the app shows, and the Account around it: the connect screen until an Account is
- * signed in, and signing out.
+ * The Accounts of the window and which screen it shows: the connect screen while there is no Account
+ * or the user adds one, otherwise the main window with one Account or a page of the app.
  */
 export class AppController {
-  account = $state<Account | null>(null);
-  /** Signed in, but this Account's database cannot be opened. */
-  unavailableAccount = $state<Account | null>(null);
+  /** In the order they were added. */
+  sessions = $state.raw<AccountSession[]>([]);
   loaded = $state(false);
-  signingOut = $state(false);
-  /** The last sign-out did not work: the keyring kept the credentials. */
-  signOutFailed = $state(false);
-  /** The connect screen is open while another Account is signed in. */
-  canCancelSignIn = $state(false);
+  page = $state<AppPage>("account");
+  /** The connect screen is open although there are Accounts. */
+  signingIn = $state(false);
 
   readonly #adapter: AppControllerPorts;
+  #selectedId = $state<number | null>(null);
+  /** Counts reads and sign-ins: a list read before a later one is out of date. */
+  #generation = 0;
+  /** The latest read has not answered yet. */
+  #reading = false;
 
   constructor(adapter: AppControllerPorts) {
     this.#adapter = adapter;
@@ -33,96 +37,90 @@ export class AppController {
 
   get view(): AppView {
     if (!this.loaded) return "loading";
-    if (this.unavailableAccount) return "unavailable";
-    return this.account ? "main" : "connect";
+    return this.signingIn || this.sessions.length === 0 ? "connect" : "main";
   }
 
-  /** Reads the Account from the keyring, so a signed-in user lands in the main window. */
+  /** The selected Account: the first one until the user opens another. */
+  get selected(): AccountSession | null {
+    return this.sessions.find((session) => session.id === this.#selectedId) ?? this.sessions[0] ?? null;
+  }
+
+  get canCancelSignIn(): boolean {
+    return this.signingIn && this.sessions.length > 0;
+  }
+
+  /** Reads the Accounts. */
   async load(): Promise<void> {
-    let status: AccountStatus = { kind: "signedOut" };
+    const generation = ++this.#generation;
+    this.#reading = true;
+    let entries: AccountEntry[] | null = null;
     try {
-      status = await this.#adapter.getAccount();
+      entries = await this.#adapter.listAccounts();
     } catch {
-      // An unreadable keyring means: sign in again.
+      // What is shown stays; without any Account that is the connect screen.
     }
-    // A sign-in that finished while the keyring was read wins.
-    if (!this.account && !this.unavailableAccount) this.apply(status);
+    if (generation !== this.#generation) return;
+    this.#reading = false;
+    if (entries) this.#show(entries);
     this.loaded = true;
   }
 
   /**
-   * Follows the backend: a keyring that was locked at start is unlocked, so an Account is signed in
-   * after all. Returns a function that stops it.
+   * Follows the backend: a keyring that was locked at start is unlocked, so Accounts are signed in
+   * after all. Returns a function that stops it, and following the Accounts.
    */
   watchChanges(): () => void {
-    return subscribeAll([this.#adapter.onAccountChanged(() => void this.load())]);
+    const stop = subscribeAll([this.#adapter.onAccountsChanged(() => void this.load())]);
+    return () => {
+      stop();
+      for (const session of this.sessions) session.stop();
+    };
   }
 
-  /** Takes the result of a sign-in or of reading the keyring. */
-  apply(status: AccountStatus): void {
+  /** Opens an Account's tab. */
+  openAccount(id: number): void {
+    this.#selectedId = id;
+    this.page = "account";
+  }
+
+  openPage(page: Exclude<AppPage, "account">): void {
+    this.page = page;
+  }
+
+  /** Opens the connect screen, to add an Account or to sign in to one again. */
+  openSignIn(): void {
+    this.signingIn = true;
+  }
+
+  /** Leaves the connect screen for the Account that was open before. */
+  cancelSignIn(): void {
+    this.signingIn = false;
+  }
+
+  /** Takes the result of a sign-in: the Account is there, and its tab opens. */
+  signedIn({ kind, account }: SignedIn): void {
+    this.#generation += 1;
+    const entry: AccountEntry = { account, state: kind, signedIn: true };
+    const known = this.sessions.find((session) => session.id === account.id);
+    if (known) known.update(entry);
+    else this.sessions = [...this.sessions, new AccountSession(this.#adapter, entry)];
     this.loaded = true;
-    this.signOutFailed = false;
-    this.canCancelSignIn = false;
-    this.account = status.kind === "signedIn" ? status.account : null;
-    this.unavailableAccount = status.kind === "unavailable" ? status.account : null;
+    this.signingIn = false;
+    this.openAccount(account.id);
+    // The read this made out of date may have been due to a change of another Account.
+    if (this.#reading) void this.load();
   }
 
-  /** Signs the shown Account out. The window then shows another Account that is still signed in. */
-  async signOut(): Promise<void> {
-    const next = await this.#signOutShown();
-    if (next) this.apply(next);
-  }
-
-  /**
-   * Signs the shown Account out to sign in again, or to its Paperless-ngx: opens the connect screen,
-   * also when another Account is still signed in (`cancelSignIn` goes there).
-   */
-  async signInAgain(): Promise<void> {
-    const next = await this.#signOutShown();
-    if (!next) return;
-    this.apply({ kind: "signedOut" });
-    this.canCancelSignIn = next.kind !== "signedOut";
-  }
-
-  /** Leaves the connect screen for the Account that is still signed in. */
-  async cancelSignIn(): Promise<void> {
-    if (!this.canCancelSignIn) return;
-    try {
-      const status = await this.#adapter.getAccount();
-      // A sign-in that finished meanwhile wins.
-      if (this.canCancelSignIn) this.apply(status);
-    } catch {
-      // The connect screen stays; the user can try again.
-    }
-  }
-
-  /**
-   * Signs the shown Account out and answers what the backend shows now. `null` when it did not work:
-   * then the Account is still signed in, the window keeps showing what the backend does, and
-   * `signOutFailed` says so.
-   */
-  async #signOutShown(): Promise<AccountStatus | null> {
-    const id = (this.account ?? this.unavailableAccount)?.id;
-    if (this.signingOut || id === undefined) return null;
-    this.signingOut = true;
-    this.signOutFailed = false;
-    let failed = false;
-    try {
-      await this.#adapter.signOut(id);
-    } catch {
-      failed = true;
-    }
-    let status: AccountStatus | null;
-    try {
-      status = await this.#adapter.getAccount();
-    } catch {
-      // Unknown: after a sign-out sign in again, as at start; else what is shown stays.
-      status = failed ? null : { kind: "signedOut" };
-    }
-    this.signingOut = false;
-    if (!failed) return status;
-    if (status) this.apply(status);
-    this.signOutFailed = this.view !== "connect";
-    return null;
+  /** An Account that is shown already keeps its session, and with it what its screens show. */
+  #show(entries: AccountEntry[]): void {
+    const before = new Map(this.sessions.map((session) => [session.id, session]));
+    this.sessions = entries.map((entry) => {
+      const session = before.get(entry.account.id);
+      if (!session) return new AccountSession(this.#adapter, entry);
+      before.delete(entry.account.id);
+      session.update(entry);
+      return session;
+    });
+    for (const gone of before.values()) gone.stop();
   }
 }

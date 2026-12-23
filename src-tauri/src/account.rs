@@ -57,7 +57,7 @@ pub fn clean_device_name(input: &str, fallback: &str) -> String {
         .to_owned()
 }
 
-/// The signed-in Account as the main window shows it.
+/// An Account as the main window shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
@@ -68,6 +68,8 @@ pub struct AccountSummary {
     pub user_id: String,
     /// The display name, or the username when the Account has none.
     pub display_name: String,
+    /// The Account Name.
+    pub name: String,
 }
 
 impl From<&Account> for AccountSummary {
@@ -78,17 +80,35 @@ impl From<&Account> for AccountSummary {
             instance_url: account.instance_url.clone(),
             user_id: account.user_id.clone(),
             display_name: account.display_name.clone(),
+            name: account.name.clone(),
         }
     }
 }
 
-/// The Account the window shows.
+/// Whether an Account can synchronize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountState {
+    SignedIn,
+    /// The keyring holds no credentials for it. Its Watched Folders and its history stay.
+    SignedOut,
+    /// Its database cannot be opened (the log says why), signed in or not: nothing is synchronized
+    /// for it.
+    Unavailable,
+}
+
+/// One entry of the window's Account list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountEntry {
+    pub account: AccountSummary,
+    pub state: AccountState,
+    /// The keyring holds its credentials; says so also for an unavailable Account.
+    pub signed_in: bool,
+}
+
+/// The Account the tray shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountStatus {
     /// No Account is signed in.
     SignedOut,
@@ -832,32 +852,39 @@ mod tests {
                     kind: InstanceKind::PaperlessAi,
                     instance_url: URL.into(),
                     user_id: "1".into(),
-                    display_name: "Anna".into()
+                    display_name: "Anna".into(),
+                    name: "Anna".into()
                 }
             })
             .unwrap(),
-            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
+            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna", "name": "Anna" } })
         );
     }
 
     #[test]
-    fn status_serializes_for_the_frontend() {
+    fn account_list_serializes_for_the_frontend() {
+        let entry = AccountEntry {
+            account: AccountSummary {
+                id: 4,
+                kind: InstanceKind::PaperlessAi,
+                instance_url: URL.into(),
+                user_id: "1".into(),
+                display_name: "Anna".into(),
+                name: "Private".into(),
+            },
+            state: AccountState::SignedOut,
+            signed_in: false,
+        };
         assert_eq!(
-            serde_json::to_value(AccountStatus::SignedOut).unwrap(),
-            json!({ "kind": "signedOut" })
-        );
-        assert_eq!(
-            serde_json::to_value(AccountStatus::Unavailable {
-                account: AccountSummary {
-                    id: 4,
-                    kind: InstanceKind::PaperlessAi,
-                    instance_url: URL.into(),
-                    user_id: "1".into(),
-                    display_name: "Anna".into()
-                }
+            serde_json::to_value(entry).unwrap(),
+            json!({
+                "account": {
+                    "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1",
+                    "displayName": "Anna", "name": "Private"
+                },
+                "state": "signedOut",
+                "signedIn": false
             })
-            .unwrap(),
-            json!({ "kind": "unavailable", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
         );
     }
 }
