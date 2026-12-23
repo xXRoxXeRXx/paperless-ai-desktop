@@ -4,7 +4,8 @@
 //! An entry (file or folder) is admitted unless its relative path is excluded (Exclusion Patterns
 //! and built-in names, see [`ExclusionMatcher`]) or it carries the hidden attribute (Windows). A
 //! folder that is not admitted is not entered, so nothing below it is admitted either. A Local
-//! File is an admitted file of a supported type ([`file_types::is_supported`]).
+//! File is an admitted file of a supported type ([`file_types::is_supported`]). Symbolic links and
+//! Windows junctions are never followed: what they point to may lie outside the Watched Folder.
 //!
 //! The scanner walks down from the root and checks each entry on the way ([`Admission::walk_filter`]);
 //! the watcher sees single paths and checks the path and every folder above it
@@ -40,8 +41,8 @@ impl<'a> Admission<'a> {
             && !metadata.is_some_and(file_types::has_hidden_attribute)
     }
 
-    /// Whether the entry at `relative` and every folder above it are admitted, reading their
-    /// metadata from disk.
+    /// Whether the entry at `relative` and every folder above it are admitted and none of them is
+    /// a link, reading their metadata from disk.
     pub fn admits_path(&self, relative: &str) -> bool {
         let mut path = self.root.to_path_buf();
         let mut prefix = String::new();
@@ -51,7 +52,10 @@ impl<'a> Admission<'a> {
                 prefix.push('/');
             }
             prefix.push_str(part);
-            self.admits_entry(&prefix, std::fs::metadata(&path).ok().as_ref())
+            // Not `metadata`, which would describe the target of a link.
+            let metadata = std::fs::symlink_metadata(&path).ok();
+            !metadata.as_ref().is_some_and(Metadata::is_symlink)
+                && self.admits_entry(&prefix, metadata.as_ref())
         })
     }
 
@@ -103,6 +107,48 @@ fn relative_below(start: &Path, start_relative: &str, path: &Path) -> Option<Str
         parts.push(component.as_os_str().to_str()?);
     }
     Some(parts.join("/"))
+}
+
+/// Creates links for tests.
+#[cfg(test)]
+pub(crate) mod test_links {
+    use std::path::Path;
+
+    /// Links the folder `link` to `target`: a junction on Windows (needs no privilege), a symbolic
+    /// link elsewhere.
+    pub fn link_folder(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// Links the file `link` to `target`. `false` when Windows does not let this user create
+    /// symbolic links (neither elevated nor in Developer Mode).
+    pub fn link_file(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+            match std::os::windows::fs::symlink_file(target, link) {
+                Ok(()) => true,
+                Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => false,
+                Err(error) => panic!("cannot create a symbolic link: {error}"),
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).unwrap();
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +293,36 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn neither_the_scanner_nor_the_watcher_admits_what_a_link_points_to() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("Deeper")).unwrap();
+        for file in ["secret.pdf", "Deeper/secret.pdf"] {
+            std::fs::write(outside.path().join(file), b"x").unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scan.pdf"), b"x").unwrap();
+        test_links::link_folder(outside.path(), &dir.path().join("Linked"));
+        test_links::link_file(
+            &outside.path().join("secret.pdf"),
+            &dir.path().join("linked.pdf"),
+        );
+        let matcher = ExclusionMatcher::new(&[]);
+        let admission = Admission::new(dir.path(), &matcher, TYPES);
+
+        assert!(admission.is_local_file("scan.pdf"));
+        assert!(!admission.admits_path("Linked"));
+        let mut linked = vec!["Linked/secret.pdf", "Linked/Deeper/secret.pdf"];
+        if dir.path().join("linked.pdf").exists() {
+            linked.push("linked.pdf");
+        }
+        for file in linked {
+            assert!(dir.path().join(file).is_file(), "{file} is reachable");
+            assert!(!admission.is_local_file(file), "watcher: {file}");
+        }
+        assert_eq!(walk(&admission, dir.path(), ""), vec!["scan.pdf"]);
     }
 
     #[test]

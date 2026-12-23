@@ -88,7 +88,8 @@ pub fn dispatch(event: Event, tx: &mpsc::Sender<WatcherInput>, rescan: &RescanSi
     }
 }
 
-/// The platform watcher, feeding `tx`.
+/// The platform watcher, feeding `tx`. It does not watch behind symbolic links inside a Watched
+/// Folder (notify's default on Linux), like the scanner.
 pub fn create_watcher(
     tx: mpsc::Sender<WatcherInput>,
     rescan: Arc<RescanSignal>,
@@ -104,7 +105,7 @@ pub fn create_watcher(
                 }
             }
         },
-        Config::default(),
+        Config::default().with_follow_symlinks(false),
     )
 }
 

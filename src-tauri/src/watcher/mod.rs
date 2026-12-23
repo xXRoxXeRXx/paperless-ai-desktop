@@ -404,6 +404,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn files_behind_a_link_are_not_queued() {
+        use crate::watched_folders::admission::test_links;
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.pdf"), b"secret").unwrap();
+        let mut fixture = Fixture::new(&[]).await;
+        test_links::link_folder(outside.path(), &fixture.root.join("Linked"));
+        test_links::link_file(
+            &outside.path().join("secret.pdf"),
+            &fixture.root.join("linked.pdf"),
+        );
+        std::fs::write(fixture.root.join("scan.pdf"), b"x").unwrap();
+
+        let queued = fixture.queued_within(Duration::from_secs(5)).await;
+        let paths: Vec<&str> = queued
+            .iter()
+            .map(|(file, _)| file.relative_path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["scan.pdf"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_file_written_in_chunks_over_three_seconds_is_queued_once_after_writing_ends() {
         let mut fixture = Fixture::new(&[]).await;
         let path = fixture.root.join("scan.pdf");
