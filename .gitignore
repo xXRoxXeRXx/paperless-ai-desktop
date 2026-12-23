@@ -19,6 +19,3 @@ src-tauri/gen/
 .DS_Store
 Thumbs.db
 *.log
-
-# Ralph
-scripts/ralph/logs/

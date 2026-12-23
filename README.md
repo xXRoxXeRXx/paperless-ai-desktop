@@ -114,6 +114,7 @@ Tauri 2 with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + Tailwind
 - [GLOSSARY.md](GLOSSARY.md): the words used in code, UI and docs (Instance, Watched Folder, Local File, Duplicate, Duplicate Copy, Document Version, …).
 - [docs/adr/](docs/adr/): architecture decisions; [ADR-0004](docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) explains why the app talks to Paperless-ngx directly instead of through Paperless-AI in Companion Mode.
 - [tasks/prd-paperless-ngx-instance.md](tasks/prd-paperless-ngx-instance.md) and [tasks/prd-desktop-sync-client-v1.md](tasks/prd-desktop-sync-client-v1.md): scope and acceptance criteria.
+- [docs/development.md](docs/development.md): pitfalls, demo addresses of the fake, how to release.
 - Companion Mode gaps upstream, which led to ADR-0004: [clusterzx/paperless-ai#1080](https://github.com/clusterzx/paperless-ai/issues/1080) (no checksums), [#1081](https://github.com/clusterzx/paperless-ai/issues/1081) (no outcome of forwarded uploads), [#1082](https://github.com/clusterzx/paperless-ai/issues/1082) (no Document Versions).
 
 Prerequisites: Node.js 22, Rust stable and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your OS.

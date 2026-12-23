@@ -119,7 +119,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
   - "Connected: Paperless-ngx". The sign-in form then asks for an API Token;
   - Paperless-AI in Companion Mode: "This Paperless-AI uses Paperless-ngx as its archive. Connect to your Paperless-ngx address instead." No sign-in is offered.
 - [ ] The version check for Paperless-ngx happens after the token is entered (US-008), because the version headers need an authenticated request.
-- [ ] The fake adapter has demo addresses for Paperless-ngx 2.x, 3.x and too old, and for Companion Mode. They are listed in `progress.txt`.
+- [ ] The fake adapter has demo addresses for Paperless-ngx 2.x, 3.x and too old, and for Companion Mode. They are listed in `docs/development.md`.
 - [ ] Verify in the browser.
 
 #### US-008: Sign in with an API Token

@@ -1,0 +1,53 @@
+# Development notes
+
+What the code does not tell you. Setup and commands are in the [README](../README.md#for-developers).
+
+## Toolchain
+
+- On a fresh checkout run `npm run build` once before any cargo command: `tauri::generate_context!` panics at compile time when `build/` is missing.
+- On Windows, run npm from a path with an uppercase drive letter (`D:\…`). From `d:\…` Vitest can load itself twice, and every suite fails with "Cannot read properties of undefined (reading 'config')".
+- SvelteKit 3 has no `$lib`: use the `#lib/…` imports from `package.json`. `$app/environment` is now `$app/env`.
+- Import Lucide icons one by one (`lucide-svelte/icons/circle-check`). The package barrel makes the tests several times slower.
+- There is no Prettier. Keep the existing style of about 120 columns by hand.
+- After adding a dependency run `npm run licenses`, otherwise a test fails.
+- `cargo test` and `clippy --all-targets` also enable the features of the dev-dependencies. Run a plain `cargo clippy -- -D warnings` too.
+- Never edit a migration that has shipped: sqlx checks its checksum. Add a new one.
+
+## Tests
+
+- Do not combine `#[tokio::test(start_paused = true)]` with `db::test_pool()`: the auto-advanced time fires the pool's acquire timeout. Make the period a parameter and test in real time.
+- NTFS updates a folder's modification time lazily. Do not assert it.
+- `cargo test -- --ignored` also runs the tests against the real keyring and against real servers.
+- The Paperless-ngx fixtures are recorded with [scripts/ngx-fixtures](../scripts/ngx-fixtures/README.md). Do not edit them by hand.
+
+## The fake in the browser
+
+`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`.
+
+The address entered on the connect screen picks the Instance:
+
+| Host contains | Answer |
+|---|---|
+| `ngx2` | Paperless-ngx 2.16.3 (API 9) |
+| `ngxold` | Paperless-ngx 2.15.3, too old once a token is entered |
+| any other `ngx` | Paperless-ngx 3.5.1 (API 10) |
+| `badhost` | Paperless-ngx that refuses the host name |
+| `switched` | Paperless-AI that switches to Companion Mode after sign-in |
+| `away` (as `http://away.local`) | Paperless-AI whose status after sign-in is "HTTP refused" |
+| `old`, `setup`, `missing` | Paperless-AI too old, without an archive, not found |
+| `sso` | Paperless-AI without password sign-in |
+| anything else | Paperless-AI with the Built-in Archive |
+
+Sign-in:
+
+- Password: `anna` / `correct horse`, or `bob` / `correct horse` with the code `123456`. The code `000000` lets the sign-in expire.
+- API Key: `pai_demo_anna`, `pai_demo_bob`, or the global key `legacy-demo-key`.
+- API Token: `ngx_demo_anna`, `ngx_demo_bob`.
+
+## Release
+
+1. Set the same version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+2. Push a tag `v<version>`. [release.yml](../.github/workflows/release.yml) runs the checks and builds one draft release for all systems.
+3. Check that the draft has every installer and `latest.json`, then publish it. Installed apps see an update only once the release is published.
+
+Updates are signed with the secret `TAURI_SIGNING_PRIVATE_KEY`. The key has no password, so do not create `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: GitHub refuses empty secrets, and a missing one reads as the empty password.
