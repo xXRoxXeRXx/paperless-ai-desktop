@@ -21,6 +21,12 @@
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
 
+  function cancelSignIn() {
+    // Nothing the user typed stays in the form.
+    signIn.backToPassword();
+    void app.cancelSignIn();
+  }
+
   onMount(() => {
     let stopped = false;
     let stopUpdates = () => {};
@@ -53,15 +59,18 @@
       {about}
       {updates}
       signingOut={app.signingOut}
+      signOutFailed={app.signOutFailed}
       onSignOut={() => app.signOut()}
+      onSignInAgain={() => app.signInAgain()}
     />
   {/key}
 {:else if app.view === "connect"}
-  <ConnectScreen controller={connect} {signIn} />
+  <ConnectScreen controller={connect} {signIn} onCancel={app.canCancelSignIn ? cancelSignIn : undefined} />
 {:else if app.view === "unavailable" && app.unavailableAccount}
   <AccountUnavailableScreen
     account={app.unavailableAccount}
     signingOut={app.signingOut}
+    signOutFailed={app.signOutFailed}
     onSignOut={() => app.signOut()}
   />
 {:else}

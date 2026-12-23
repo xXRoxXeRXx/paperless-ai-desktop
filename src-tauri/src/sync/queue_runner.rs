@@ -63,6 +63,9 @@ const UNAVAILABLE_DELAY: Duration = Duration::from_secs(60);
 /// How often an idle runner looks for due work (new files, scheduled retries).
 const IDLE_POLL: Duration = Duration::from_secs(5);
 
+/// How often a Paperless-AI Instance that answers, but names no archive mode, is asked again.
+const ARCHIVE_MODE_POLL: Duration = Duration::from_secs(60);
+
 /// How long the first run waits for the start refresh. An Instance that does not answer by then
 /// leaves the values the last run stored.
 pub const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -340,6 +343,26 @@ async fn check_archive_mode(pool: &SqlitePool) -> Result<(), RunOutcome> {
         Some(ArchiveMode::Paperless) => Err(RunOutcome::CompanionMode),
         None if instance_settings::kind(pool).await == Some(InstanceKind::PaperlessNgx) => Ok(()),
         None => Err(RunOutcome::ArchiveModeUnknown),
+    }
+}
+
+/// While the archive mode of a Paperless-AI Instance is not known (the request after the sign-in
+/// did not get through), asks for it before the run. Answers whether the Instance was asked and
+/// answered; the error when the call did not get through.
+async fn ask_unknown_archive_mode(context: &QueueContext) -> Result<bool, InstanceError> {
+    if !instance_settings::archive_mode_unknown(&context.pool).await {
+        return Ok(false);
+    }
+    match context.client.refresh_capabilities().await {
+        Ok(_) => Ok(true),
+        Err(error) if Interruption::of(&error).is_some() => {
+            log::warn!("cannot ask the Instance for its archive mode: {error}");
+            Err(error)
+        }
+        Err(error) => {
+            log::warn!("the Instance does not tell its archive mode: {error}");
+            Ok(false)
+        }
     }
 }
 
@@ -692,9 +715,13 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
             // Only backed-off files are left: still Offline until one of them gets through.
             (SyncStatus::Offline, IDLE_POLL)
         }
-        RunOutcome::Idle(_) | RunOutcome::ArchiveModeUnknown => {
+        RunOutcome::Idle(_) => {
             *offline_runs = 0;
             (SyncStatus::Synchronized, IDLE_POLL)
+        }
+        RunOutcome::ArchiveModeUnknown => {
+            *offline_runs = 0;
+            (SyncStatus::Synchronized, ARCHIVE_MODE_POLL)
         }
         RunOutcome::Paused(_) => (SyncStatus::Paused, IDLE_POLL),
         RunOutcome::CompanionMode => (SyncStatus::CompanionMode, IDLE_POLL),
@@ -776,10 +803,23 @@ where
         .await
         .unwrap_or_default();
     // Offline and HttpRefused stay until a run gets through.
-    if due > 0 && !matches!(status.get(), SyncStatus::Offline | SyncStatus::HttpRefused) {
+    if due > 0
+        && !service.control.signed_out_since(sign_outs)
+        && !matches!(status.get(), SyncStatus::Offline | SyncStatus::HttpRefused)
+    {
         status.set(SyncStatus::Synchronizing);
     }
-    match run_until_idle(&service.with_client(client, sign_outs)).await {
+    let context = service.with_client(client, sign_outs);
+    let run = match ask_unknown_archive_mode(&context).await {
+        Ok(answered) => {
+            if answered {
+                *offline_runs = 0;
+            }
+            run_until_idle(&context).await
+        }
+        Err(error) => Ok(RunOutcome::Interrupted(error, RunSummary::default())),
+    };
+    match run {
         // Whatever ended the run, such as a 401 for a revoked API Key, says nothing about the
         // credentials stored now. `SyncEngine::change_credentials` sets the state shown.
         Ok(_) if service.control.signed_out_since(sign_outs) => {

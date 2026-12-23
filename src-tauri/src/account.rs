@@ -5,7 +5,7 @@
 //! The password passes through here once and is never stored: only the API Key the Instance
 //! issues (or the API Token the user pasted) is saved.
 
-use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
+use crate::credentials::{on_keyring, CredentialError, SharedCredentialStore, StoredAccount};
 use crate::db::accounts::Account;
 use crate::instance::ngx::{NgxServer, NgxUser};
 use crate::instance::{
@@ -349,13 +349,13 @@ pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
 /// it is `None` when there is no usable address. Local state stays.
 pub async fn sign_out(
     client: Option<&dyn PaperlessAiClient>,
-    store: &dyn CredentialStore,
+    store: &SharedCredentialStore,
     id: i64,
 ) -> Result<(), CredentialError> {
     if let Some(client) = client {
         revoke(client).await;
     }
-    store.delete(id)?;
+    on_keyring(store, move |store| store.delete(id)).await?;
     log::info!("Account {id} signed out");
     Ok(())
 }
@@ -415,6 +415,7 @@ mod tests {
     use crate::instance::fake::{CallKind, FAKE_PASSWORD, FAKE_USERNAME};
     use crate::instance::FakeInstance;
     use serde_json::json;
+    use std::sync::Arc;
 
     const URL: &str = "https://paperless.example.com";
 
@@ -779,7 +780,7 @@ mod tests {
     #[tokio::test]
     async fn sign_out_revokes_the_key_and_forgets_it() {
         let fake = FakeInstance::builtin();
-        let store = MemoryStore::default();
+        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
         store.save(1, &stored()).unwrap();
 
         sign_out(Some(&fake), &store, 1).await.unwrap();
@@ -793,7 +794,7 @@ mod tests {
     async fn sign_out_works_offline() {
         let fake = FakeInstance::builtin();
         fake.fail_next(CallKind::SignOut, InstanceError::Network("offline".into()));
-        let store = MemoryStore::default();
+        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
         store.save(1, &stored()).unwrap();
 
         sign_out(Some(&fake), &store, 1).await.unwrap();

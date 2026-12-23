@@ -54,7 +54,7 @@ describe("AppController", () => {
     expect(app.view).toBe("main");
   });
 
-  it("signs out to the connect screen, also when the Instance cannot be told", async () => {
+  it("signs out to the connect screen", async () => {
     const fake = new FakeDesktopAdapter({ account: anna });
     const app = new AppController(fake);
     await app.load();
@@ -62,14 +62,54 @@ describe("AppController", () => {
     await app.signOut();
     expect(app.view).toBe("connect");
     expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
+  });
 
-    const failing = new FakeDesktopAdapter({ account: anna });
-    failing.failAlways("signOut", new Error("offline"));
-    const offline = new AppController(failing);
-    await offline.load();
-    await offline.signOut();
-    expect(offline.view).toBe("connect");
-    expect(offline.signingOut).toBe(false);
+  it("keeps showing the Account and says so when the sign-out fails", async () => {
+    const fake = new FakeDesktopAdapter({ account: anna });
+    const app = new AppController(fake);
+    await app.load();
+    for (const leave of [() => app.signOut(), () => app.signInAgain()]) {
+      fake.failNext("signOut", "the system keyring is not available");
+      await leave();
+      expect(app.view).toBe("main");
+      expect(app.account).toEqual(anna);
+      expect(app.signOutFailed).toBe(true);
+      expect(app.signingOut).toBe(false);
+    }
+
+    // Nor can the backend say which Account it shows.
+    fake.failNext("signOut");
+    fake.failNext("getAccount");
+    await app.signOut();
+    expect(app.account).toEqual(anna);
+    expect(app.signOutFailed).toBe(true);
+
+    await app.signOut();
+    expect(app.view).toBe("connect");
+    expect(app.signOutFailed).toBe(false);
+  });
+
+  it("opens the connect screen to sign in again while another Account is signed in", async () => {
+    const bob = { ...anna, id: 2, userId: "2", displayName: "Bob" };
+    const fake = new FakeDesktopAdapter({
+      accounts: [
+        { account: anna, signedIn: true },
+        { account: bob, signedIn: true },
+      ],
+    });
+    const app = new AppController(fake);
+    await app.load();
+    await app.signInAgain();
+    expect(app.view).toBe("connect");
+    expect(app.canCancelSignIn).toBe(true);
+
+    await app.cancelSignIn();
+    expect(app.account).toEqual(bob);
+    expect(app.canCancelSignIn).toBe(false);
+
+    await app.signInAgain();
+    expect(app.view).toBe("connect");
+    expect(app.canCancelSignIn, "no other Account is signed in").toBe(false);
   });
 
   it("shows the next Account that is still signed in after signing out", async () => {

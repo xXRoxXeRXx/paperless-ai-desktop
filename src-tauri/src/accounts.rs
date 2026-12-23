@@ -10,12 +10,13 @@
 
 use crate::account::{self, AccountStatus, AccountSummary, SignInFailure, SignInOutcome};
 use crate::background::BackgroundWork;
-use crate::credentials::{CredentialError, StoredAccount};
+use crate::credentials::{on_keyring, CredentialError, StoredAccount};
 use crate::db::{self, accounts, accounts::Account, DbError};
 use crate::hashing::Hasher;
 use crate::instance_session::{
     self, InstanceConnector, InstanceSession, SharedCredentialStore, SignInRefresh,
 };
+use crate::instance_settings;
 use crate::remote_index::RemoteIndex;
 use crate::removable::{self, ActiveRemovableVolumes, RemovableVolumeCoordinator};
 use crate::scanner;
@@ -103,6 +104,9 @@ pub struct AccountRuntime {
     background: BackgroundWork,
     /// The Account had no readable credentials at start, so [`Self::start_sync`] is still due.
     start_due: Arc<AtomicBool>,
+    /// The last scan ran without knowing what the Instance allows, so another one is due once it is
+    /// known.
+    rescan_due: Arc<AtomicBool>,
 }
 
 impl AccountRuntime {
@@ -141,6 +145,7 @@ impl AccountRuntime {
             remote_index: RemoteIndex::default(),
             background: BackgroundWork::default(),
             start_due: Arc::default(),
+            rescan_due: Arc::default(),
         };
         runtime.background.spawn(watch_pipeline);
         runtime.spawn_background_work(id, shared);
@@ -218,6 +223,7 @@ impl AccountRuntime {
                     let client = runtime.session.sync_client().await?;
                     events(id, AccountEvent::CredentialsFound);
                     if !runtime.start_due.swap(false, Ordering::SeqCst) {
+                        runtime.rescan_if_due().await;
                         return Some(client);
                     }
                     // The late start: no run before the Instance said what it allows now. The
@@ -263,6 +269,26 @@ impl AccountRuntime {
         if let Err(error) = self.watcher.watch_all(&self.pool).await {
             log::warn!("cannot watch the watched folders: {error}");
         }
+        self.rescan_due.store(
+            instance_settings::archive_mode_unknown(&self.pool).await,
+            Ordering::SeqCst,
+        );
+        self.scan_in_background();
+    }
+
+    /// The queue runner learned what the Instance allows after the sign-in: refreshes the index and
+    /// scans again, now with the file types the Instance accepts.
+    async fn rescan_if_due(&self) {
+        if self.rescan_due.load(Ordering::SeqCst)
+            && !instance_settings::archive_mode_unknown(&self.pool).await
+            && self.rescan_due.swap(false, Ordering::SeqCst)
+        {
+            self.scan_in_background();
+        }
+    }
+
+    /// Refreshes the remote checksum index, then scans every Watched Folder.
+    fn scan_in_background(&self) {
         let runtime = self.clone();
         self.background.spawn(async move {
             if let Some(client) = runtime.session.paperless_ai_client().await {
@@ -328,7 +354,7 @@ impl Accounts {
             current: Arc::default(),
             changing: Arc::default(),
         };
-        accounts.refresh_current();
+        accounts.refresh_current().await;
         Ok(accounts)
     }
 
@@ -350,8 +376,8 @@ impl Accounts {
 
     /// Which Account the window shows, read from the keyring. While the keyring cannot be read, the
     /// last answer stands. The tray has to follow ([`crate::tray::show_current`]).
-    pub fn status(&self) -> AccountStatus {
-        self.refresh_current();
+    pub async fn status(&self) -> AccountStatus {
+        self.refresh_current().await;
         self.last_status()
     }
 
@@ -372,7 +398,7 @@ impl Accounts {
     /// An Account can read its credentials. When no Account is current, because the keyring was not
     /// available at start, one becomes current now. Returns whether that happened: then the tray and
     /// the window have to follow.
-    pub fn credentials_found(&self) -> bool {
+    pub async fn credentials_found(&self) -> bool {
         // A sign-in in progress makes its Account current itself.
         let Ok(_changing) = self.changing.try_lock() else {
             return false;
@@ -380,7 +406,7 @@ impl Accounts {
         if lock(&self.current).is_some() {
             return false;
         }
-        self.refresh_current();
+        self.refresh_current().await;
         lock(&self.current).is_some()
     }
 
@@ -427,7 +453,7 @@ impl Accounts {
         if let Some(replaced) = opened.replaced {
             // The user may have pasted the same key again, or it was left over from a lost Account
             // list and another Account uses it by now: then it stays valid.
-            if !self.is_in_use(&replaced) {
+            if !self.is_in_use(&replaced).await {
                 spawn(async move { instance_session::revoke(&replaced).await });
             }
         }
@@ -457,12 +483,12 @@ impl Accounts {
                 let sign_out = runtime.session.sign_out();
                 runtime.engine.change_credentials(sign_out).await
             }
-            None => instance_session::sign_out(self.shared.credentials.as_ref(), id).await,
+            None => instance_session::sign_out(&self.shared.credentials, id).await,
         };
         if result.is_ok() {
             self.replace_current(Some(id), None);
         }
-        self.refresh_current();
+        self.refresh_current().await;
         result
     }
 
@@ -594,60 +620,57 @@ impl Accounts {
         }
     }
 
-    /// Saves the credentials of the Account `id`; answers those that were stored before. Runs on a
-    /// blocking thread, because the keyring may wait for the user to unlock it.
+    /// Saves the credentials of the Account `id`; answers those that were stored before.
     async fn replace_credentials(
         &self,
         id: i64,
         credentials: &StoredAccount,
     ) -> Result<Option<StoredAccount>, SignInError> {
-        let store = self.shared.credentials.clone();
         let credentials = credentials.clone();
-        let replaced = tokio::task::spawn_blocking(move || {
+        let replaced = on_keyring(&self.shared.credentials, move |store| {
             let replaced = store.load(id).ok().flatten();
             store.save(id, &credentials).map(|()| replaced)
         })
-        .await
-        .expect("the credential store does not panic")?;
+        .await?;
         Ok(replaced)
     }
 
     /// Whether the keyring holds the API Key or API Token of `credentials` for any Account.
-    fn is_in_use(&self, credentials: &StoredAccount) -> bool {
+    async fn is_in_use(&self, credentials: &StoredAccount) -> bool {
         let ids: Vec<i64> = lock(&self.entries)
             .iter()
             .map(|entry| entry.account.id)
             .collect();
-        ids.into_iter()
-            .any(|id| match self.shared.credentials.load(id) {
-                Ok(stored) => {
-                    stored.is_some_and(|stored| stored.credential == credentials.credential)
-                }
+        let credential = credentials.credential.clone();
+        on_keyring(&self.shared.credentials, move |store| {
+            ids.into_iter().any(|id| match store.load(id) {
+                Ok(stored) => stored.is_some_and(|stored| stored.credential == credential),
                 Err(CredentialError::Corrupt) => false,
                 // Unknown: rather leave a key valid than revoke one that is needed.
                 Err(CredentialError::Keyring(_)) => true,
             })
+        })
+        .await
     }
 
     /// Reads from the keyring whether the current Account is still signed in. When it is not, the
-    /// first Account that is signed in becomes current. A keyring that is not available says nothing
-    /// about an Account, so the current one stays.
-    fn refresh_current(&self) {
-        let accounts: Vec<Account> = lock(&self.entries)
-            .iter()
-            .map(|entry| entry.account.clone())
-            .collect();
+    /// first Account that is signed in becomes current. One whose database cannot be opened is
+    /// current only while no other is signed in, so it does not hide them. A keyring that is not
+    /// available says nothing about an Account, so the current one stays.
+    async fn refresh_current(&self) {
         let before = *lock(&self.current);
-        let stays = accounts
-            .iter()
-            .any(|account| Some(account.id) == before && self.signed_in(account).unwrap_or(true));
-        if !stays {
-            let next = accounts
-                .iter()
-                .find(|account| self.signed_in(account).unwrap_or(false))
-                .map(|account| account.id);
-            self.replace_current(before, next);
+        let mut entries: Vec<Entry> = lock(&self.entries).clone();
+        // In the order of preference: those that can be opened, the current one first.
+        entries.sort_by_key(|entry| (entry.runtime.is_none(), Some(entry.account.id) != before));
+        let mut next = None;
+        for Entry { account, .. } in &entries {
+            let is_current = Some(account.id) == before;
+            if self.signed_in(account).await.unwrap_or(is_current) {
+                next = Some(account.id);
+                break;
+            }
         }
+        self.replace_current(before, next);
     }
 
     /// Makes `next` current, unless a sign-in or sign-out has changed it from `before` by now.
@@ -660,8 +683,8 @@ impl Accounts {
 
     /// Whether the keyring holds the credentials of `account`; an entry that cannot be read does not
     /// count. `None` when the keyring is not available.
-    fn signed_in(&self, account: &Account) -> Option<bool> {
-        match instance_session::stored_account(self.shared.credentials.as_ref(), account) {
+    async fn signed_in(&self, account: &Account) -> Option<bool> {
+        match instance_session::stored_account(&self.shared.credentials, account).await {
             Ok(stored) => Some(stored.is_some()),
             Err(CredentialError::Corrupt) => Some(false),
             Err(error @ CredentialError::Keyring(_)) => {
@@ -721,7 +744,6 @@ mod tests {
     use crate::instance::fake::FAKE_PASSWORD;
     use crate::instance::{FakeInstance, InstanceKind};
     use crate::instance_session::HttpConnector;
-    use crate::instance_settings;
     use std::path::Path;
     use std::time::Duration;
     use wiremock::matchers::{header, method, path};
@@ -876,7 +898,7 @@ mod tests {
         let old = app.path().join("paperless-ai-desktop.db");
         std::fs::write(&old, "old").unwrap();
         let accounts = app.start().await;
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         assert!(accounts.current().is_none());
 
         let fake = FakeInstance::builtin().signed_out();
@@ -898,7 +920,7 @@ mod tests {
         let SignInOutcome::SignedIn { account } = outcome else {
             panic!("signed in, not {outcome:?}");
         };
-        assert_eq!(accounts.status(), AccountStatus::SignedIn { account });
+        assert_eq!(accounts.status().await, AccountStatus::SignedIn { account });
         assert!(db::account_database_path(app.path(), 1).exists());
         let runtime = accounts.current().unwrap();
         assert_eq!(
@@ -919,7 +941,7 @@ mod tests {
             .unwrap();
         first.engine.pause().await.unwrap();
         sign_out_current(&accounts).await.unwrap();
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
 
         app.sign_in(&accounts, "2").await;
         let second = accounts.current().unwrap();
@@ -964,7 +986,7 @@ mod tests {
 
         let accounts = app.start().await;
         assert_eq!(
-            accounts.status(),
+            accounts.status().await,
             AccountStatus::Unavailable {
                 account: summary(2, "2")
             }
@@ -996,6 +1018,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_account_database_that_cannot_be_opened_does_not_hide_another_account() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        app.sign_in(&accounts, "2").await;
+        quit(accounts).await;
+        let broken = db::account_database_path(app.path(), 1);
+        db::delete_files(&broken).unwrap();
+        std::fs::write(&broken, vec![b'x'; 8192]).unwrap();
+
+        let accounts = app.start().await;
+        let second = AccountStatus::SignedIn {
+            account: summary(2, "2"),
+        };
+        assert_eq!(accounts.status().await, second);
+        accounts.sign_out(2).await.unwrap();
+        assert_eq!(
+            accounts.status().await,
+            AccountStatus::Unavailable {
+                account: summary(1, "1")
+            },
+            "no other is signed in"
+        );
+        app.sign_in(&accounts, "2").await;
+        assert_eq!(accounts.status().await, second);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
     async fn a_new_account_never_takes_over_a_left_over_database() {
         let app = App::new();
         let accounts = app.start().await;
@@ -1009,7 +1060,7 @@ mod tests {
         db::delete_files(&db::app_database_path(app.path())).unwrap();
 
         let accounts = app.start().await;
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         app.sign_in(&accounts, "2").await;
         let runtime = accounts.current().unwrap();
         assert!(folders::get_folders(&runtime.pool)
@@ -1024,7 +1075,7 @@ mod tests {
         let app = App::new();
         app.store.save(1, &credentials("1")).unwrap();
         let accounts = app.start().await;
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         assert!(accounts.runtimes().is_empty());
     }
 
@@ -1046,7 +1097,7 @@ mod tests {
         assert_eq!(app.store.load(1).unwrap(), Some(credentials("1")));
         assert!(accounts.is_current(1), "still signed in");
         sign_out_current(&accounts).await.unwrap();
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         accounts
             .sign_out(9)
             .await
@@ -1070,7 +1121,7 @@ mod tests {
 
             let accounts = app.start().await;
             assert_eq!(
-                accounts.status(),
+                accounts.status().await,
                 AccountStatus::SignedIn {
                     account: summary(2, "2")
                 }
@@ -1084,7 +1135,7 @@ mod tests {
             // The current Account loses its entry while the app runs.
             app.store.delete(2).unwrap();
             assert_eq!(
-                accounts.status(),
+                accounts.status().await,
                 AccountStatus::SignedIn {
                     account: summary(3, "3")
                 }
@@ -1113,7 +1164,7 @@ mod tests {
                 (SignInOutcome::failed(SignInFailure::Other), revoked)
             );
             assert!(app.store.load(1).unwrap().is_none());
-            assert_eq!(accounts.status(), AccountStatus::SignedOut);
+            assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         }
     }
 
@@ -1154,17 +1205,17 @@ mod tests {
 
         store.locked.store(true, Ordering::SeqCst);
         let accounts = app.start_with(store.clone()).await;
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         store.locked.store(false, Ordering::SeqCst);
         let signed_in = AccountStatus::SignedIn {
             account: summary(1, "1"),
         };
-        assert_eq!(accounts.status(), signed_in);
+        assert_eq!(accounts.status().await, signed_in);
         store.locked.store(true, Ordering::SeqCst);
-        assert_eq!(accounts.status(), signed_in, "the last answer stands");
+        assert_eq!(accounts.status().await, signed_in, "the last answer stands");
         assert!(accounts.is_current(1));
         sign_out_current(&accounts).await.unwrap();
-        assert_eq!(accounts.status(), AccountStatus::SignedOut);
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         quit(accounts).await;
     }
 
@@ -1294,15 +1345,15 @@ mod tests {
             runtime.start_due.load(Ordering::SeqCst)
         })
         .await;
-        assert!(!accounts.credentials_found(), "still locked");
+        assert!(!accounts.credentials_found().await, "still locked");
         assert!(!found.load(Ordering::SeqCst));
 
         store.locked.store(false, Ordering::SeqCst);
         accounts.wake();
         wait_for("finding the credentials", || found.load(Ordering::SeqCst)).await;
-        assert!(accounts.credentials_found());
+        assert!(accounts.credentials_found().await);
         assert!(accounts.is_current(1));
-        assert!(!accounts.credentials_found(), "only once");
+        assert!(!accounts.credentials_found().await, "only once");
         wait_for("the late start", || {
             !runtime.start_due.load(Ordering::SeqCst)
         })
@@ -1375,6 +1426,56 @@ mod tests {
         .unwrap();
         answer.send(()).unwrap();
         signing_in.await.unwrap();
+        quit(accounts).await;
+    }
+
+    /// Loading waits, too, once `slow` is set.
+    #[derive(Default)]
+    struct SlowStore {
+        store: MemoryStore,
+        slow: AtomicBool,
+    }
+
+    impl CredentialStore for SlowStore {
+        fn load(&self, id: i64) -> Result<Option<StoredAccount>, CredentialError> {
+            if self.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            self.store.load(id)
+        }
+
+        fn save(&self, id: i64, account: &StoredAccount) -> Result<(), CredentialError> {
+            self.store.save(id, account)
+        }
+
+        fn delete(&self, id: i64) -> Result<(), CredentialError> {
+            self.store.delete(id)
+        }
+    }
+
+    /// The test has one thread, so a read on it would hold up everything else.
+    #[tokio::test]
+    async fn reading_the_keyring_holds_up_nothing_else() {
+        let app = App::new();
+        let store = Arc::new(SlowStore::default());
+        let accounts = app.start_with(store.clone()).await;
+        app.sign_in(&accounts, "1").await;
+        let runtime = accounts.get(1).unwrap();
+        store.slow.store(true, Ordering::SeqCst);
+        for read in 0..3 {
+            let (accounts, runtime) = (accounts.clone(), runtime.clone());
+            let reading = tokio::spawn(async move {
+                match read {
+                    0 => drop(accounts.status().await),
+                    1 => drop(runtime.session.sync_client().await),
+                    _ => drop(accounts.sign_out(1).await),
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!reading.is_finished(), "read {read} held up the test");
+            reading.await.unwrap();
+        }
+        store.slow.store(false, Ordering::SeqCst);
         quit(accounts).await;
     }
 

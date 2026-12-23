@@ -6,7 +6,8 @@
 //! - Refreshing Instance settings at start and after a sign-in.
 
 use crate::account;
-use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
+pub use crate::credentials::SharedCredentialStore;
+use crate::credentials::{on_keyring, CredentialError, StoredAccount};
 use crate::db::accounts::Account;
 use crate::instance::ngx::NgxServer;
 use crate::instance::{
@@ -17,9 +18,6 @@ use crate::instance_settings;
 use crate::remote_index::PaperlessAiInstance;
 use sqlx::SqlitePool;
 use std::sync::{Arc, Mutex};
-
-/// The credential store behind an `Arc`, shared with [`InstanceSession`].
-pub type SharedCredentialStore = Arc<dyn CredentialStore>;
 
 /// Builds the client that talks to an Instance with stored credentials: the seam that lets whole
 /// Accounts run against `FakeInstance`s in tests. `None` when the address or the credential cannot be
@@ -106,8 +104,9 @@ impl InstanceSession {
 
     /// This Account's stored credentials; `None` while it is signed out. An entry that cannot be
     /// read counts as signed out.
-    pub fn stored_account(&self) -> Option<StoredAccount> {
-        stored_account(self.credentials.as_ref(), &self.account)
+    pub async fn stored_account(&self) -> Option<StoredAccount> {
+        stored_account(&self.credentials, &self.account)
+            .await
             .ok()
             .flatten()
     }
@@ -116,7 +115,7 @@ impl InstanceSession {
     /// A Paperless-AI Instance is wrapped in [`PaperlessAiInstance`], which answers checksum lookups
     /// from the local remote checksum index.
     pub async fn sync_client(&self) -> Option<Arc<dyn InstanceClient>> {
-        let stored = self.stored_account()?;
+        let stored = self.stored_account().await?;
         match self.build_client(&stored).await? {
             ConnectedClient::PaperlessAi(client) => Some(Arc::new(PaperlessAiInstance::new(
                 client,
@@ -129,7 +128,7 @@ impl InstanceSession {
     /// A Paperless-AI client for this Account. `None` for a Paperless-ngx Account: nothing may
     /// send Paperless-AI requests with its token.
     pub async fn paperless_ai_client(&self) -> Option<Arc<dyn PaperlessAiClient>> {
-        let stored = self.stored_account()?;
+        let stored = self.stored_account().await?;
         match self.build_client(&stored).await? {
             ConnectedClient::PaperlessAi(client) => Some(client),
             ConnectedClient::PaperlessNgx(_) => None,
@@ -138,7 +137,7 @@ impl InstanceSession {
 
     /// Signs this Account out (see [`sign_out`]) and drops its cached Paperless-ngx client.
     pub async fn sign_out(&self) -> Result<(), CredentialError> {
-        let result = sign_out(self.credentials.as_ref(), self.account.id).await;
+        let result = sign_out(&self.credentials, self.account.id).await;
         self.clear_ngx_cache();
         result
     }
@@ -161,7 +160,7 @@ impl InstanceSession {
     /// At start: re-reads what the Instance allows. Returns whether the Account is signed in, so a
     /// full scan should run.
     pub async fn refresh_at_start(&self) -> bool {
-        let Some(stored) = self.stored_account() else {
+        let Some(stored) = self.stored_account().await else {
             return false;
         };
         self.refresh_settings(&stored).await;
@@ -230,19 +229,20 @@ impl InstanceSession {
 
 /// The credentials `store` holds for `account`. An entry left over from another Account that had the
 /// same id (`app.db` was deleted) does not count, so nothing of `account` can be sent with it.
-pub fn stored_account(
-    store: &dyn CredentialStore,
+pub async fn stored_account(
+    store: &SharedCredentialStore,
     account: &Account,
 ) -> Result<Option<StoredAccount>, CredentialError> {
-    let stored = store.load(account.id)?;
+    let id = account.id;
+    let stored = on_keyring(store, move |store| store.load(id)).await?;
     Ok(stored.filter(|stored| stored.identity() == account.identity()))
 }
 
 /// Signs the Account `id` out: revokes the API Key on a Paperless-AI Instance when reachable and
 /// removes the credentials from the store. Local state stays.
-pub async fn sign_out(credentials: &dyn CredentialStore, id: i64) -> Result<(), CredentialError> {
-    let client = credentials
-        .load(id)
+pub async fn sign_out(credentials: &SharedCredentialStore, id: i64) -> Result<(), CredentialError> {
+    let client = on_keyring(credentials, move |store| store.load(id))
+        .await
         .ok()
         .flatten()
         .and_then(|stored| revoking_client(&stored));
@@ -332,7 +332,7 @@ mod tests {
             },
         ] {
             store.save(1, &other).unwrap();
-            assert!(session.stored_account().is_none());
+            assert!(session.stored_account().await.is_none());
             assert!(session.sync_client().await.is_none());
             assert!(session.paperless_ai_client().await.is_none());
             assert!(!session.refresh_at_start().await);

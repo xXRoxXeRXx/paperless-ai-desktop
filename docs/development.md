@@ -22,7 +22,24 @@ What the code does not tell you. Setup and commands are in the [README](../READM
 
 ## The fake in the browser
 
-`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. `unlockKeyring(account)` plays a keyring that was locked at start.
+`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. These act on the Account the window shows; `forAccount(2).setSyncStatus("offline")` acts on another one. `unlockKeyring(account)` plays a keyring that was locked at start.
+
+The query of the page picks the Accounts it starts with; reloading starts them afresh:
+
+| Query | Accounts |
+|---|---|
+| none | All four of the table below |
+| `?accounts=one` | Only Account 1 |
+| `?accounts=none` | No Account: the connect screen |
+
+| Id | Instance | User | State |
+|---|---|---|---|
+| 1 | Paperless-AI, `paperless.example.com` | `anna` | Failed Synchronizations, one folder not available |
+| 2 | Paperless-ngx, `ngx.example.com` | `ngx_demo_anna` | Synchronized |
+| 3 | Paperless-AI, `club.example.org` | `bob` | Paused |
+| 4 | Paperless-ngx, `ngx2.example.com` | `ngx_demo_bob` | Signed out |
+
+The window shows one Account so far, first Account 1. Signing out shows the next one that is signed in. Signing in as the same user on the same address continues with the state the Account had. The fake keeps each Account's state apart, and commands for an unknown id fail as in the backend.
 
 The address entered on the connect screen picks the Instance:
 

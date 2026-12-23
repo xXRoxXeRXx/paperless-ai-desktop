@@ -160,7 +160,7 @@ impl SyncEngine {
     ) -> Result<T, E> {
         let signing_out = self.stop_run().await;
         let result = change.await;
-        drop(signing_out);
+        // Before the guard is dropped: that wakes the runner, whose next run sets its own state.
         if result.is_ok() {
             self.status.set(if self.control.is_paused() {
                 SyncStatus::Paused
@@ -168,6 +168,7 @@ impl SyncEngine {
                 SyncStatus::Synchronized
             });
         }
+        drop(signing_out);
         result
     }
 
@@ -383,6 +384,25 @@ mod tests {
             assert!(changed.is_ok());
             assert_eq!(engine.status(), SyncStatus::Synchronized);
         }
+    }
+
+    #[tokio::test]
+    async fn the_state_is_neutral_before_the_runner_may_start_again() {
+        let pool = db::test_pool().await;
+        let control = SyncControl::load(&pool).await.unwrap();
+        let blocked = Arc::new(Mutex::new(None));
+        let (seen, watched) = (blocked.clone(), control.clone());
+        let status = SyncStatusBoard::with_initial(
+            SyncStatus::SignInRequired,
+            Arc::new(move |_| *seen.lock().unwrap() = Some(watched.is_signing_out())),
+        );
+        let engine = SyncEngine::from_parts(pool, control.clone(), status);
+
+        let changed: Result<(), &str> = engine.change_credentials(async { Ok(()) }).await;
+
+        changed.unwrap();
+        assert_eq!(*blocked.lock().unwrap(), Some(true));
+        assert!(!control.is_signing_out());
     }
 
     #[tokio::test]

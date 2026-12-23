@@ -10,7 +10,7 @@ use crate::instance::InstanceKind;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const SERVICE: &str = "paperless-ai-desktop";
 
@@ -72,6 +72,21 @@ pub trait CredentialStore: Send + Sync {
     fn save(&self, id: i64, account: &StoredAccount) -> Result<(), CredentialError>;
     /// Removes the credentials of the Account `id`. Succeeds when there are none.
     fn delete(&self, id: i64) -> Result<(), CredentialError>;
+}
+
+/// The credential store as the Accounts share it.
+pub type SharedCredentialStore = Arc<dyn CredentialStore>;
+
+/// Runs `work` with the store on a blocking thread: the keyring may wait for the user to unlock it,
+/// and nothing else of the app may wait with it.
+pub async fn on_keyring<T: Send + 'static>(
+    store: &SharedCredentialStore,
+    work: impl FnOnce(&dyn CredentialStore) -> T + Send + 'static,
+) -> T {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || work(store.as_ref()))
+        .await
+        .expect("the credential store does not panic")
 }
 
 fn encode(account: &StoredAccount) -> String {

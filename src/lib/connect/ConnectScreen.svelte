@@ -9,7 +9,16 @@
   import type { ConnectController } from "./connect-controller.svelte";
   import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
 
-  let { controller, signIn }: { controller: ConnectController; signIn: SignInController } = $props();
+  let {
+    controller,
+    signIn,
+    onCancel,
+  }: {
+    controller: ConnectController;
+    signIn: SignInController;
+    /** Set while another Account is signed in: goes back to it. */
+    onCancel?: () => void;
+  } = $props();
 
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
@@ -259,5 +268,13 @@
         {/if}
       </fieldset>
     </form>
+
+    {#if onCancel}
+      <p class="mt-4 text-center">
+        <button class="link-button" type="button" disabled={signIn.busy} onclick={onCancel} data-testid="connect-cancel">
+          {$_("connect_cancel")}
+        </button>
+      </p>
+    {/if}
   </div>
 </main>

@@ -1,17 +1,16 @@
 import { DEFAULT_PREFERENCES } from "../settings/preferences";
+import { FakeAccount, type FakeAccountHost, type FakeAccountState } from "./fake-account";
 import type {
   Account,
   AccountPorts,
   AccountStatus,
   ActivityEntry,
   AddFolderOutcome,
-  ArchiveMode,
   ApiKeySignIn,
   ApiTokenSignIn,
   CodeSignIn,
   DesktopAdapter,
   ExclusionOutcome,
-  ExclusionRefusal,
   FailedSynchronization,
   InstanceKind,
   InstanceCheck,
@@ -179,11 +178,14 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
   },
 ];
 
+type AppMethod = Exclude<keyof DesktopAdapter, "forAccount">;
+
 /**
- * Every method of the adapter and of an Account's ports, so the fake can make any of them fail or wait. A method added to
- * the interface fails to compile here until it is listed.
+ * Every method of the adapter itself, so the fake can make any of them fail or wait
+ * (`ACCOUNT_METHODS` lists those of an Account). A method added to the interface fails to compile
+ * here until it is listed.
  */
-const ADAPTER_METHODS: Record<AdapterMethod, true> = {
+const APP_METHODS: Record<AppMethod, true> = {
   getAppVersion: true,
   checkInstance: true,
   getDefaultDeviceName: true,
@@ -194,20 +196,6 @@ const ADAPTER_METHODS: Record<AdapterMethod, true> = {
   signInWithApiToken: true,
   signOut: true,
   onAccountChanged: true,
-  pickFolder: true,
-  listWatchedFolders: true,
-  addWatchedFolder: true,
-  removeWatchedFolder: true,
-  onWatchedFoldersChanged: true,
-  setExclusionPatterns: true,
-  getSyncPaused: true,
-  pauseSync: true,
-  resumeSync: true,
-  getSyncStatus: true,
-  onSyncStatusChanged: true,
-  onSyncProgress: true,
-  getInstanceInfo: true,
-  setTikaEnabled: true,
   openRepository: true,
   openLogFolder: true,
   checkForUpdate: true,
@@ -215,30 +203,21 @@ const ADAPTER_METHODS: Record<AdapterMethod, true> = {
   installUpdate: true,
   abandonUpdate: true,
   relaunch: true,
-  listFailedSynchronizations: true,
-  retryFailedSynchronizations: true,
-  revealLocalFile: true,
-  listActivity: true,
-  openDocument: true,
   getPreferences: true,
   setPreferences: true,
 };
 
-export type AdapterMethod = Exclude<keyof DesktopAdapter, "forAccount"> | keyof AccountPorts;
+export type AdapterMethod = AppMethod | keyof AccountPorts;
 
-/** State the fake starts from; tests override what they need. */
+/** App-wide state of the fake; `FakeAccountState` is what belongs to one Account. */
 export interface FakeDesktopState {
   appVersion: string;
   deviceName: string;
-  /** The Account "in the keyring". */
-  account: Account | null;
   users: FakeUser[];
   /** Valid personal API Keys: key -> user id. */
   apiKeys: Record<string, number>;
   /** Valid Paperless-ngx API Tokens: token -> user. */
   apiTokens: Record<string, { id: number; displayName: string }>;
-  /** The kind of the signed-in Instance, as the Rust side stores it after sign-in. */
-  instanceKind: InstanceKind | null;
   /**
    * Whether the Instance refuses password sign-in. In the browser, an address whose host contains
    * `sso` behaves like this as well.
@@ -246,28 +225,10 @@ export interface FakeDesktopState {
   passwordLoginDisabled: boolean;
   /** Fixed answers of `checkInstance`, by normalised address. Other addresses follow `demoCheck`. */
   instances: Record<string, InstanceCheck>;
-  /**
-   * The archive mode of the signed-in Instance, as the Rust side stores it after sign-in. Signing
-   * in to a Paperless-AI Instance sets it to `builtin`.
-   */
-  archiveMode: ArchiveMode | null;
-  /** The Paperless-AI version of the signed-in Instance; signing in sets it from `demoCheck`. */
-  instanceVersion: string | null;
-  /** Paperless-ngx: "Tika is enabled in Paperless-ngx". */
-  tikaEnabled: boolean;
-  /** How often every Watched Folder was scanned again (after the Tika setting changed). */
-  rescans: number;
   /** How often "Repository" in Settings → About was opened. */
   repositoryOpened: number;
   /** How often "Open log folder" was used. */
   logFolderOpened: number;
-  /** Synchronization is paused. */
-  syncPaused: boolean;
-  failedSynchronizations: FailedSynchronization[];
-  /** The Activity log, newest first. */
-  activity: ActivityEntry[];
-  /** Document ids "Open in Paperless-AI" was used for. */
-  openedDocuments: number[];
   /** Stored settings, as in the app database. */
   preferences: Preferences;
   /** The system refuses to change the login item ("Start with the system"). */
@@ -282,19 +243,39 @@ export interface FakeDesktopState {
   updateInstallFails: boolean;
   /** What happened around an install, in order: `prepared`, `installed`, `abandoned`, `relaunched`. */
   updateSteps: string[];
-  /** Ids "Show in folder" was used for; ids listed in `missingFiles` answer `notFound`. */
-  revealed: number[];
-  missingFiles: number[];
   /** "Show in folder" cannot open the file manager: it answers `failed` with this message. */
   fileManagerFailure: string | null;
-  /** The overall state; pausing and resuming change it, `setSyncStatus` too. */
-  syncStatus: SyncStatus;
-  watchedFolders: WatchedFolder[];
   /** What the folder picker returns; `null` acts as if the user cancelled. */
   pickedFolder: string | null;
   /** Simulated time a backend call takes, so `npm run dev` shows loading states. */
   latencyMs: number;
 }
+
+/**
+ * What the fake starts from; tests override what they need. Either `accounts`, or the state of a
+ * single Account: of `account`, or without one, of the first Account that signs in.
+ */
+export type FakeOptions = Partial<FakeDesktopState> &
+  Partial<Omit<FakeAccountState, "signedIn">> & { accounts?: Partial<FakeAccountState>[] };
+
+/** The options that describe the single Account; one that is missing here fails to compile. */
+const ACCOUNT_OPTIONS = new Set<string>(
+  Object.keys({
+    instanceKind: true,
+    archiveMode: true,
+    instanceVersion: true,
+    tikaEnabled: true,
+    rescans: true,
+    syncPaused: true,
+    syncStatus: true,
+    watchedFolders: true,
+    failedSynchronizations: true,
+    activity: true,
+    openedDocuments: true,
+    revealed: true,
+    missingFiles: true,
+  } satisfies Record<Exclude<keyof FakeAccountState, "account" | "signedIn">, true>),
+);
 
 /**
  * An in-memory backend for `npm run dev` in a browser and for tests.
@@ -310,6 +291,9 @@ export interface FakeDesktopState {
  *   `emitSyncProgress`, `setFolderAvailable`, `setFolderCounts`, `storeInstanceInfo`,
  *   `recordActivity`, `recordFailedSynchronizations`, `setPickedFolder`,
  *   `setFileManagerFailure`, `expireTickets`.
+ *
+ * Each Account has its own state: `forAccount(id)` answers its ports and hooks. The fake's own
+ * ports and hooks are those of the current Account.
  */
 export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** The fake's internals: the browser demo uses them; tests should not (see above). */
@@ -319,28 +303,29 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** Methods whose answers wait until the test releases them: the next one, or all. */
   readonly #holds = new Map<AdapterMethod, { released: Promise<void>; once: boolean }>();
 
-  constructor(initial: Partial<FakeDesktopState> = {}) {
+  readonly #host: FakeAccountHost;
+  /** In the order they were added; the first may be a stand-in no Account has signed in to yet. */
+  readonly #accounts: FakeAccount[];
+  /** The Account the window shows; when none is signed in, the one shown last. */
+  #current: FakeAccount;
+
+  constructor(options: FakeOptions = {}) {
+    const { accounts, account = null, ...rest } = options;
+    const single: Partial<FakeAccountState> = {};
+    const initial: Partial<FakeDesktopState> = {};
+    for (const [key, value] of Object.entries(rest)) {
+      Object.assign(ACCOUNT_OPTIONS.has(key) ? single : initial, { [key]: value });
+    }
     this.state = {
       appVersion: "0.0.0-dev",
       deviceName: "Paperless-AI Desktop (fake-pc)",
-      account: null,
       users: DEMO_USERS,
       apiKeys: DEMO_API_KEYS,
       apiTokens: DEMO_API_TOKENS,
-      instanceKind: null,
       passwordLoginDisabled: false,
       instances: {},
-      archiveMode: null,
-      instanceVersion: null,
-      tikaEnabled: false,
-      rescans: 0,
       repositoryOpened: 0,
       logFolderOpened: 0,
-      syncPaused: false,
-      syncStatus: "synchronized",
-      failedSynchronizations: [],
-      activity: [],
-      openedDocuments: [],
       preferences: { ...DEFAULT_PREFERENCES },
       loginItemRefused: false,
       availableUpdate: null,
@@ -349,19 +334,23 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       prepareUpdateFails: false,
       updateInstallFails: false,
       updateSteps: [],
-      revealed: [],
-      missingFiles: [],
       fileManagerFailure: null,
-      watchedFolders: [],
       pickedFolder: DEMO_PICKED_FOLDER,
       latencyMs: 0,
       ...initial,
     };
-    // The demo list is shared; the fake changes only its own copy.
-    this.state.watchedFolders = structuredClone(this.state.watchedFolders);
-    this.state.failedSynchronizations = structuredClone(this.state.failedSynchronizations);
-    this.state.activity = structuredClone(this.state.activity);
-    for (const name of Object.keys(ADAPTER_METHODS) as AdapterMethod[]) {
+    this.#host = {
+      delay: () => this.delay(),
+      pickedFolder: () => this.state.pickedFolder,
+      fileManagerFailure: () => this.state.fileManagerFailure,
+      call: (name, method, args) => this.#call(name, method, args),
+    };
+    const seeds = accounts ?? [{ ...single, signedIn: account !== null, account }];
+    this.#accounts = seeds.map((seed) => new FakeAccount(this.#host, seed));
+    // Always one, so that the fake's own ports answer before an Account signs in.
+    if (this.#accounts.length === 0) this.#accounts.push(new FakeAccount(this.#host));
+    this.#current = this.#firstSignedIn() ?? this.#accounts[0];
+    for (const name of Object.keys(APP_METHODS) as AppMethod[]) {
       const method = (this[name] as (...args: unknown[]) => Promise<unknown>).bind(this);
       Object.defineProperty(this, name, {
         configurable: true,
@@ -419,26 +408,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return method(...args);
   }
 
-  /** Test and demo hook: Synchronization wrote `entry` to the Activity log (newest first). */
-  recordActivity(entry: ActivityEntry): void {
-    this.state.activity = [structuredClone(entry), ...this.state.activity.filter((item) => item.id !== entry.id)];
-  }
-
-  /** Test and demo hook: Synchronization recorded these Failed Synchronizations. */
-  recordFailedSynchronizations(items: FailedSynchronization[]): void {
-    const ids = new Set(items.map((item) => item.id));
-    this.state.failedSynchronizations = [
-      ...this.state.failedSynchronizations.filter((item) => !ids.has(item.id)),
-      ...structuredClone(items),
-    ];
-  }
-
-  /** Test and demo hook: Synchronization moved the counts of a Watched Folder on. */
-  setFolderCounts(id: number, counts: StateCounts): void {
-    const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
-    if (folder) folder.counts = { ...counts };
-  }
-
   /** Test and demo hook: what the user picks in the next folder picker; `null` cancels. */
   setPickedFolder(path: string | null): void {
     this.state.pickedFolder = path;
@@ -447,15 +416,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** Test and demo hook: "Show in folder" cannot open the file manager (`null`: it can again). */
   setFileManagerFailure(message: string | null): void {
     this.state.fileManagerFailure = message;
-  }
-
-  /**
-   * Test and demo hook: Synchronization stored newer facts about the signed-in Instance (its
-   * version after an upgrade, or its archive mode), as the queue runner does while the app runs.
-   */
-  storeInstanceInfo(info: Partial<Pick<InstanceInfo, "version" | "archiveMode">>): void {
-    if (info.version !== undefined) this.state.instanceVersion = info.version;
-    if (info.archiveMode !== undefined) this.state.archiveMode = info.archiveMode;
   }
 
   /** Open two-factor tickets: ticket -> user. */
@@ -479,13 +439,21 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   }
 
   async getAccount(): Promise<AccountStatus> {
-    const account = this.state.account;
-    return account ? this.statusFor(account) : { kind: "signedOut" };
+    const { account, signedIn } = this.#current.state;
+    return account && signedIn ? statusFor(account) : { kind: "signedOut" };
   }
 
-  async signOut(_accountId?: number): Promise<void> {
+  /** Like the backend: the Account keeps its state, and the first one still signed in is shown. */
+  async signOut(accountId = this.#current.state.account?.id): Promise<void> {
     await this.delay();
-    this.state.account = null;
+    const entry = this.#accounts.find((candidate) => candidate.state.account?.id === accountId);
+    if (!entry?.state.signedIn) return;
+    entry.credentialsChanged(false);
+    if (entry === this.#current) this.#current = this.#firstSignedIn() ?? entry;
+  }
+
+  #firstSignedIn(): FakeAccount | undefined {
+    return this.#accounts.find((entry) => entry.state.signedIn);
   }
 
   readonly #accountListeners = new Set<() => void>();
@@ -497,23 +465,124 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   /** Test and demo hook: the keyring, locked so far, is unlocked and holds `account`. */
   unlockKeyring(account: Account): void {
-    this.state.account = account;
+    this.#makeCurrent(account);
     for (const listener of this.#accountListeners) listener();
   }
 
-  /** The fake has one state, whichever Account is signed in, so it is every Account's ports. */
-  forAccount(_accountId: number): AccountPorts {
-    return this;
+  /**
+   * The Account `accountId` with its hooks, e.g. `forAccount(2).setSyncStatus("offline")`. Its
+   * commands fail for an unknown Account and for one whose database cannot be opened.
+   */
+  forAccount(accountId: number): FakeAccount {
+    const entry = this.#accounts.find((candidate) => candidate.state.account?.id === accountId);
+    if (entry && !isBroken(entry.state.account!)) return entry;
+    return new FakeAccount(this.#host, entry?.state, accountId);
   }
 
-  /** The id of each Account that signed in so far, by its identity. */
-  readonly #accountIds = new Map<string, number>();
+  // The ports and hooks of the current Account, for tests with one Account.
 
-  #accountId(kind: InstanceKind, instanceUrl: string, userId: number): number {
-    const identity = `${kind} ${instanceUrl} ${userId}`;
-    const id = this.#accountIds.get(identity) ?? this.#accountIds.size + 1;
-    this.#accountIds.set(identity, id);
-    return id;
+  pickFolder(title: string): Promise<string | null> {
+    return this.#current.pickFolder(title);
+  }
+
+  listWatchedFolders(): Promise<WatchedFolder[]> {
+    return this.#current.listWatchedFolders();
+  }
+
+  addWatchedFolder(path: string): Promise<AddFolderOutcome> {
+    return this.#current.addWatchedFolder(path);
+  }
+
+  removeWatchedFolder(id: number): Promise<void> {
+    return this.#current.removeWatchedFolder(id);
+  }
+
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
+    return this.#current.onWatchedFoldersChanged(handler);
+  }
+
+  setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
+    return this.#current.setExclusionPatterns(folderId, patterns);
+  }
+
+  getSyncPaused(): Promise<boolean> {
+    return this.#current.getSyncPaused();
+  }
+
+  pauseSync(): Promise<void> {
+    return this.#current.pauseSync();
+  }
+
+  resumeSync(): Promise<void> {
+    return this.#current.resumeSync();
+  }
+
+  getSyncStatus(): Promise<SyncStatus> {
+    return this.#current.getSyncStatus();
+  }
+
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
+    return this.#current.onSyncStatusChanged(handler);
+  }
+
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
+    return this.#current.onSyncProgress(handler);
+  }
+
+  getInstanceInfo(): Promise<InstanceInfo> {
+    return this.#current.getInstanceInfo();
+  }
+
+  setTikaEnabled(enabled: boolean): Promise<void> {
+    return this.#current.setTikaEnabled(enabled);
+  }
+
+  listFailedSynchronizations(): Promise<FailedSynchronization[]> {
+    return this.#current.listFailedSynchronizations();
+  }
+
+  retryFailedSynchronizations(ids?: number[]): Promise<number> {
+    return this.#current.retryFailedSynchronizations(ids);
+  }
+
+  revealLocalFile(id: number): Promise<RevealOutcome> {
+    return this.#current.revealLocalFile(id);
+  }
+
+  listActivity(): Promise<ActivityEntry[]> {
+    return this.#current.listActivity();
+  }
+
+  openDocument(documentId: number): Promise<void> {
+    return this.#current.openDocument(documentId);
+  }
+
+  recordActivity(entry: ActivityEntry): void {
+    this.#current.recordActivity(entry);
+  }
+
+  recordFailedSynchronizations(items: FailedSynchronization[]): void {
+    this.#current.recordFailedSynchronizations(items);
+  }
+
+  setFolderCounts(id: number, counts: StateCounts): void {
+    this.#current.setFolderCounts(id, counts);
+  }
+
+  storeInstanceInfo(info: Partial<Pick<InstanceInfo, "version" | "archiveMode">>): void {
+    this.#current.storeInstanceInfo(info);
+  }
+
+  setFolderAvailable(id: number, available: boolean): void {
+    this.#current.setFolderAvailable(id, available);
+  }
+
+  emitSyncProgress(progress: SyncProgress): void {
+    this.#current.emitSyncProgress(progress);
+  }
+
+  setSyncStatus(status: SyncStatus): void {
+    this.#current.setSyncStatus(status);
   }
 
   async signIn({ url, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
@@ -569,148 +638,11 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     // As Paperless-ngx: the token is checked before the version headers are sent.
     if (!user) return { kind: "failed", reason: "invalidToken", message: null };
     if (server.apiVersion < 9) return { kind: "failed", reason: "ngxVersionTooOld", message: server.version };
-    const account: Account = {
-      id: this.#accountId("paperlessNgx", instanceUrl, user.id),
-      kind: "paperlessNgx",
-      instanceUrl,
-      userId: String(user.id),
-      displayName: user.displayName,
-    };
-    this.state.account = account;
-    this.state.instanceKind = "paperlessNgx";
-    this.state.archiveMode = null;
-    this.state.instanceVersion = server.version;
-    return this.statusFor(account);
-  }
-
-  async pickFolder(_title: string): Promise<string | null> {
-    return this.state.pickedFolder;
-  }
-
-  async listWatchedFolders(): Promise<WatchedFolder[]> {
-    await this.delay();
-    return structuredClone(this.state.watchedFolders);
-  }
-
-  /** Refuses overlaps like the Rust `watched_folders::check_overlap` (paths compared lexically). */
-  async addWatchedFolder(input: string): Promise<AddFolderOutcome> {
-    await this.delay();
-    const path = trimFolderPath(input);
-    for (const existing of this.state.watchedFolders) {
-      const relation = folderRelation(path, existing.path);
-      if (relation === "same") return { kind: "refused", refusal: { kind: "alreadyWatched", path } };
-      if (relation === "inside") {
-        return { kind: "refused", refusal: { kind: "insideWatchedFolder", path, existingPath: existing.path } };
-      }
-      if (relation === "contains") {
-        return { kind: "refused", refusal: { kind: "containsWatchedFolder", path, existingPath: existing.path } };
-      }
-    }
-    const id = Math.max(0, ...this.state.watchedFolders.map((folder) => folder.id)) + 1;
-    const folder: WatchedFolder = {
-      id,
-      path,
-      exclusionPatterns: [],
-      counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 },
-      available: true,
-    };
-    this.state.watchedFolders.push(folder);
-    return { kind: "added", folder: structuredClone(folder) };
-  }
-
-  async removeWatchedFolder(id: number): Promise<void> {
-    await this.delay();
-    this.state.watchedFolders = this.state.watchedFolders.filter((folder) => folder.id !== id);
-    // Like the backend: the folder's Local Files go, so do their Failed Synchronizations.
-    // Activity stays; it names files by path and outlives the folder.
-    this.state.failedSynchronizations = this.state.failedSynchronizations.filter(
-      (item) => item.watchedFolderId !== id,
-    );
-  }
-
-  readonly #folderListeners = new Set<() => void>();
-
-  async onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
-    this.#folderListeners.add(handler);
-    return () => this.#folderListeners.delete(handler);
-  }
-
-  /** Test and demo hook: a Watched Folder became available or not, like the backend reports it. */
-  setFolderAvailable(id: number, available: boolean): void {
-    const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
-    if (!folder || folder.available === available) return;
-    folder.available = available;
-    for (const listener of this.#folderListeners) listener();
-  }
-
-  /** Normalises and refuses like the Rust `exclusions::normalize_patterns` (simplified). */
-  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
-    await this.delay();
-    const folder = this.state.watchedFolders.find((candidate) => candidate.id === folderId);
-    if (!folder) return { kind: "refused", refusal: { kind: "folderNotFound" } };
-    const normalised: string[] = [];
-    for (const raw of patterns) {
-      const pattern = raw.trim().replaceAll("\\", "/").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
-      if (pattern === "") continue;
-      const refusal = patternRefusal(pattern);
-      if (refusal) return { kind: "refused", refusal };
-      if (!normalised.some((existing) => existing.toLowerCase() === pattern.toLowerCase())) normalised.push(pattern);
-    }
-    folder.exclusionPatterns = normalised;
-    return { kind: "saved", patterns: [...normalised] };
-  }
-
-  async getSyncPaused(): Promise<boolean> {
-    return this.state.syncPaused;
-  }
-
-  async pauseSync(): Promise<void> {
-    this.state.syncPaused = true;
-    this.setSyncStatus("paused");
-  }
-
-  async resumeSync(): Promise<void> {
-    this.state.syncPaused = false;
-    this.setSyncStatus("synchronized");
-  }
-
-  async getSyncStatus(): Promise<SyncStatus> {
-    return this.state.syncStatus;
-  }
-
-  readonly #statusListeners = new Set<(status: SyncStatus) => void>();
-
-  async onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
-    this.#statusListeners.add(handler);
-    return () => this.#statusListeners.delete(handler);
-  }
-
-  readonly #progressListeners = new Set<(progress: SyncProgress) => void>();
-
-  async onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
-    this.#progressListeners.add(handler);
-    return () => this.#progressListeners.delete(handler);
-  }
-
-  /** Test and demo hook: the backend reports progress of the running Synchronization. */
-  emitSyncProgress(progress: SyncProgress): void {
-    for (const listener of this.#progressListeners) listener(progress);
-  }
-
-  async getInstanceInfo(): Promise<InstanceInfo> {
-    await this.delay();
-    return {
-      kind: this.state.instanceKind,
-      archiveMode: this.state.archiveMode,
-      version: this.state.instanceVersion,
-      tikaEnabled: this.state.tikaEnabled,
-    };
-  }
-
-  async setTikaEnabled(enabled: boolean): Promise<void> {
-    await this.delay();
-    this.state.tikaEnabled = enabled;
-    this.state.rescans += 1;
+    const entry = this.#open("paperlessNgx", instanceUrl, user.id, user.displayName);
+    entry.state.instanceKind = "paperlessNgx";
+    entry.state.archiveMode = null;
+    entry.state.instanceVersion = server.version;
+    return statusFor(entry.state.account!);
   }
 
   async openRepository(): Promise<void> {
@@ -728,14 +660,15 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return this.state.availableUpdate ? { ...this.state.availableUpdate } : null;
   }
 
-  /** Like the backend: pauses Synchronization (and remembers to resume it). */
+  /** Like the backend: pauses every Account (and remembers which to resume). */
   async prepareUpdate(): Promise<void> {
     await this.delay();
     if (this.state.prepareUpdateFails) throw "uploads are still running";
     this.state.updateSteps.push("prepared");
-    if (!this.state.syncPaused) {
-      this.#resumeAfterUpdate = true;
-      await this.pauseSync();
+    for (const entry of this.#accounts) {
+      if (entry.state.syncPaused) continue;
+      this.#resumeAfterUpdate.push(entry);
+      await entry.pauseSync();
     }
   }
 
@@ -756,53 +689,15 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   async abandonUpdate(): Promise<void> {
     this.state.updateSteps.push("abandoned");
-    if (this.#resumeAfterUpdate) {
-      this.#resumeAfterUpdate = false;
-      await this.resumeSync();
-    }
+    for (const entry of this.#resumeAfterUpdate.splice(0)) await entry.resumeSync();
   }
 
   async relaunch(): Promise<void> {
     this.state.updateSteps.push("relaunched");
   }
 
-  #resumeAfterUpdate = false;
-
-  async listFailedSynchronizations(): Promise<FailedSynchronization[]> {
-    await this.delay();
-    return structuredClone(this.state.failedSynchronizations);
-  }
-
-  /** Like the backend: the rows go back to pending (the folder counts move along). */
-  async retryFailedSynchronizations(ids?: number[]): Promise<number> {
-    await this.delay();
-    const retried = this.state.failedSynchronizations.filter((item) => !ids || ids.includes(item.id));
-    this.state.failedSynchronizations = this.state.failedSynchronizations.filter((item) => !retried.includes(item));
-    for (const item of retried) {
-      const folder = this.state.watchedFolders.find((candidate) => candidate.id === item.watchedFolderId);
-      if (folder && folder.counts.failed > 0) {
-        folder.counts.failed -= 1;
-        folder.counts.pending += 1;
-      }
-    }
-    return retried.length;
-  }
-
-  async revealLocalFile(id: number): Promise<RevealOutcome> {
-    if (this.state.missingFiles.includes(id)) return { kind: "notFound" };
-    if (this.state.fileManagerFailure !== null) return { kind: "failed", message: this.state.fileManagerFailure };
-    this.state.revealed.push(id);
-    return { kind: "shown" };
-  }
-
-  async listActivity(): Promise<ActivityEntry[]> {
-    await this.delay();
-    return structuredClone(this.state.activity);
-  }
-
-  async openDocument(documentId: number): Promise<void> {
-    this.state.openedDocuments.push(documentId);
-  }
+  /** The Accounts `prepareUpdate` paused. */
+  readonly #resumeAfterUpdate: FakeAccount[] = [];
 
   async getPreferences(): Promise<Preferences> {
     return { ...this.state.preferences };
@@ -825,13 +720,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return { ...preferences };
   }
 
-  /** Test and demo hook: the backend reports a new overall state (e.g. `offline`). */
-  setSyncStatus(status: SyncStatus): void {
-    if (this.state.syncStatus === status) return;
-    this.state.syncStatus = status;
-    for (const listener of this.#statusListeners) listener(status);
-  }
-
   /** Lets every open two-factor ticket expire, like the Instance after a few minutes. */
   expireTickets(): void {
     this.#tickets.clear();
@@ -839,42 +727,64 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   private signedIn(url: string, user: FakeUser): SignInOutcome {
     const instanceUrl = normaliseUrl(url);
-    const account: Account = {
-      id: this.#accountId("paperlessAi", instanceUrl, user.id),
-      kind: "paperlessAi",
-      instanceUrl,
-      userId: String(user.id),
-      displayName: user.displayName ?? user.username,
-    };
-    this.state.account = account;
-    const check = this.state.instances[account.instanceUrl] ?? demoCheck(account.instanceUrl);
+    const entry = this.#open("paperlessAi", instanceUrl, user.id, user.displayName ?? user.username);
+    const check = this.state.instances[instanceUrl] ?? demoCheck(instanceUrl);
     if (check.kind === "connected" && check.instanceKind === "paperlessAi") {
-      this.state.instanceKind = "paperlessAi";
-      this.state.archiveMode = "builtin";
-      this.state.instanceVersion = check.version;
+      entry.state.instanceKind = "paperlessAi";
+      entry.state.archiveMode = "builtin";
+      entry.state.instanceVersion = check.version;
       // `switched`: the app restarts later and this Paperless-AI's session then reports that its
       // archive moved to Paperless-ngx (the start check stops Synchronization).
-      if (new URL(account.instanceUrl).hostname.includes("switched")) {
-        this.state.archiveMode = "paperless";
-        this.setSyncStatus("companionMode");
+      if (hostOf(instanceUrl).includes("switched")) {
+        entry.state.archiveMode = "paperless";
+        entry.setSyncStatus("companionMode");
       }
       // `http://away.local`: the computer moves to a network where the name is not local.
-      if (!check.encrypted && new URL(account.instanceUrl).hostname.includes("away")) {
-        this.setSyncStatus("httpRefused");
-      }
+      if (!check.encrypted && hostOf(instanceUrl).includes("away")) entry.setSyncStatus("httpRefused");
     }
-    return this.statusFor(account);
+    return statusFor(entry.state.account!);
   }
 
-  /** Like the Rust `Accounts::status`: a host with `broken` has an Account database that cannot be opened. */
-  private statusFor(account: Account): Exclude<AccountStatus, { kind: "signedOut" }> {
-    return { kind: hostOf(account.instanceUrl).includes("broken") ? "unavailable" : "signedIn", account };
+  /**
+   * The Account of an accepted sign-in, now signed in and current: the one with this identity and
+   * its kept state, or a new one.
+   */
+  #open(kind: InstanceKind, instanceUrl: string, userId: number, displayName: string): FakeAccount {
+    const known = this.#accounts.find(({ state: { account } }) =>
+      account?.kind === kind && account.instanceUrl === instanceUrl && account.userId === String(userId));
+    const id = known?.state.account?.id ?? Math.max(0, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
+    return this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName });
+  }
+
+  #makeCurrent(account: Account): FakeAccount {
+    let entry = this.#accounts.find((candidate) => candidate.state.account?.id === account.id);
+    if (entry) {
+      entry.credentialsChanged(true);
+    } else {
+      // The first Account takes over what the constructor's options described.
+      entry = this.#accounts.find((candidate) => candidate.state.account === null);
+      if (!entry) this.#accounts.push((entry = new FakeAccount(this.#host)));
+      entry.state.signedIn = true;
+    }
+    entry.state.account = account;
+    this.#current = entry;
+    return entry;
   }
 
   private delay(): Promise<void> {
     if (this.state.latencyMs <= 0) return Promise.resolve();
     return new Promise((resolve) => setTimeout(resolve, this.state.latencyMs));
   }
+}
+
+/** Like the Rust `Accounts::status`. */
+function statusFor(account: Account): Exclude<AccountStatus, { kind: "signedOut" }> {
+  return { kind: isBroken(account) ? "unavailable" : "signedIn", account };
+}
+
+/** A host with `broken` has an Account database that cannot be opened. */
+function isBroken(account: Account): boolean {
+  return hostOf(account.instanceUrl).includes("broken");
 }
 
 /** The same normalisation as the Rust `normalise_url`. */
@@ -943,41 +853,6 @@ export function demoCheck(url: string): InstanceCheck {
   if (host.includes("old")) return { kind: "versionTooOld", found: "4.8.2" };
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
   return { kind: "connected", url, instanceKind: "paperlessAi", encrypted, version: "4.9.0" };
-}
-
-function patternRefusal(pattern: string): ExclusionRefusal | null {
-  if (pattern.startsWith("/") || /^[a-z]:/i.test(pattern) || pattern.split("/").includes("..")) {
-    return { kind: "notRelative", pattern };
-  }
-  if (pattern.startsWith("!")) return { kind: "negation", pattern };
-  const unbalanced = (open: string, close: string) => pattern.split(open).length !== pattern.split(close).length;
-  if (unbalanced("[", "]") || unbalanced("{", "}")) {
-    return { kind: "invalidGlob", pattern, message: "unclosed character class or alternation" };
-  }
-  return null;
-}
-
-function trimFolderPath(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "");
-  return trimmed === "" ? path.slice(0, 1) : trimmed;
-}
-
-/** Windows-style paths compare without case and with either separator, POSIX paths exactly. */
-function folderParts(path: string): string[] {
-  const windows = /^([a-z]:|\\\\)/i.test(path);
-  const parts = path.split(windows ? /[\\/]+/ : /\/+/).filter((part) => part !== "");
-  return windows ? parts.map((part) => part.toLowerCase()) : parts;
-}
-
-function folderRelation(candidate: string, existing: string): "same" | "inside" | "contains" | null {
-  const a = folderParts(candidate);
-  const b = folderParts(existing);
-  const common = a.findIndex((part, index) => part !== b[index]);
-  const shared = common === -1 ? a.length : common;
-  if (shared === a.length && shared === b.length) return "same";
-  if (shared === b.length) return "inside";
-  if (shared === a.length) return "contains";
-  return null;
 }
 
 function hostOf(url: string): string {

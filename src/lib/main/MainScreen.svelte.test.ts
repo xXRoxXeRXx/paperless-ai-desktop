@@ -169,10 +169,10 @@ describe("MainScreen", () => {
 });
 
 describe("SyncStatusPanel in the header", () => {
-  const renderWith = async (fake: FakeDesktopAdapter, onSignOut = vi.fn()) => {
-    render(MainScreen, { account, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app(), onSignOut });
+  const renderWith = async (fake: FakeDesktopAdapter, onSignInAgain = vi.fn()) => {
+    render(MainScreen, { account, folders: folders(), instance: instance(fake), syncStatus: syncStatus(fake), problems: problems(), activity: activity(), ...app(), onSignInAgain });
     await screen.findByText(en.status_synchronized);
-    return onSignOut;
+    return onSignInAgain;
   };
 
   it("shows each overall state with its token colour", async () => {
@@ -247,10 +247,10 @@ describe("SyncStatusPanel in the header", () => {
   it("offers to sign in again instead of pausing when the key was refused", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter();
-    const onSignOut = await renderWith(fake);
+    const onSignInAgain = await renderWith(fake);
     fake.setSyncStatus("signInRequired");
     await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
-    expect(onSignOut).toHaveBeenCalledOnce();
+    expect(onSignInAgain).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: en.status_pause })).not.toBeInTheDocument();
   });
 
@@ -271,7 +271,7 @@ describe("SyncStatusPanel in the header", () => {
   it("sends a Paperless-AI that now keeps its archive in Paperless-ngx to the connect screen", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter();
-    const onSignOut = await renderWith(fake);
+    const onSignInAgain = await renderWith(fake);
     fake.setSyncStatus("companionMode");
     expect(await screen.findByTestId("sync-status-title")).toHaveTextContent(en.status_companion_mode);
     expect(screen.getByTestId("sync-companion-mode")).toHaveTextContent(
@@ -279,7 +279,7 @@ describe("SyncStatusPanel in the header", () => {
     );
     expect(screen.queryByRole("button", { name: en.status_pause })).not.toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: en.status_companion_mode_sign_in }));
-    expect(onSignOut).toHaveBeenCalledOnce();
+    expect(onSignInAgain).toHaveBeenCalledOnce();
   });
 
   it("names the moved archive in German", async () => {

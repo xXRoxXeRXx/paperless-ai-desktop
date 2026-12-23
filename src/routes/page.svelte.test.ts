@@ -1,6 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
 import { describe, expect, it, vi } from "vitest";
+
+// The demo without Accounts: the fake is made when the adapter is imported.
+vi.hoisted(() => window.history.replaceState(null, "", "/?accounts=none"));
+
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { DEFAULT_PREFERENCES } from "#lib/settings/preferences.ts";
@@ -69,6 +73,12 @@ describe("app shell", () => {
   it("shows the state of the Account signed in now, not of the previous one", async () => {
     fake.state.latencyMs = 0;
     await storePreferences({ language: "en" });
+    // Bob's Account was paused earlier; signing in to it announces no change.
+    const bob = await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_bob" });
+    if (bob.kind !== "signedIn") throw new Error("not signed in");
+    await fake.forAccount(bob.account.id).pauseSync();
+    await fake.signOut(bob.account.id);
+
     await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_anna" });
     render(Page);
     await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_synchronized));
@@ -76,16 +86,14 @@ describe("app shell", () => {
     await fireEvent.click(await screen.findByTestId("settings-sign-out"));
     await screen.findByText(en.home_tagline, {}, { timeout: 3000 });
 
-    // Bob's Account was paused earlier; loading it announces no change.
-    fake.state.syncStatus = "paused";
     await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: "paperless.example" } });
     await fireEvent.click(screen.getByRole("button", { name: en.connect_check }));
     await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
     await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_bob" } });
     await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
     await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_paused));
+    await fake.resumeSync();
     await fake.signOut();
-    fake.state.syncStatus = "synchronized";
   });
 
   it("asks for everything under the id of the Account it shows", async () => {
@@ -101,22 +109,40 @@ describe("app shell", () => {
     await fake.signOut();
   });
 
+  it("signs in again on the connect screen while another Account is signed in, or goes back to that one", async () => {
+    fake.state.latencyMs = 0;
+    await storePreferences({ language: "en" });
+    await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_bob" });
+    await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_anna" });
+    render(Page);
+    await screen.findByTestId("sync-status-title");
+    fake.setSyncStatus("signInRequired");
+    const again = await screen.findByRole("button", { name: en.status_sign_in_again });
+    fake.failNext("signOut");
+    await fireEvent.click(again);
+    expect(await screen.findByTestId("sign-out-failed")).toHaveTextContent(en.sign_out_failed);
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
+
+    await fireEvent.click(again);
+    await screen.findByText(en.home_tagline);
+    await fireEvent.click(screen.getByTestId("connect-cancel"));
+    await vi.waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent("bob"));
+    await fake.signOut();
+  });
+
   it("starts afresh for the next Account that is still signed in after signing out", async () => {
     fake.state.latencyMs = 0;
     await storePreferences({ language: "en" });
+    // Bob is signed in too, and his Synchronization is paused.
+    await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_bob" });
+    await fake.pauseSync();
     await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_anna" });
     render(Page);
     await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_synchronized));
 
-    // Bob is signed in too, and his Synchronization is paused.
-    vi.spyOn(fake, "signOut").mockImplementationOnce(async () => {
-      await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_bob" });
-      fake.state.syncStatus = "paused";
-    });
     await fireEvent.click(screen.getByRole("button", { name: en.nav_settings }));
     await fireEvent.click(await screen.findByTestId("settings-sign-out"));
     await vi.waitFor(() => expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_paused));
     await fake.signOut();
-    fake.state.syncStatus = "synchronized";
   });
 });

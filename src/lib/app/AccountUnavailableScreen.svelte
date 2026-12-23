@@ -3,8 +3,14 @@
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import { _ } from "svelte-i18n";
   import type { Account } from "../tauri/desktop-adapter";
+  import SignOutFailed from "./SignOutFailed.svelte";
 
-  let { account, signingOut, onSignOut }: { account: Account; signingOut: boolean; onSignOut: () => void } = $props();
+  let {
+    account,
+    signingOut,
+    signOutFailed,
+    onSignOut,
+  }: { account: Account; signingOut: boolean; signOutFailed: boolean; onSignOut: () => void } = $props();
 </script>
 
 <!-- The signed-in Account's database cannot be opened: nothing of it can be shown. -->
@@ -24,6 +30,7 @@
         <p class="mt-1">{$_("account_unavailable_text")}</p>
       </div>
     </div>
+    {#if signOutFailed}<SignOutFailed class="mt-3" />{/if}
     <button class="btn btn-secondary mt-5" type="button" disabled={signingOut} onclick={onSignOut}>
       {#if signingOut}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{/if}
       {$_("main_sign_out")}

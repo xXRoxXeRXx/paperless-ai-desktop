@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
+import { demoAccounts } from "./demo-accounts";
+import { FakeDesktopAdapter } from "./fake-desktop-adapter";
 
 /**
  * `builtin`: Built-in Archive. `paperless`: the Paperless-AI keeps its Documents in Paperless-ngx;
@@ -531,12 +532,21 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   }
 }
 
-/** The commands of one Account; each names it. Events come only for the Account the window shows. */
+/**
+ * The commands of one Account; each names it. The backend sends the events of every Account, with
+ * its id; only those of this Account reach the handlers.
+ */
 class TauriAccountPorts implements AccountPorts {
   readonly #accountId: number;
 
   constructor(accountId: number) {
     this.#accountId = accountId;
+  }
+
+  #listen<Payload = object>(event: string, handler: (payload: Payload) => void): Promise<() => void> {
+    return listen<Payload & { accountId: number }>(event, ({ payload }) => {
+      if (payload.accountId === this.#accountId) handler(payload);
+    });
   }
 
   async pickFolder(title: string): Promise<string | null> {
@@ -563,7 +573,7 @@ class TauriAccountPorts implements AccountPorts {
   }
 
   onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
-    return listen("watched-folders-changed", () => handler());
+    return this.#listen("watched-folders-changed", () => handler());
   }
 
   async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
@@ -592,11 +602,11 @@ class TauriAccountPorts implements AccountPorts {
   }
 
   onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
-    return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
+    return this.#listen<{ status: SyncStatus }>("sync-status", ({ status }) => handler(status));
   }
 
   onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
-    return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
+    return this.#listen<{ progress: SyncProgress }>("sync-progress", ({ progress }) => handler(progress));
   }
 
   getInstanceInfo(): Promise<InstanceInfo> {
@@ -651,12 +661,10 @@ export function createDesktopAdapter(target: object | undefined = globalThis.win
   if (isTauriRuntime(target)) return new TauriDesktopAdapter();
   const fake = new FakeDesktopAdapter({
     latencyMs: 400,
-    watchedFolders: DEMO_WATCHED_FOLDERS,
-    failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
-    activity: DEMO_ACTIVITY,
+    accounts: demoAccounts(globalThis.location?.search),
   });
   // Lets the browser console (and UI checks) play backend events, e.g.
-  // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.emitSyncProgress({...})`.
+  // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.forAccount(2).emitSyncProgress({...})`.
   if (target) (target as { __desktopFake?: FakeDesktopAdapter }).__desktopFake = fake;
   return fake;
 }

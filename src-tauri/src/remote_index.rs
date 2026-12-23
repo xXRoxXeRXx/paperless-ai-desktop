@@ -313,6 +313,14 @@ impl InstanceClient for PaperlessAiInstance {
         Capabilities::BUILTIN_ARCHIVE
     }
 
+    /// Asks only while the archive mode is not known yet; else it is read at each start.
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        if instance_settings::archive_mode_unknown(&self.index).await {
+            instance_settings::try_refresh(&self.index, self.api.as_ref()).await?;
+        }
+        Ok(self.capabilities())
+    }
+
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
         self.api
             .upload_document(file.path, file.filename, file.sha256)

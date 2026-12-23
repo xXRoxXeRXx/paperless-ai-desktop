@@ -9,6 +9,7 @@
   import type { ProblemsController } from "../problems/problems-controller.svelte";
   import type { AboutController } from "../settings/about-controller.svelte";
   import InfoView from "../settings/InfoView.svelte";
+  import SignOutFailed from "../app/SignOutFailed.svelte";
   import SettingsView from "../settings/SettingsView.svelte";
   import type { SettingsController } from "../settings/settings-controller.svelte";
   import SyncView from "../sync/SyncView.svelte";
@@ -30,7 +31,9 @@
     updates,
     initialView = "sync",
     signingOut = false,
+    signOutFailed = false,
     onSignOut,
+    onSignInAgain,
   }: {
     account: Account;
     folders: WatchedFoldersController;
@@ -44,7 +47,9 @@
     updates: UpdateController;
     initialView?: MainView;
     signingOut?: boolean;
+    signOutFailed?: boolean;
     onSignOut?: () => void;
+    onSignInAgain?: () => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -116,8 +121,9 @@
     </header>
     <main bind:this={content} class="min-h-0 flex-1 overflow-y-auto px-8 pt-2 pb-10">
       <div class="mx-auto w-full max-w-[760px]">
+        {#if signOutFailed}<SignOutFailed class="mb-5" />{/if}
         {#if view === "sync"}
-          <SyncView {account} {folders} {instance} {syncStatus} {problems} onSignInAgain={() => onSignOut?.()} />
+          <SyncView {account} {folders} {instance} {syncStatus} {problems} {onSignInAgain} />
         {:else if view === "logs"}
           <LogsView {activity} {logs} instanceKind={account.kind} />
         {:else if view === "settings"}

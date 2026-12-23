@@ -19,7 +19,9 @@
     about,
     updates,
     signingOut,
+    signOutFailed,
     onSignOut,
+    onSignInAgain,
   }: {
     adapter: DesktopAdapter;
     account: Account;
@@ -28,7 +30,9 @@
     about: AboutController;
     updates: UpdateController;
     signingOut: boolean;
+    signOutFailed: boolean;
     onSignOut: () => void;
+    onSignInAgain: () => void;
   } = $props();
 
   // Everything that belongs to one Account lives as long as this screen, so the next Account never
@@ -57,5 +61,7 @@
   {about}
   {updates}
   {signingOut}
+  {signOutFailed}
   {onSignOut}
+  {onSignInAgain}
 />

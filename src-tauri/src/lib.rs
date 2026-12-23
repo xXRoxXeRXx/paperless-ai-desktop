@@ -23,6 +23,7 @@ pub mod tray;
 pub mod update;
 pub mod watched_folders;
 pub mod watcher;
+pub mod window_events;
 
 use accounts::{AccountEvent, Accounts};
 use tauri::{Emitter, Manager};
@@ -113,34 +114,34 @@ pub fn run() {
         .expect("error while running Paperless-AI Desktop");
 }
 
-/// Shows an Account's event in the tray and the window. Both show only the current Account so far.
+/// Shows an Account's event in the tray and tells the window. The window hears about every Account;
+/// the tray shows only the current one so far.
 fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
     // Not managed yet while the Accounts load: the tray and the window read the state themselves.
     let Some(accounts) = app.try_state::<Accounts>() else {
         return;
     };
-    if event == AccountEvent::CredentialsFound {
-        if accounts.credentials_found() {
-            tray::show_current(app);
-            let _ = app.emit(commands::ACCOUNT_CHANGED, ());
+    match &event {
+        AccountEvent::CredentialsFound => {
+            let (app, accounts) = (app.clone(), accounts.inner().clone());
+            tauri::async_runtime::spawn(async move {
+                if accounts.credentials_found().await {
+                    tray::show_current(&app);
+                    let _ = app.emit(commands::ACCOUNT_CHANGED, ());
+                }
+            });
         }
-        return;
+        AccountEvent::Status(status) if accounts.is_current(id) => {
+            tray::on_status(app, id, *status);
+        }
+        AccountEvent::Progress(progress) if accounts.is_current(id) => {
+            tray::on_progress(app, id, progress);
+        }
+        _ => {}
     }
-    if !accounts.is_current(id) {
-        return;
+    if let Some((name, payload)) = window_events::window_event(id, &event) {
+        let _ = app.emit(name, payload);
     }
-    let _ = match event {
-        AccountEvent::CredentialsFound => Ok(()),
-        AccountEvent::Status(status) => {
-            tray::on_status(app, id, status);
-            app.emit(sync::SYNC_STATUS_EVENT, status)
-        }
-        AccountEvent::Progress(progress) => {
-            tray::on_progress(app, id, &progress);
-            app.emit(sync::progress::SYNC_PROGRESS_EVENT, progress)
-        }
-        AccountEvent::WatchedFoldersChanged => app.emit(commands::WATCHED_FOLDERS_CHANGED, ()),
-    };
 }
 
 /// The window starts invisible (`tauri.conf.json`). It shows unless the login item started the

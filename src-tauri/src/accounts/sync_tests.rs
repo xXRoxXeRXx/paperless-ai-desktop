@@ -8,7 +8,7 @@ use crate::db::local_files::{self, LocalFile, LocalFileState};
 use crate::instance::fake::CallKind;
 use crate::instance::ngx::NgxServer;
 use crate::instance::{
-    ArchiveMode, FakeInstance, InstanceKind, PaperlessAiClient, PaperlessNgxClient,
+    ArchiveMode, FakeInstance, InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient,
 };
 use crate::sync::queue_runner::DEFAULT_UPLOAD_PARALLELISM;
 use crate::watched_folders;
@@ -423,6 +423,31 @@ async fn a_late_start_asks_the_instance_what_it_allows_before_it_uploads() {
     assert_eq!(switched.call_count(CallKind::Upload), 0);
     runtime.stop().await;
     accounts.shared.app_pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_mode_that_could_not_be_read_after_the_sign_in_is_asked_for_again() {
+    let ai = FakeInstance::builtin().with_office_documents(true);
+    // The sign-in's request and the runner's first one.
+    for _ in 0..2 {
+        ai.fail_next(CallKind::GetSession, InstanceError::Server { status: 502 });
+    }
+    let two = TwoAccounts::new(ai, FakeInstance::ngx(10)).await;
+    wait_until("the state Offline", || async {
+        two.ai.runtime.engine.status() == SyncStatus::Offline
+    })
+    .await;
+
+    let folder = two.directory("private", 1);
+    write(&folder, "letter.docx");
+    two.ai.watch(&folder).await;
+    two.ai.synchronized(2).await;
+    assert_eq!(two.ai.filenames(), ["letter.docx", "private-00.pdf"]);
+    wait_until("the state Synchronized", || async {
+        two.ai.runtime.engine.status() == SyncStatus::Synchronized
+    })
+    .await;
+    two.quit().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

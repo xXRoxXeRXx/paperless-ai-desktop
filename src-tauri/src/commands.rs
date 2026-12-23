@@ -24,10 +24,6 @@ use tauri::{AppHandle, Manager};
 /// The app database as Tauri state (the Account databases belong to [`Accounts`]).
 pub struct AppDatabase(pub SqlitePool);
 
-/// The frontend event that tells the main window to reload the Watched Folders (a folder became
-/// available or unavailable, or moved to another drive letter).
-pub const WATCHED_FOLDERS_CHANGED: &str = "watched-folders-changed";
-
 /// The frontend event that tells the window to ask for the Account again: the keyring was not
 /// available at start, and now an Account is signed in.
 pub const ACCOUNT_CHANGED: &str = "account-changed";
@@ -61,7 +57,7 @@ pub fn default_device_name() -> String {
 /// read, the last answer stands.
 #[tauri::command]
 pub async fn get_account(app: AppHandle) -> AccountStatus {
-    let status = app.state::<Accounts>().status();
+    let status = app.state::<Accounts>().inner().clone().status().await;
     // The keyring may have become readable since the tray was last told.
     crate::tray::show_current(&app);
     status
@@ -271,6 +267,7 @@ pub async fn open_document(
     let stored = account(&app, account_id)?
         .session
         .stored_account()
+        .await
         .ok_or_else(|| "not signed in".to_owned())?;
     let url = document_url(&stored.instance_url, stored.kind, document_id)
         .ok_or_else(|| format!("not a web address: {}", stored.instance_url))?;

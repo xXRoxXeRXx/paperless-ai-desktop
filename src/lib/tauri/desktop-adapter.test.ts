@@ -255,7 +255,10 @@ describe("TauriDesktopAdapter", () => {
     const handler = vi.fn();
     await expect(adapter.onWatchedFoldersChanged(handler)).resolves.toBe(unlisten);
     expect(tauri.listen).toHaveBeenCalledWith("watched-folders-changed", expect.any(Function));
-    tauri.listen.mock.calls[0][1]({ event: "watched-folders-changed", id: 1, payload: null });
+    const send = tauri.listen.mock.calls[0][1];
+    send({ event: "watched-folders-changed", id: 1, payload: { accountId: 5 } });
+    expect(handler, "another Account's event").not.toHaveBeenCalled();
+    send({ event: "watched-folders-changed", id: 1, payload: { accountId: 4 } });
     expect(handler).toHaveBeenCalledOnce();
   });
 
@@ -279,8 +282,10 @@ describe("TauriDesktopAdapter", () => {
     const handler = vi.fn();
     await expect(adapter.onSyncStatusChanged(handler)).resolves.toBe(unlisten);
     expect(tauri.listen).toHaveBeenCalledWith("sync-status", expect.any(Function));
-    tauri.listen.mock.calls[0][1]({ event: "sync-status", id: 1, payload: "signInRequired" });
-    expect(handler).toHaveBeenCalledWith("signInRequired");
+    const send = tauri.listen.mock.calls[0][1];
+    send({ event: "sync-status", id: 1, payload: { accountId: 5, status: "offline" } });
+    send({ event: "sync-status", id: 1, payload: { accountId: 4, status: "signInRequired" } });
+    expect(handler.mock.calls).toEqual([["signInRequired"]]);
   });
 
   it("listens for sync-progress", async () => {
@@ -290,8 +295,10 @@ describe("TauriDesktopAdapter", () => {
     await adapter.onSyncProgress(handler);
     expect(tauri.listen).toHaveBeenCalledWith("sync-progress", expect.any(Function));
     const progress = { currentFile: "a.pdf", done: 1, total: 3, bytesPerSecond: 10 };
-    tauri.listen.mock.calls.at(-1)![1]({ event: "sync-progress", id: 2, payload: progress });
-    expect(handler).toHaveBeenCalledWith(progress);
+    const send = tauri.listen.mock.calls.at(-1)![1];
+    send({ event: "sync-progress", id: 2, payload: { accountId: 5, progress: { ...progress, done: 2 } } });
+    send({ event: "sync-progress", id: 2, payload: { accountId: 4, progress } });
+    expect(handler.mock.calls).toEqual([[progress]]);
   });
 
   it("checks, installs and restarts through the updater and process plugins", async () => {
