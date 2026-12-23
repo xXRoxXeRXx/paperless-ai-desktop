@@ -169,7 +169,7 @@ pub async fn request_all(pool: &SqlitePool, scans: &ScanRequests) -> Result<(), 
     Ok(())
 }
 
-/// Runs for the life of the app: scans each folder [`ScanRequests`] names, one at a time.
+/// Runs until its Account stops: scans each folder [`ScanRequests`] names, one at a time.
 /// Requests that arrive during a scan are merged and served afterwards.
 pub async fn run(pool: SqlitePool, scans: ScanRequests, cancellations: FolderCancellations) {
     loop {

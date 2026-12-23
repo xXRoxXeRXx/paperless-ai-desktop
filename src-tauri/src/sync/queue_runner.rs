@@ -720,7 +720,7 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
     }
 }
 
-/// Runs for the life of the app: first waits for the start refresh (at most
+/// Runs until its Account stops: first waits for the start refresh (at most
 /// [`START_REFRESH_TIMEOUT`]); then, whenever `client_for` gives a client (the Account is signed
 /// in), works through the queue; then waits (`after_run`) or until
 /// `SyncControl::wake` is called (resume, sign-in). After a 401 nothing runs until
@@ -1420,8 +1420,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 assert_eq!(fake.calls().len(), calls, "a call during the sign-out");
                 signed_in.store(false, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
             })
-            .await;
+            .await
+            .unwrap();
 
         let calls = fixture.fake.calls().len();
         let uploads = fixture.fake.call_count(CallKind::Upload);

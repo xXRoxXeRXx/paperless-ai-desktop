@@ -1,6 +1,7 @@
 pub mod account;
 pub mod accounts;
 pub mod autostart;
+pub mod background;
 mod commands;
 pub mod credentials;
 pub mod db;
@@ -63,6 +64,7 @@ pub fn run() {
                 data_dir,
                 app_pool,
                 credentials: std::sync::Arc::new(credentials::KeyringStore::default()),
+                connector: std::sync::Arc::new(instance_session::HttpConnector),
                 hasher: hashing::Hasher::default(),
                 events: std::sync::Arc::new(move |id, event| on_account_event(&handle, id, event)),
             }))?;

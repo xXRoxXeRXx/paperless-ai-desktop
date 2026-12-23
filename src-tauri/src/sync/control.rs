@@ -78,7 +78,7 @@ struct Inner {
     signing_out: AtomicUsize,
 }
 
-/// A sign-out in progress, until dropped (see [`SyncControl::begin_sign_out`]).
+/// A sign-out in progress (or an Account being stopped), until dropped (see [`SyncControl::begin_sign_out`]).
 pub struct SigningOut {
     inner: Arc<Inner>,
 }

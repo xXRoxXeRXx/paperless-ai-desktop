@@ -4,7 +4,7 @@
 //! [`SyncStatusBoard`] (the state shown in the main window and tray) in step so no caller outside
 //! `sync/` has to coordinate them by hand.
 
-use super::control::{StartRefresh, SyncControl};
+use super::control::{SigningOut, StartRefresh, SyncControl};
 use super::progress::ProgressSink;
 use super::queue_runner::ServiceContext;
 use super::status::{StatusListener, SyncStatus, SyncStatusBoard};
@@ -15,7 +15,7 @@ use crate::watched_folders::cancel::FolderCancellations;
 use sqlx::SqlitePool;
 use std::time::Duration;
 
-/// How long a sign-out waits for the Local Files being worked on (an upload already sent) to finish.
+/// How long a sign-out, or stopping an Account, waits for the Local Files being worked on (an upload already sent) to finish.
 pub const SIGN_OUT_WAIT: Duration = Duration::from_secs(10);
 
 /// Facade over `SyncControl`, `SyncStatusBoard` and the database pool. Cheap to clone.
@@ -152,24 +152,38 @@ impl SyncEngine {
     /// Removes (sign-out) or replaces (another sign-in) the credentials with `change` after stopping
     /// the running Synchronization: no new file or call to the Instance starts with the old ones once
     /// this is called, and running files get [`SIGN_OUT_WAIT`] to finish first. No run starts until
-    /// `change` is done. The state shown becomes neutral (Synchronized, or Paused).
-    pub async fn change_credentials<T>(&self, change: impl std::future::Future<Output = T>) -> T {
-        let signing_out = self.control.begin_sign_out();
+    /// `change` is done. The state shown then becomes neutral (Synchronized, or Paused); when `change`
+    /// fails it stays, because it still describes the credentials that are stored.
+    pub async fn change_credentials<T, E>(
+        &self,
+        change: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let signing_out = self.stop_run().await;
+        let result = change.await;
+        drop(signing_out);
+        if result.is_ok() {
+            self.status.set(if self.control.is_paused() {
+                SyncStatus::Paused
+            } else {
+                SyncStatus::Synchronized
+            });
+        }
+        result
+    }
+
+    /// Stops the running Synchronization: no new file or call to the Instance starts from now on, and
+    /// running files get [`SIGN_OUT_WAIT`] to finish. No run starts until the returned guard is
+    /// dropped.
+    pub async fn stop_run(&self) -> SigningOut {
+        let stopping = self.control.begin_sign_out();
         if !self.control.wait_until_idle(SIGN_OUT_WAIT).await {
             log::warn!(
-                "changing the credentials: {} Local File(s) still running after {} s",
+                "stopping Synchronization: {} Local File(s) still running after {} s",
                 self.control.running_files(),
                 SIGN_OUT_WAIT.as_secs()
             );
         }
-        let result = change.await;
-        drop(signing_out);
-        self.status.set(if self.control.is_paused() {
-            SyncStatus::Paused
-        } else {
-            SyncStatus::Synchronized
-        });
-        result
+        stopping
     }
 
     /// Plays a Local File being worked on, until the returned guard is dropped.
@@ -349,6 +363,26 @@ mod tests {
 
         // Calling again when already Synchronized is a no-op.
         assert!(!engine.after_sign_in());
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_change_of_the_credentials_makes_the_state_neutral() {
+        for before in [SyncStatus::SignInRequired, SyncStatus::Offline] {
+            let pool = db::test_pool().await;
+            let control = SyncControl::load(&pool).await.unwrap();
+            let (listener, seen) = recording_listener();
+            let status = SyncStatusBoard::with_initial(before, listener);
+            let engine = SyncEngine::from_parts(pool, control, status);
+
+            let failed: Result<(), &str> = engine.change_credentials(async { Err("locked") }).await;
+            assert!(failed.is_err());
+            assert_eq!(engine.status(), before);
+            assert!(seen.lock().unwrap().is_empty());
+
+            let changed: Result<(), &str> = engine.change_credentials(async { Ok(()) }).await;
+            assert!(changed.is_ok());
+            assert_eq!(engine.status(), SyncStatus::Synchronized);
+        }
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 //! Removable drive detection on Windows, ported from Lymic's `removable/windows.rs`: a hidden
 //! top-level window receives `WM_DEVICECHANGE`; volumes of drive type `DRIVE_REMOVABLE` are
 //! reported with their volume GUID path as id. Mounted volumes are reported once at start.
+//! Each Account has its own monitor, whose window and thread end when it is dropped.
 
 #[cfg(target_os = "windows")]
 use super::model::{VolumeEvent, VolumeInfo, VolumeRemoval};
@@ -11,9 +12,7 @@ use std::ffi::OsStr;
 #[cfg(target_os = "windows")]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(target_os = "windows")]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "windows")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(target_os = "windows")]
 use tokio::sync::mpsc::Sender;
 #[cfg(target_os = "windows")]
@@ -26,8 +25,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    RegisterClassExW, TranslateMessage, MSG, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, TranslateMessage, MSG, WM_CLOSE, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 #[cfg(target_os = "windows")]
@@ -167,38 +167,67 @@ fn drive_letters(unitmask: u32) -> impl Iterator<Item = char> {
 }
 
 #[cfg(target_os = "windows")]
+#[derive(Default)]
 pub struct WindowsRemovableMediaMonitor {
-    is_running: Arc<AtomicBool>,
+    message_loop: Arc<Mutex<MessageLoop>>,
+}
+
+/// The thread with the hidden window.
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+enum MessageLoop {
+    #[default]
+    Idle,
+    /// The thread runs but has no window yet.
+    Starting,
+    /// The handle of its window.
+    Running(isize),
+    /// The monitor was dropped.
+    Stopped,
 }
 
 #[cfg(target_os = "windows")]
-impl Default for WindowsRemovableMediaMonitor {
-    fn default() -> Self {
-        Self::new()
+fn lock(message_loop: &Mutex<MessageLoop>) -> MutexGuard<'_, MessageLoop> {
+    message_loop
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsRemovableMediaMonitor {
+    fn drop(&mut self) {
+        let mut message_loop = lock(&self.message_loop);
+        if let MessageLoop::Running(window) = *message_loop {
+            // SAFETY: the thread destroys its window only after it left `Running`, under this lock.
+            unsafe { PostMessageW(window as HWND, WM_CLOSE, 0, 0) };
+        }
+        *message_loop = MessageLoop::Stopped;
     }
 }
 
 #[cfg(target_os = "windows")]
 impl WindowsRemovableMediaMonitor {
     pub fn new() -> Self {
-        Self {
-            is_running: Arc::new(AtomicBool::new(false)),
-        }
+        Self::default()
     }
 }
 
 #[cfg(target_os = "windows")]
 impl RemovableMediaMonitor for WindowsRemovableMediaMonitor {
     fn start(&self, tx: Sender<VolumeEvent>) -> Result<(), String> {
-        let is_running = self.is_running.clone();
-        if is_running.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        {
+            let mut message_loop = lock(&self.message_loop);
+            if !matches!(*message_loop, MessageLoop::Idle) {
+                return Ok(());
+            }
+            *message_loop = MessageLoop::Starting;
         }
+        let message_loop = self.message_loop.clone();
 
         std::thread::Builder::new()
             .name("paperless-ai-device-monitor".to_string())
             .spawn(move || {
-                run_message_loop(tx, is_running);
+                run_message_loop(tx, &message_loop);
             })
             .map_err(|e| e.to_string())?;
 
@@ -255,11 +284,16 @@ unsafe extern "system" fn window_proc(
         return 0;
     }
 
+    if msg == WM_CLOSE {
+        PostQuitMessage(0);
+        return 0;
+    }
+
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
 #[cfg(target_os = "windows")]
-fn run_message_loop(tx: Sender<VolumeEvent>, is_running: Arc<AtomicBool>) {
+fn run_message_loop(tx: Sender<VolumeEvent>, message_loop: &Mutex<MessageLoop>) {
     unsafe {
         seed_mounted_removable_volumes(&tx, get_volume_info_for_drive);
 
@@ -284,6 +318,7 @@ fn run_message_loop(tx: Sender<VolumeEvent>, is_running: Arc<AtomicBool>) {
             hIconSm: std::ptr::null_mut(),
         };
 
+        // Fails when the monitor of another Account has registered the class; it can be used then.
         RegisterClassExW(&wnd_class);
 
         let mut context = WindowContext { tx };
@@ -304,24 +339,71 @@ fn run_message_loop(tx: Sender<VolumeEvent>, is_running: Arc<AtomicBool>) {
         );
 
         if hwnd.is_null() {
-            is_running.store(false, Ordering::SeqCst);
+            leave(message_loop);
             return;
         }
 
-        let mut msg: MSG = std::mem::zeroed();
-        while is_running.load(Ordering::SeqCst) && GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        let stopped = {
+            let mut message_loop = lock(message_loop);
+            let stopped = matches!(*message_loop, MessageLoop::Stopped);
+            if !stopped {
+                *message_loop = MessageLoop::Running(hwnd as isize);
+            }
+            stopped
+        };
+        if !stopped {
+            let mut msg: MSG = std::mem::zeroed();
+            // Without a window filter: `WM_QUIT` belongs to the thread, not to the window.
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            leave(message_loop);
         }
-
         DestroyWindow(hwnd);
-        is_running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The thread has no window any more, or is about to destroy it.
+#[cfg(target_os = "windows")]
+fn leave(message_loop: &Mutex<MessageLoop>) {
+    let mut message_loop = lock(message_loop);
+    if !matches!(*message_loop, MessageLoop::Stopped) {
+        *message_loop = MessageLoop::Idle;
     }
 }
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_dropped_monitor_ends_its_thread_and_leaves_the_others_running() {
+        use std::time::Duration;
+        let start = || {
+            let (tx, rx) = tokio::sync::mpsc::channel(32);
+            let monitor = WindowsRemovableMediaMonitor::new();
+            monitor.start(tx).unwrap();
+            (monitor, rx)
+        };
+        let (_other, mut other_events) = start();
+        for wait in [0, 300] {
+            let (monitor, mut events) = start();
+            // Dropped while the thread starts, and while it waits for messages.
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            drop(monitor);
+            // The channel closes when the thread is over.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while events.recv().await.is_some() {}
+            })
+            .await
+            .expect("the thread ends");
+        }
+        let other_ended = tokio::time::timeout(Duration::from_millis(200), async {
+            while other_events.recv().await.is_some() {}
+        });
+        assert!(other_ended.await.is_err(), "still running");
+    }
 
     /// What `volume_unitmask` reads from a structure of the given type and claimed size that names
     /// the drives E and F.

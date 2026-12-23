@@ -11,6 +11,7 @@ use crate::db::accounts::Account;
 use crate::instance::ngx::NgxServer;
 use crate::instance::{
     HttpInstanceClient, InstanceClient, InstanceKind, NgxInstanceClient, PaperlessAiClient,
+    PaperlessNgxClient,
 };
 use crate::instance_settings;
 use crate::remote_index::PaperlessAiInstance;
@@ -20,11 +21,46 @@ use std::sync::{Arc, Mutex};
 /// The credential store behind an `Arc`, shared with [`InstanceSession`].
 pub type SharedCredentialStore = Arc<dyn CredentialStore>;
 
-type CachedNgx = Option<(String, String, Arc<NgxInstanceClient>)>;
+/// Builds the client that talks to an Instance with stored credentials: the seam that lets whole
+/// Accounts run against `FakeInstance`s in tests. `None` when the address or the credential cannot be
+/// used.
+pub trait InstanceConnector: Send + Sync {
+    fn paperless_ai(&self, stored: &StoredAccount) -> Option<Arc<dyn PaperlessAiClient>>;
+
+    /// `api_version` is the one agreed on earlier, if any.
+    fn paperless_ngx(
+        &self,
+        stored: &StoredAccount,
+        api_version: Option<u32>,
+    ) -> Option<Arc<dyn PaperlessNgxClient>>;
+}
+
+/// The connector of the app: HTTP.
+pub struct HttpConnector;
+
+impl InstanceConnector for HttpConnector {
+    fn paperless_ai(&self, stored: &StoredAccount) -> Option<Arc<dyn PaperlessAiClient>> {
+        Some(Arc::new(paperless_ai_http_client(stored)?))
+    }
+
+    fn paperless_ngx(
+        &self,
+        stored: &StoredAccount,
+        api_version: Option<u32>,
+    ) -> Option<Arc<dyn PaperlessNgxClient>> {
+        let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.credential).ok()?;
+        if let Some(api_version) = api_version {
+            client = client.with_api_version(api_version);
+        }
+        Some(Arc::new(client))
+    }
+}
+
+type CachedNgx = Option<(String, String, Arc<dyn PaperlessNgxClient>)>;
 
 enum ConnectedClient {
-    PaperlessAi(Arc<HttpInstanceClient>),
-    PaperlessNgx(Arc<NgxInstanceClient>),
+    PaperlessAi(Arc<dyn PaperlessAiClient>),
+    PaperlessNgx(Arc<dyn PaperlessNgxClient>),
 }
 
 /// What a sign-in learned about the Instance, stored for the Account ([`InstanceSession::refresh_after_sign_in`]).
@@ -47,16 +83,23 @@ pub struct InstanceSession {
     account: Arc<Account>,
     pool: SqlitePool,
     credentials: SharedCredentialStore,
+    connector: Arc<dyn InstanceConnector>,
     ngx_cache: Arc<Mutex<CachedNgx>>,
 }
 
 impl InstanceSession {
     /// The session of `account`; `pool` is that Account's database.
-    pub fn new(account: Account, pool: SqlitePool, credentials: SharedCredentialStore) -> Self {
+    pub fn new(
+        account: Account,
+        pool: SqlitePool,
+        credentials: SharedCredentialStore,
+        connector: Arc<dyn InstanceConnector>,
+    ) -> Self {
         Self {
             account: Arc::new(account),
             pool,
             credentials,
+            connector,
             ngx_cache: Arc::new(Mutex::new(None)),
         }
     }
@@ -140,10 +183,10 @@ impl InstanceSession {
     /// The single place where [`InstanceKind`] is matched to construct an Instance client.
     async fn build_client(&self, stored: &StoredAccount) -> Option<ConnectedClient> {
         match stored.kind {
-            InstanceKind::PaperlessAi => {
-                let client = paperless_ai_http_client(stored)?;
-                Some(ConnectedClient::PaperlessAi(Arc::new(client)))
-            }
+            InstanceKind::PaperlessAi => self
+                .connector
+                .paperless_ai(stored)
+                .map(ConnectedClient::PaperlessAi),
             InstanceKind::PaperlessNgx => {
                 let api_version = instance_settings::api_version(&self.pool).await;
                 self.cached_ngx_client(stored, api_version)
@@ -157,7 +200,7 @@ impl InstanceSession {
         &self,
         stored: &StoredAccount,
         api_version: Option<u32>,
-    ) -> Option<Arc<NgxInstanceClient>> {
+    ) -> Option<Arc<dyn PaperlessNgxClient>> {
         let mut cached = self
             .ngx_cache
             .lock()
@@ -167,11 +210,7 @@ impl InstanceSession {
                 return Some(client.clone());
             }
         }
-        let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.credential).ok()?;
-        if let Some(api_version) = api_version {
-            client = client.with_api_version(api_version);
-        }
-        let client = Arc::new(client);
+        let client = self.connector.paperless_ngx(stored, api_version)?;
         *cached = Some((
             stored.instance_url.clone(),
             stored.credential.clone(),
@@ -265,10 +304,18 @@ mod tests {
         }
     }
 
+    fn http_session(
+        account: Account,
+        pool: SqlitePool,
+        store: SharedCredentialStore,
+    ) -> InstanceSession {
+        InstanceSession::new(account, pool, store, Arc::new(HttpConnector))
+    }
+
     #[tokio::test]
     async fn credentials_of_another_account_give_no_client() {
         let store: SharedCredentialStore = Arc::new(MemoryStore::default());
-        let session = InstanceSession::new(
+        let session = http_session(
             account(InstanceKind::PaperlessAi, "1"),
             test_pool().await,
             store.clone(),
@@ -300,7 +347,7 @@ mod tests {
     async fn a_sign_in_stores_what_the_instance_allows() {
         let store: SharedCredentialStore = Arc::new(MemoryStore::default());
         let pool = test_pool().await;
-        let session = InstanceSession::new(
+        let session = http_session(
             account(InstanceKind::PaperlessAi, "1"),
             pool.clone(),
             store.clone(),
@@ -316,7 +363,7 @@ mod tests {
         assert_eq!(info.archive_mode, Some(ArchiveMode::Builtin));
 
         let pool = test_pool().await;
-        let session = InstanceSession::new(
+        let session = http_session(
             account(InstanceKind::PaperlessNgx, "7"),
             pool.clone(),
             store,
@@ -356,7 +403,7 @@ mod tests {
         store
             .save(1, &stored(InstanceKind::PaperlessNgx, "3", "secret"))
             .unwrap();
-        let session = InstanceSession::new(
+        let session = http_session(
             account(InstanceKind::PaperlessNgx, "3"),
             pool.clone(),
             store.clone(),
@@ -378,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn the_ngx_client_is_cached_until_the_token_changes_or_the_account_signs_out() {
         let store: SharedCredentialStore = Arc::new(MemoryStore::default());
-        let session = InstanceSession::new(
+        let session = http_session(
             account(InstanceKind::PaperlessNgx, "1"),
             test_pool().await,
             store.clone(),

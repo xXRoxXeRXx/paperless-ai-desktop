@@ -1,15 +1,21 @@
 //! The Accounts of the client at run time: each one works on its own database file with its own
 //! session, sync engine and folder watching (ADR-0006).
 //!
+//! Every Account synchronizes at the same time as the others and holds only its own parts, from its
+//! start (with the app, or when it is added) until [`AccountRuntime::stop`].
+//!
 //! An Account is signed in while the keyring holds its credentials; any number can be. The window
 //! shows one of them so far: the *current* one. An Account that is signed out is loaded too but
 //! sends nothing.
 
 use crate::account::{self, AccountStatus, AccountSummary, SignInFailure, SignInOutcome};
+use crate::background::BackgroundWork;
 use crate::credentials::{CredentialError, StoredAccount};
 use crate::db::{self, accounts, accounts::Account, DbError};
 use crate::hashing::Hasher;
-use crate::instance_session::{self, InstanceSession, SharedCredentialStore, SignInRefresh};
+use crate::instance_session::{
+    self, InstanceConnector, InstanceSession, SharedCredentialStore, SignInRefresh,
+};
 use crate::remote_index::RemoteIndex;
 use crate::removable::{self, ActiveRemovableVolumes, RemovableVolumeCoordinator};
 use crate::scanner;
@@ -49,6 +55,7 @@ pub struct Shared {
     /// The app database.
     pub app_pool: SqlitePool,
     pub credentials: SharedCredentialStore,
+    pub connector: Arc<dyn InstanceConnector>,
     /// One limit of parallel hashes for the whole app.
     pub hasher: Hasher,
     pub events: EventSink,
@@ -93,13 +100,14 @@ pub struct AccountRuntime {
     pub availability: FolderAvailability,
     pub volumes: ActiveRemovableVolumes,
     remote_index: RemoteIndex,
+    background: BackgroundWork,
     /// The Account had no readable credentials at start, so [`Self::start_sync`] is still due.
     start_due: Arc<AtomicBool>,
 }
 
 impl AccountRuntime {
-    /// Opens the Account's database and starts its background work, which runs for the life of the
-    /// app. Synchronization waits for [`Self::start_sync`] or [`Self::refresh_at_start`].
+    /// Opens the Account's database and starts its background work, which runs until
+    /// [`Self::stop`]. Synchronization waits for [`Self::start_sync`] or [`Self::refresh_at_start`].
     async fn start(account: Account, shared: &Shared) -> Result<Self, StartError> {
         let id = account.id;
         let pool = db::open_account(&db::account_database_path(&shared.data_dir, id)).await?;
@@ -117,7 +125,12 @@ impl AccountRuntime {
         let (watcher, watch_pipeline) = watcher::start(pool.clone(), scans.clone())?;
         let runtime = Self {
             id,
-            session: InstanceSession::new(account, pool.clone(), shared.credentials.clone()),
+            session: InstanceSession::new(
+                account,
+                pool.clone(),
+                shared.credentials.clone(),
+                shared.connector.clone(),
+            ),
             pool,
             engine,
             cancellations: FolderCancellations::default(),
@@ -126,44 +139,65 @@ impl AccountRuntime {
             availability: FolderAvailability::default(),
             volumes: ActiveRemovableVolumes::default(),
             remote_index: RemoteIndex::default(),
+            background: BackgroundWork::default(),
             start_due: Arc::default(),
         };
-        spawn(watch_pipeline);
+        runtime.background.spawn(watch_pipeline);
         runtime.spawn_background_work(id, shared);
         Ok(runtime)
+    }
+
+    /// Ends everything that works for this Account and closes its database, so its file can be
+    /// deleted. Nothing is sent to its Instance any more; a Local File whose upload is running gets
+    /// [`sync::engine::SIGN_OUT_WAIT`] to finish. For good: the Account needs a new runtime to
+    /// synchronize again.
+    pub async fn stop(&self) {
+        // Hashing and scanning end early; only uploads are worth waiting for.
+        self.cancellations.cancel_all();
+        let _no_new_run = self.engine.stop_run().await;
+        // Before the tasks end: one that is ended while it takes a connection drops it without waiting
+        // until SQLite has closed the file.
+        self.pool.close().await;
+        self.background.stop().await;
+        self.watcher.unwatch_all();
+        // A connection returned just as the pool closed may still be idle in it.
+        self.pool.close().await;
+        log::info!("Account {}: stopped", self.id);
     }
 
     fn spawn_background_work(&self, id: i64, shared: &Shared) {
         // The remote checksum index: refreshed before each full scan (`start_sync`) and every 10
         // minutes while the app runs.
         let session = self.session.clone();
-        spawn(
-            self.remote_index
-                .clone()
-                .run_periodic(self.pool.clone(), move || {
-                    let session = session.clone();
-                    async move { session.paperless_ai_client().await }
-                }),
-        );
+        self.background
+            .spawn(
+                self.remote_index
+                    .clone()
+                    .run_periodic(self.pool.clone(), move || {
+                        let session = session.clone();
+                        async move { session.paperless_ai_client().await }
+                    }),
+            );
         let events = shared.events.clone();
         let on_change: ChangeListener =
             Arc::new(move || events(id, AccountEvent::WatchedFoldersChanged));
         let watch: Arc<dyn FolderWatch> = Arc::new(self.watcher.clone());
-        spawn(availability::run(
+        self.background.spawn(availability::run(
             self.pool.clone(),
             self.availability.clone(),
             watch.clone(),
             self.scans.clone(),
             on_change.clone(),
         ));
-        spawn(removable::run(RemovableVolumeCoordinator::new(
-            self.pool.clone(),
-            watch,
-            self.scans.clone(),
-            self.availability.clone(),
-            self.volumes.clone(),
-            on_change,
-        )));
+        self.background
+            .spawn(removable::run(RemovableVolumeCoordinator::new(
+                self.pool.clone(),
+                watch,
+                self.scans.clone(),
+                self.availability.clone(),
+                self.volumes.clone(),
+                on_change,
+            )));
         // Queued Synchronization: works through the pending Local Files while signed in.
         let events = shared.events.clone();
         let progress: ProgressSink =
@@ -177,22 +211,33 @@ impl AccountRuntime {
         );
         let events = shared.events.clone();
         let runtime = self.clone();
-        spawn(sync::queue_runner::run_service(service, move || {
-            let (runtime, events) = (runtime.clone(), events.clone());
-            async move {
-                let client = runtime.session.sync_client().await?;
-                events(id, AccountEvent::CredentialsFound);
-                if runtime.start_due.swap(false, Ordering::SeqCst) {
-                    spawn(async move { runtime.refresh_at_start().await });
+        self.background
+            .spawn(sync::queue_runner::run_service(service, move || {
+                let (runtime, events) = (runtime.clone(), events.clone());
+                async move {
+                    let client = runtime.session.sync_client().await?;
+                    events(id, AccountEvent::CredentialsFound);
+                    if !runtime.start_due.swap(false, Ordering::SeqCst) {
+                        return Some(client);
+                    }
+                    // The late start: no run before the Instance said what it allows now. The
+                    // keyring may be locked again by then, so the credentials are read anew.
+                    runtime.refresh_at_start().await;
+                    runtime.session.sync_client().await
                 }
-                Some(client)
-            }
-        }));
-        spawn(scanner::run(
+            }));
+        self.background.spawn(scanner::run(
             self.pool.clone(),
             self.scans.clone(),
             self.cancellations.clone(),
         ));
+    }
+
+    /// [`Self::refresh_at_start`] in the background.
+    fn start_in_background(&self) {
+        let runtime = self.clone();
+        self.background
+            .spawn(async move { runtime.refresh_at_start().await });
     }
 
     /// At start: re-reads what the Instance allows, then synchronizes if the Account is signed in.
@@ -219,7 +264,7 @@ impl AccountRuntime {
             log::warn!("cannot watch the watched folders: {error}");
         }
         let runtime = self.clone();
-        spawn(async move {
+        self.background.spawn(async move {
             if let Some(client) = runtime.session.paperless_ai_client().await {
                 if let Err(error) = runtime
                     .remote_index
@@ -343,7 +388,7 @@ impl Accounts {
     /// begins to synchronize.
     pub fn refresh_at_start(&self) {
         for runtime in self.runtimes() {
-            spawn(async move { runtime.refresh_at_start().await });
+            runtime.start_in_background();
         }
     }
 
@@ -664,6 +709,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
+mod sync_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::account::Credentials;
@@ -672,6 +720,7 @@ mod tests {
     use crate::instance::fake::CallKind;
     use crate::instance::fake::FAKE_PASSWORD;
     use crate::instance::{FakeInstance, InstanceKind};
+    use crate::instance_session::HttpConnector;
     use crate::instance_settings;
     use std::path::Path;
     use std::time::Duration;
@@ -707,9 +756,9 @@ mod tests {
 
     /// A store whose keyring can be made unavailable for reading and saving.
     #[derive(Default)]
-    struct LockableStore {
+    pub(super) struct LockableStore {
         store: MemoryStore,
-        locked: AtomicBool,
+        pub(super) locked: AtomicBool,
     }
 
     impl LockableStore {
@@ -774,6 +823,7 @@ mod tests {
                     .await
                     .unwrap(),
                 credentials,
+                connector: Arc::new(HttpConnector),
                 hasher: Hasher::default(),
                 events,
             })
@@ -814,7 +864,7 @@ mod tests {
     /// Ends an app run: its pools let go of the files.
     async fn quit(accounts: Accounts) {
         for runtime in accounts.runtimes() {
-            runtime.pool.close().await;
+            runtime.stop().await;
         }
         accounts.shared.app_pool.close().await;
     }

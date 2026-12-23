@@ -32,10 +32,12 @@ pub fn create_platform_monitor() -> Box<dyn RemovableMediaMonitor> {
     }
 }
 
-/// Starts the platform monitor and hands its events to `coordinator` for the life of the app.
+/// Starts the platform monitor and hands its events to `coordinator` until its Account stops
+/// (the monitor ends when this future is dropped).
 pub async fn run(coordinator: RemovableVolumeCoordinator) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-    if let Err(error) = create_platform_monitor().start(tx) {
+    let monitor = create_platform_monitor();
+    if let Err(error) = monitor.start(tx) {
         log::warn!("cannot watch for removable drives: {error}");
         return;
     }
