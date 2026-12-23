@@ -1,14 +1,46 @@
+<div align="center">
+
+<img src="docs/assets/github_social_preview_1280x640.png" alt="Paperless-AI Desktop" width="100%" />
+
 # Paperless-AI Desktop
 
-A desktop app for Windows, macOS and Linux that brings your local documents into your archive: [Paperless-AI](https://github.com/clusterzx/paperless-ai) with its Built-in Archive, or [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx).
+**An unofficial community desktop client for [Paperless-AI](https://github.com/clusterzx/paperless-ai) and [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) on Windows, macOS and Linux.**  
+Pick your folders once. The app uploads every supported file in them to your archive and keeps watching for new and changed ones.
 
-You pick one or more **Watched Folders**. The app finds every supported file in them, keeps watching for new and changed files, and uploads each one to your server. It runs in the system tray, starts with your computer and updates itself.
+[![CI](https://github.com/xXRoxXeRXx/paperless-ai-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/xXRoxXeRXx/paperless-ai-desktop/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/xXRoxXeRXx/paperless-ai-desktop?label=Release)](https://github.com/xXRoxXeRXx/paperless-ai-desktop/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-informational)
+![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 
-- **One-way.** Files go from your computer to the archive, never back.
-- **Your files stay untouched.** The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
-- **No double uploads.** Before uploading, the app asks the archive whether it already holds the file. If it does, the file is recorded as a Duplicate and not uploaded. The app also survives crashes, network drops and restarts; see [Duplicates on Paperless-ngx](#duplicates-on-paperless-ngx) for the one gap.
-- **Changed files** become a new Document Version of the Document they were uploaded as (Paperless-AI, and Paperless-ngx 3.0 or newer).
-- German and English, light and dark mode.
+[Screenshots](#screenshots) · [Features](#features) · [Requirements](#requirements) · [Install](#install) · [Getting started](#getting-started) · [Duplicates](#duplicates-on-paperless-ngx) · [Development](#for-developers)
+
+</div>
+
+> [!NOTE]
+> This app is an independent community project and is not made, endorsed, or supported by the Paperless-AI or Paperless-ngx maintainers. Please report bugs and feature requests for the desktop app [in this repository](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues).
+
+Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXRoxXeRXx/paperless-ai-app) for Android and iOS.
+
+## Screenshots
+
+| Synchronization | Logs |
+| :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sync-dark.png" /><img src="docs/assets/sync-light.png" alt="Sync status, problems and Watched Folders" width="420" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logs-dark.png" /><img src="docs/assets/logs-light.png" alt="Activity list with uploads, a Duplicate and a new Document Version" width="420" /></picture> |
+| **Connect** | **Settings** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/connect-dark.png" /><img src="docs/assets/connect-light.png" alt="Connecting to an Instance and signing in" width="420" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/settings-dark.png" /><img src="docs/assets/settings-light.png" alt="Account and appearance settings" width="420" /></picture> |
+
+## Features
+
+- **Watched Folders**: Add one or more folders. The app uploads every supported file in them and picks up new and changed files within seconds. Exclusion Patterns leave out what you don't want in the archive.
+- **One-way**: Files go from your computer to the archive, never back.
+- **Your files stay untouched**: The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
+- **No double uploads**: Before uploading, the app asks the archive whether it already holds the file. If it does, the file is recorded as a Duplicate and not uploaded. This also holds after crashes, network drops and restarts, with [one gap on Paperless-ngx](#duplicates-on-paperless-ngx).
+- **Document Versions**: A changed file becomes a new Document Version of the Document it was uploaded as (Paperless-AI, and Paperless-ngx 3.0 or newer).
+- **Clear status**: See what is synchronized, what failed and why, and open each Document from the activity list. Retry failed files, or pause Synchronization at any time.
+- **Runs in the background**: Lives in the system tray, starts with your computer and checks for updates. An update installs only when you confirm it.
+- **Safe sign-in**: The API Key or API Token is kept in your system's keyring, and your password is never stored.
+- **Looks at home**: German and English, light and dark mode, four accent colors.
 
 ## Requirements
 
@@ -34,17 +66,24 @@ Hidden and temporary files (`~$*`, `*.tmp`, `*.part`, `Thumbs.db`) are skipped, 
 
 Download the file for your system from the [latest release](https://github.com/xXRoxXeRXx/paperless-ai-desktop/releases/latest).
 
-The installers are **not code-signed or notarized**, so Windows and macOS warn you the first time. Once installed, the app updates itself with updates that are signed and checked before they are installed.
+| System | File |
+|---|---|
+| **Windows** | `Paperless-AI.Desktop_<version>_x64-setup.exe` |
+| **macOS** (Apple silicon and Intel) | `Paperless-AI.Desktop_<version>_universal.dmg` |
+| **Linux** | `Paperless-AI.Desktop_<version>_amd64.AppImage` or `.deb` |
+
+> [!IMPORTANT]
+> The installers are **not code-signed or notarized**, so Windows and macOS warn you the first time. Updates from within the app are signed, and the signature is checked before they are installed.
 
 ### Windows
 
-1. Download `Paperless-AI Desktop_<version>_x64-setup.exe`.
+1. Download `Paperless-AI.Desktop_<version>_x64-setup.exe`.
 2. Run it. If Windows shows "Windows protected your PC" (SmartScreen), click **More info**, then **Run anyway**.
 3. Follow the installer. The app starts afterwards and puts its icon in the notification area.
 
 ### macOS
 
-1. Download `Paperless-AI Desktop_<version>_universal.dmg` (runs on Apple silicon and Intel).
+1. Download `Paperless-AI.Desktop_<version>_universal.dmg` (runs on Apple silicon and Intel).
 2. Open it and drag **Paperless-AI Desktop** into **Applications**.
 3. The first time, macOS says the app "cannot be opened because the developer cannot be verified". Open it anyway:
    - In Finder, right-click (or Control-click) the app in Applications, choose **Open**, then **Open** again; or
@@ -61,14 +100,14 @@ The installers are **not code-signed or notarized**, so Windows and macOS warn y
 **Debian, Ubuntu and derivatives (.deb):**
 
 ```sh
-sudo apt install "./Paperless-AI Desktop_<version>_amd64.deb"
+sudo apt install "./Paperless-AI.Desktop_<version>_amd64.deb"
 ```
 
 **Any distribution (AppImage):**
 
 ```sh
-chmod +x "Paperless-AI Desktop_<version>_amd64.AppImage"
-"./Paperless-AI Desktop_<version>_amd64.AppImage"
+chmod +x "Paperless-AI.Desktop_<version>_amd64.AppImage"
+"./Paperless-AI.Desktop_<version>_amd64.AppImage"
 ```
 
 The AppImage needs FUSE 2 (`sudo apt install libfuse2`, on Ubuntu 24.04 `libfuse2t64`). Only the AppImage updates itself; for the .deb, install the new version from the releases page.
