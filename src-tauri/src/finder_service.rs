@@ -8,6 +8,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardURLReadingFileURLsOnlyKey};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
+use std::path::{Path, PathBuf};
 
 type OnFiles = Box<dyn Fn(Vec<String>)>;
 
@@ -67,8 +68,52 @@ fn paths_on(pasteboard: &NSPasteboard) -> Vec<String> {
     urls.iter()
         .flat_map(|urls| urls.iter())
         .filter_map(|url| url.downcast::<NSURL>().ok()?.path())
-        .map(|path| path.to_string())
+        .map(|path| as_on_disk(&path.to_string()))
         .collect()
+}
+
+/// The path with every name spelled as on disk. A file URL splits an umlaut into two code points
+/// ("ü" becomes "u" and a diaeresis). macOS opens the file under either spelling, but the Document
+/// and the comparison with a Watched Folder need the real one.
+fn as_on_disk(path: &str) -> String {
+    if path.is_ascii() {
+        return path.to_owned();
+    }
+    let mut spelled = PathBuf::new();
+    for name in Path::new(path) {
+        let name = name.to_string_lossy();
+        let on_disk = if name.is_ascii() {
+            None
+        } else {
+            name_in(&spelled, &name)
+        };
+        spelled.push(on_disk.as_deref().unwrap_or(&name));
+    }
+    spelled.to_string_lossy().into_owned()
+}
+
+/// How `directory` spells `name`; `None` when it cannot be listed or has no such entry.
+fn name_in(directory: &Path, name: &str) -> Option<String> {
+    let composed = |name: &str| {
+        NSString::from_str(name)
+            .precomposedStringWithCanonicalMapping()
+            .to_string()
+    };
+    let wanted = composed(name);
+    let mut found = None;
+    for entry in std::fs::read_dir(directory).ok()?.flatten() {
+        let Ok(entry) = entry.file_name().into_string() else {
+            continue;
+        };
+        // Some file systems hold both spellings: then the one asked for is meant.
+        if entry == name {
+            return Some(entry);
+        }
+        if !entry.is_ascii() && composed(&entry) == wanted {
+            found = Some(entry);
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -80,7 +125,9 @@ mod tests {
 
     #[test]
     fn hands_over_every_path_unchanged() {
-        let directory = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("Büro");
+        std::fs::create_dir(&directory).unwrap();
         let names = [
             "with space.pdf",
             "Ünïcode-ß.pdf",
@@ -91,7 +138,7 @@ mod tests {
         ];
         let paths: Vec<String> = names
             .iter()
-            .map(|name| directory.path().join(name).to_str().unwrap().to_owned())
+            .map(|name| directory.join(name).to_str().unwrap().to_owned())
             .collect();
         let urls: Vec<_> = paths
             .iter()
