@@ -88,6 +88,11 @@ impl FolderWatcher {
         self.lock().unwatch_path(&path.to_path_buf())
     }
 
+    /// Stops watching every Watched Folder.
+    pub fn unwatch_all(&self) {
+        self.lock().unwatch_all();
+    }
+
     /// Watches every Watched Folder; folders already watched stay as they are.
     pub async fn watch_all(&self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         for folder in folders::get_folders(pool).await? {

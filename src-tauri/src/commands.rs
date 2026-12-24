@@ -1,34 +1,46 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
-use crate::account::{self, AccountSummary, Credentials, SignInFailure, SignInOutcome};
-use crate::binding::{self, AccountStatus};
+use crate::account::{
+    self, AccountEntry, AccountSummary, Credentials, SignInFailure, SignInOutcome,
+};
+use crate::accounts::{AccountRuntime, Accounts};
+use crate::credentials::StoredAccount;
 use crate::db;
 use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient, NgxInstanceClient};
-use crate::instance_session::{InstanceSession, SignInRefresh};
+use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
 use crate::locale::{self, CurrentLocale};
+use crate::logging;
 use crate::preferences;
 use crate::problems;
-use crate::remote_index::RemoteIndex;
-use crate::removable::ActiveRemovableVolumes;
-use crate::scanner;
-use crate::sync::{SyncEngine, SyncStatus};
-use crate::watched_folders::availability::FolderAvailability;
+use crate::sync::SyncStatus;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{
-    self, cancel::FolderCancellations, exclusions::ExclusionError, scan_requests::ScanRequests,
-    AddFolderError, WatchedFolderSummary,
+    self, exclusions::ExclusionError, AddFolderError, SharedFolder, WatchedFolderSummary,
 };
-use crate::watcher::FolderWatcher;
 use serde::Serialize;
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
-/// The frontend event that tells the main window to reload the Watched Folders (a folder became
-/// available or unavailable, or moved to another drive letter).
-pub const WATCHED_FOLDERS_CHANGED: &str = "watched-folders-changed";
+/// The app database as Tauri state (the Account databases belong to [`Accounts`]).
+pub struct AppDatabase(pub SqlitePool);
+
+/// The frontend event that tells the window to ask for the Accounts again: credentials the keyring
+/// did not give out at start can be read now, or an Account was renamed, signed out or removed.
+pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
+
+/// The frontend event that tells the window that the sign-in held since `otherUser` is gone without
+/// the user's answer, so it closes the question.
+pub const OTHER_USER_DECLINED: &str = "other-user-declined";
+
+/// The Account a command names. An unknown id is an error, never a fallback to another Account.
+fn account(app: &AppHandle, id: i64) -> Result<AccountRuntime, String> {
+    app.state::<Accounts>()
+        .get(id)
+        .ok_or_else(|| format!("there is no usable Account {id}"))
+}
 
 /// The version of the running app, taken from the Rust package.
 #[tauri::command]
@@ -48,42 +60,43 @@ pub fn default_device_name() -> String {
     account::this_device_name()
 }
 
-/// The Account from the OS keyring and whether the local state belongs to it. An unreadable
-/// keyring counts as signed out.
+/// Every Account in the order they were added, with whether it is signed in and its database could be
+/// opened. While the keyring cannot be read, the last answer stands.
 #[tauri::command]
-pub async fn get_account(app: AppHandle) -> Result<AccountStatus, String> {
-    let session = app.state::<InstanceSession>().inner().clone();
-    session
-        .account_status()
-        .await
-        .map_err(|error| error.to_string())
+pub async fn list_accounts(app: AppHandle) -> Vec<AccountEntry> {
+    let entries = app.state::<Accounts>().inner().clone().list().await;
+    // The keyring may have become readable since the tray was last told.
+    crate::tray::refresh(&app);
+    entries
 }
 
-/// The user confirmed signing in to a different Account: forget the Synchronization history of
-/// every Watched Folder and bind the state to the signed-in Account.
+/// Changes the Account Name and answers the Account; an empty name becomes the display name.
 #[tauri::command]
-pub async fn reset_sync_history(app: AppHandle) -> Result<AccountSummary, String> {
-    let session = app.state::<InstanceSession>().inner().clone();
-    let stored = session
-        .credentials()
-        .load()
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "nobody is signed in".to_owned())?;
-    let account = AccountSummary::from(&stored);
-    let pool = app.state::<SqlitePool>();
-    binding::reset_sync_history(&pool, &account)
+pub async fn rename_account(
+    app: AppHandle,
+    account_id: i64,
+    name: String,
+) -> Result<AccountSummary, String> {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let renamed = accounts
+        .rename(account_id, &name)
         .await
-        .map_err(|error| error.to_string())?;
-    // Every Local File is checked again.
-    scan_all(&app).await;
-    Ok(account)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no Account {account_id}"))?;
+    crate::tray::refresh(&app);
+    // A list the window is reading right now may still have the old name.
+    let _ = app.emit(ACCOUNTS_CHANGED, ());
+    Ok(renamed)
 }
 
 /// Every Watched Folder with its path and the number of Local Files per state.
 #[tauri::command]
-pub async fn list_watched_folders(app: AppHandle) -> Result<Vec<WatchedFolderSummary>, String> {
-    let pool = app.state::<SqlitePool>();
-    watched_folders::list(&pool, &app.state::<FolderAvailability>())
+pub async fn list_watched_folders(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<Vec<WatchedFolderSummary>, String> {
+    let account = account(&app, account_id)?;
+    watched_folders::list(&account.pool, &account.availability)
         .await
         .map_err(|error| error.to_string())
 }
@@ -93,18 +106,68 @@ pub async fn list_watched_folders(app: AppHandle) -> Result<Vec<WatchedFolderSum
 #[tauri::command]
 pub async fn add_watched_folder(
     app: AppHandle,
+    account_id: i64,
     path: String,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
-    let pool = app.state::<SqlitePool>();
-    let volumes = app.state::<ActiveRemovableVolumes>();
-    let folder = watched_folders::add_on_volumes(&pool, &volumes, &path).await?;
-    if let Some(path) = FolderPath::parse(&folder.path) {
-        if let Err(error) = app.state::<FolderWatcher>().watch(&path) {
-            log::warn!("cannot watch '{path}': {error}");
+    let account =
+        account(&app, account_id).map_err(|message| AddFolderError::Database { message })?;
+    logging::for_account(account_id, async {
+        let folder =
+            watched_folders::add_on_volumes(&account.pool, &account.volumes, &path).await?;
+        if let Some(path) = FolderPath::parse(&folder.path) {
+            if let Err(error) = account.watcher.watch(&path) {
+                log::warn!("cannot watch '{path}': {error}");
+            }
         }
-    }
-    app.state::<ScanRequests>().request(folder.id);
-    Ok(folder)
+        account.scans.request(folder.id);
+        Ok(folder)
+    })
+    .await
+}
+
+/// Where other Accounts of the same Instance synchronize the files of `path` already; the window asks
+/// the user before it adds such a folder.
+#[tauri::command]
+pub async fn find_shared_folders(
+    app: AppHandle,
+    account_id: i64,
+    path: String,
+) -> Result<Vec<SharedFolder>, String> {
+    let target = account(&app, account_id)?;
+    app.state::<Accounts>()
+        .shared_folders(&target, &path)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// [`find_shared_folders`] for the Watched Folders [`copy_watched_folders`] would add.
+#[tauri::command]
+pub async fn find_shared_folders_to_copy(
+    app: AppHandle,
+    account_id: i64,
+    source_account_id: i64,
+) -> Result<Vec<SharedFolder>, String> {
+    let target = account(&app, account_id)?;
+    let source = account(&app, source_account_id)?;
+    app.state::<Accounts>()
+        .shared_folders_to_copy(&target, &source)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Copies the Watched Folders of another Account with their Exclusion Patterns and starts to
+/// synchronize them. The two lists are independent afterwards.
+#[tauri::command]
+pub async fn copy_watched_folders(
+    app: AppHandle,
+    account_id: i64,
+    source_account_id: i64,
+) -> Result<(), String> {
+    let target = account(&app, account_id)?;
+    let source = account(&app, source_account_id)?;
+    logging::for_account(account_id, target.copy_watched_folders(&source))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Replaces the Exclusion Patterns of a Watched Folder, forgets Local Files that are now excluded
@@ -112,80 +175,100 @@ pub async fn add_watched_folder(
 #[tauri::command]
 pub async fn set_exclusion_patterns(
     app: AppHandle,
+    account_id: i64,
     folder_id: i64,
     patterns: Vec<String>,
 ) -> Result<Vec<String>, ExclusionError> {
-    let pool = app.state::<SqlitePool>();
-    let scans = app.state::<ScanRequests>();
-    watched_folders::set_exclusion_patterns(&pool, &scans, folder_id, patterns).await
+    let account =
+        account(&app, account_id).map_err(|message| ExclusionError::Database { message })?;
+    watched_folders::set_exclusion_patterns(&account.pool, &account.scans, folder_id, patterns)
+        .await
 }
 
 /// Removes a Watched Folder and forgets its Local Files. Files on disk and Documents stay.
 #[tauri::command]
-pub async fn remove_watched_folder(app: AppHandle, id: i64) -> Result<bool, String> {
-    let pool = app.state::<SqlitePool>();
-    let cancellations = app.state::<FolderCancellations>();
-    if let Ok(Some(folder)) = crate::db::folders::get_folder(&pool, id).await {
+pub async fn remove_watched_folder(
+    app: AppHandle,
+    account_id: i64,
+    id: i64,
+) -> Result<bool, String> {
+    let account = account(&app, account_id)?;
+    if let Ok(Some(folder)) = db::folders::get_folder(&account.pool, id).await {
         if let Some(path) = folder.folder_path() {
-            let _ = app.state::<FolderWatcher>().unwatch(&path);
+            let _ = account.watcher.unwatch(&path);
         }
     }
-    app.state::<FolderAvailability>().mark(id, true);
-    watched_folders::remove(&pool, &cancellations, id)
+    account.availability.mark(id, true);
+    watched_folders::remove(&account.pool, &account.cancellations, id)
         .await
         .map_err(|error| error.to_string())
 }
 
 /// Whether Synchronization is paused.
 #[tauri::command]
-pub fn get_sync_paused(app: AppHandle) -> bool {
-    app.state::<SyncEngine>().is_paused()
+pub fn get_sync_paused(app: AppHandle, account_id: i64) -> Result<bool, String> {
+    Ok(account(&app, account_id)?.engine.is_paused())
 }
 
 /// Pauses Synchronization: no new Local File starts; uploads already running finish. Stays
 /// paused across restarts.
 #[tauri::command]
-pub async fn pause_sync(app: AppHandle) -> Result<(), String> {
-    let engine = app.state::<SyncEngine>().inner().clone();
-    engine.pause().await.map_err(|error| error.to_string())
+pub async fn pause_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let account = account(&app, account_id)?;
+    logging::for_account(account_id, account.engine.pause())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Resumes Synchronization and lets the queue runner look for work at once.
 #[tauri::command]
-pub async fn resume_sync(app: AppHandle) -> Result<(), String> {
-    let engine = app.state::<SyncEngine>().inner().clone();
-    engine.resume().await.map_err(|error| error.to_string())
+pub async fn resume_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let account = account(&app, account_id)?;
+    logging::for_account(account_id, account.engine.resume())
+        .await
+        .map_err(|error| error.to_string())
 }
 
-/// Before an update installs: pauses Synchronization and waits for running uploads (at most five
-/// minutes). Remembers whether it was running, so the restarted app resumes it.
+/// Before an update installs: pauses the Synchronization of every Account and waits for running
+/// uploads (at most five minutes each). Remembers which were running, so the restarted app resumes
+/// them.
 #[tauri::command]
 pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
-    let engine = app.state::<SyncEngine>().inner().clone();
-    engine
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts
         .prepare_update()
         .await
         .map_err(|error| error.to_string())
 }
 
-/// The update did not install: resumes Synchronization if `prepare_update` paused it.
+/// The update is downloaded and installs next, which may end the app at once: declines a held sign-in
+/// and waits for the Instance to revoke its API Key.
+#[tauri::command]
+pub async fn before_update_install(app: AppHandle) {
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts.decline_before_exit().await;
+    // The install can still fail; then nothing is left to answer the question with.
+    let _ = app.emit(OTHER_USER_DECLINED, ());
+}
+
+/// The update did not install: resumes the Accounts `prepare_update` paused.
 #[tauri::command]
 pub async fn abandon_update(app: AppHandle) -> Result<(), String> {
-    let engine = app.state::<SyncEngine>().inner().clone();
-    engine
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts
         .abandon_update()
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(())
+        .map_err(|error| error.to_string())
 }
 
 /// Every Failed Synchronization, most recent first.
 #[tauri::command]
 pub async fn list_failed_synchronizations(
     app: AppHandle,
+    account_id: i64,
 ) -> Result<Vec<problems::FailedSynchronization>, String> {
-    let pool = app.state::<SqlitePool>();
-    problems::list(&pool)
+    let account = account(&app, account_id)?;
+    problems::list(&account.pool)
         .await
         .map_err(|error| error.to_string())
 }
@@ -195,14 +278,15 @@ pub async fn list_failed_synchronizations(
 #[tauri::command]
 pub async fn retry_failed_synchronizations(
     app: AppHandle,
+    account_id: i64,
     ids: Option<Vec<i64>>,
 ) -> Result<u64, String> {
-    let pool = app.state::<SqlitePool>().inner().clone();
-    let count = problems::retry(&pool, ids.as_deref())
+    let account = account(&app, account_id)?;
+    let count = problems::retry(&account.pool, ids.as_deref())
         .await
         .map_err(|error| error.to_string())?;
-    app.state::<SyncEngine>().wake();
-    crate::tray::refresh_failed(&app);
+    account.engine.wake();
+    crate::tray::refresh_failed(&app, account_id);
     Ok(count)
 }
 
@@ -219,9 +303,13 @@ pub enum RevealError {
 /// Shows a Local File in Explorer / Finder / the file manager. The path comes from the database,
 /// never from the frontend. When the file is gone, the nearest folder that still exists opens.
 #[tauri::command]
-pub async fn reveal_local_file(app: AppHandle, id: i64) -> Result<(), RevealError> {
-    let pool = app.state::<SqlitePool>();
-    let target = problems::reveal_target(&pool, id)
+pub async fn reveal_local_file(
+    app: AppHandle,
+    account_id: i64,
+    id: i64,
+) -> Result<(), RevealError> {
+    let account = account(&app, account_id).map_err(|message| RevealError::Failed { message })?;
+    let target = problems::reveal_target(&account.pool, id)
         .await
         .map_err(|error| RevealError::Failed {
             message: error.to_string(),
@@ -238,9 +326,12 @@ pub async fn reveal_local_file(app: AppHandle, id: i64) -> Result<(), RevealErro
 
 /// The Activity log, newest first (at most 500 entries).
 #[tauri::command]
-pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityEntry>, String> {
-    let pool = app.state::<SqlitePool>();
-    db::activity::list(&pool)
+pub async fn list_activity(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<Vec<db::activity::ActivityEntry>, String> {
+    let account = account(&app, account_id)?;
+    db::activity::list(&account.pool)
         .await
         .map_err(|error| error.to_string())
 }
@@ -249,12 +340,15 @@ pub async fn list_activity(app: AppHandle) -> Result<Vec<db::activity::ActivityE
 /// `<Instance>/documents/<id>`, Paperless-ngx: `<Instance>/documents/<id>/details`). The address
 /// and the kind come from the stored Account, never from the frontend.
 #[tauri::command]
-pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), String> {
-    let stored = app
-        .state::<InstanceSession>()
-        .credentials()
-        .load()
-        .map_err(|error| error.to_string())?
+pub async fn open_document(
+    app: AppHandle,
+    account_id: i64,
+    document_id: i64,
+) -> Result<(), String> {
+    let stored = account(&app, account_id)?
+        .session
+        .stored_account()
+        .await
         .ok_or_else(|| "not signed in".to_owned())?;
     let url = document_url(&stored.instance_url, stored.kind, document_id)
         .ok_or_else(|| format!("not a web address: {}", stored.instance_url))?;
@@ -264,8 +358,7 @@ pub async fn open_document(app: AppHandle, document_id: i64) -> Result<(), Strin
 /// The stored settings for language, theme, accent and upload parallelism.
 #[tauri::command]
 pub async fn get_preferences(app: AppHandle) -> preferences::Preferences {
-    let pool = app.state::<SqlitePool>();
-    preferences::load(&pool).await
+    preferences::load(&app.state::<AppDatabase>().0).await
 }
 
 /// Stores the settings and applies what the backend owns at once: the Rust-side locale (tray) and
@@ -275,44 +368,52 @@ pub async fn set_preferences(
     app: AppHandle,
     preferences: preferences::Preferences,
 ) -> Result<preferences::Preferences, String> {
-    let pool = app.state::<SqlitePool>();
+    let pool = &app.state::<AppDatabase>().0;
     // The login item changes first: when the system refuses, nothing is stored and the window
     // shows the previous value again.
-    if preferences::load(&pool).await.start_with_system != preferences.start_with_system {
+    if preferences::load(pool).await.start_with_system != preferences.start_with_system {
         crate::autostart::apply(&app, preferences.start_with_system)?;
     }
-    preferences::save(&pool, &preferences)
+    preferences::save(pool, &preferences)
         .await
         .map_err(|error| error.to_string())?;
     app.state::<CurrentLocale>()
         .set(locale::for_setting(preferences.language));
-    app.state::<SyncEngine>().wake();
+    app.state::<Accounts>().wake();
     Ok(preferences)
 }
 
 /// Archive mode and Paperless-AI version of the signed-in Instance, as last read from it.
 #[tauri::command]
-pub async fn get_instance_info(app: AppHandle) -> instance_settings::InstanceInfo {
-    let pool = app.state::<SqlitePool>();
-    instance_settings::info(&pool).await
+pub async fn get_instance_info(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<instance_settings::InstanceInfo, String> {
+    let account = account(&app, account_id)?;
+    Ok(instance_settings::info(&account.pool).await)
 }
 
 /// Stores the Account setting "Tika is enabled in Paperless-ngx" and rescans every Watched Folder,
 /// so Office documents and e-mails are picked up, or forgotten locally (nothing changes on the
 /// Instance).
 #[tauri::command]
-pub async fn set_tika_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let pool = app.state::<SqlitePool>().inner().clone();
-    file_types::set_tika_enabled(&pool, enabled)
+pub async fn set_tika_enabled(
+    app: AppHandle,
+    account_id: i64,
+    enabled: bool,
+) -> Result<(), String> {
+    let account = account(&app, account_id)?;
+    file_types::set_tika_enabled(&account.pool, enabled)
         .await
         .map_err(|error| error.to_string())?;
-    log::info!(
-        "Tika in Paperless-ngx: {}",
-        if enabled { "on" } else { "off" }
-    );
-    if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
-        log::warn!("cannot request a scan of the watched folders: {error}");
-    }
+    logging::for_account(account_id, async {
+        log::info!(
+            "Tika in Paperless-ngx: {}",
+            if enabled { "on" } else { "off" }
+        );
+        account.scan_all().await;
+    })
+    .await;
     Ok(())
 }
 
@@ -340,28 +441,46 @@ pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
 
 /// The overall Synchronization state; changes arrive as the `sync-status` event.
 #[tauri::command]
-pub fn get_sync_status(app: AppHandle) -> SyncStatus {
-    app.state::<SyncEngine>().status()
+pub fn get_sync_status(app: AppHandle, account_id: i64) -> Result<SyncStatus, String> {
+    Ok(account(&app, account_id)?.engine.status())
 }
 
-/// Signs out (also to cancel signing in to a different Account): stops the running
-/// Synchronization first (`SyncEngine::sign_out`), then revokes the API Key on a
-/// Paperless-AI Instance when it can be reached and removes it from the keyring. A Paperless-ngx
-/// Instance is not asked at all: it has no API to revoke a token. Watched Folders, Local Files
-/// and the binding stay.
+/// Signs an Account out: stops its running Synchronization first
+/// (`SyncEngine::change_credentials`), then revokes the API
+/// Key on a Paperless-AI Instance when it can be reached and removes it from the keyring. A
+/// Paperless-ngx Instance is not asked at all: it has no API to revoke a token. The Account with its
+/// Watched Folders and Local Files stays.
 #[tauri::command]
-pub async fn sign_out(app: AppHandle) -> Result<(), String> {
-    let session = app.state::<InstanceSession>().inner().clone();
-    app.state::<SyncEngine>()
-        .sign_out(session.sign_out())
-        .await
-        .map_err(|error| error.to_string())
+pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let result = accounts.sign_out(account_id).await;
+    crate::tray::refresh(&app);
+    // Reading the keyring may have found another Account signed in.
+    let _ = app.emit(ACCOUNTS_CHANGED, ());
+    result.map_err(|error| error.to_string())
+}
+
+/// Removes an Account: signs it out as [`sign_out`] does, then forgets it with its Watched Folders
+/// and its Synchronization history. Local Files and Documents stay.
+#[tauri::command]
+pub async fn remove_account(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let result = accounts.remove(account_id).await;
+    crate::tray::refresh(&app);
+    // Also after an error: the Account may be signed out by then.
+    let _ = app.emit(ACCOUNTS_CHANGED, ());
+    result.map_err(|error| error.to_string())
 }
 
 /// Signs in with username and password. Answers `twoFactor` when a code is needed.
+///
+/// Here and in the other sign-in commands, `account_id` is the Account the user signs in to again;
+/// without it they add one. When somebody else than its user signs in, the answer is `otherUser`,
+/// and [`accept_other_user`] or [`decline_other_user`] has to follow.
 #[tauri::command]
 pub async fn sign_in(
     app: AppHandle,
+    account_id: Option<i64>,
     url: String,
     username: String,
     password: String,
@@ -371,13 +490,14 @@ pub async fn sign_in(
         username: &username,
         password: &password,
     };
-    run_sign_in(&app, &url, &device_name, credentials).await
+    run_sign_in(&app, account_id, &url, &device_name, credentials).await
 }
 
 /// The second sign-in step: the two-factor code with the ticket from [`sign_in`].
 #[tauri::command]
 pub async fn sign_in_with_code(
     app: AppHandle,
+    account_id: Option<i64>,
     url: String,
     ticket: String,
     code: String,
@@ -387,12 +507,17 @@ pub async fn sign_in_with_code(
         ticket: &ticket,
         code: &code,
     };
-    run_sign_in(&app, &url, &device_name, credentials).await
+    run_sign_in(&app, account_id, &url, &device_name, credentials).await
 }
 
 /// Signs in with an API Key the user pasted, after checking it with an authenticated request.
 #[tauri::command]
-pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) -> SignInOutcome {
+pub async fn sign_in_with_api_key(
+    app: AppHandle,
+    account_id: Option<i64>,
+    url: String,
+    api_key: String,
+) -> SignInOutcome {
     let url = match allowed_url(&url).await {
         Ok(url) => url,
         Err(outcome) => return outcome,
@@ -400,15 +525,15 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
     let Ok(client) = HttpInstanceClient::new(&url, Some(api_key.trim().to_owned())) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let session = app.state::<InstanceSession>().inner().clone();
-    let outcome =
-        account::sign_in_with_api_key(&client, session.credentials().as_ref(), &url, &api_key)
-            .await;
-    session
-        .complete_sign_in(outcome, SignInRefresh::PaperlessAi(&client), || {
-            scan_all(&app)
-        })
-        .await
+    let account = match account::sign_in_with_api_key(&client, &url, &api_key).await {
+        Ok(account) => account,
+        Err(outcome) => return outcome,
+    };
+    let refresh = SignInRefresh::PaperlessAi {
+        client: &client,
+        issued_key: false,
+    };
+    complete_sign_in(&app, account_id, account, refresh).await
 }
 
 /// Signs in to a Paperless-ngx Instance with an API Token the user pasted, after checking it with
@@ -416,6 +541,7 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
 #[tauri::command]
 pub async fn sign_in_with_api_token(
     app: AppHandle,
+    account_id: Option<i64>,
     url: String,
     api_token: String,
 ) -> SignInOutcome {
@@ -426,56 +552,52 @@ pub async fn sign_in_with_api_token(
     let Ok(client) = NgxInstanceClient::new(&url, &api_token) else {
         return SignInOutcome::failed(SignInFailure::InvalidToken);
     };
-    let session = app.state::<InstanceSession>().inner().clone();
-    let (outcome, server) =
-        account::sign_in_with_api_token(&client, session.credentials().as_ref(), &url, &api_token)
-            .await;
-    session
-        .complete_sign_in(
-            outcome,
-            SignInRefresh::PaperlessNgx(server.as_ref()),
-            || scan_all(&app),
-        )
-        .await
-}
-
-/// At start: re-reads what the Instance allows for the stored Account, in the background.
-/// Offline, the values from the last run stay. The queue runner's first run waits for it.
-pub fn refresh_at_start(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let session = app.state::<InstanceSession>().inner().clone();
-        let bound = session.refresh_at_start().await;
-        app.state::<SyncEngine>().start_refresh_finished();
-        if bound {
-            scan_all(&app).await;
+    match account::sign_in_with_api_token(&client, &url, &api_token).await {
+        Ok((account, server)) => {
+            complete_sign_in(
+                &app,
+                account_id,
+                account,
+                SignInRefresh::PaperlessNgx(&server),
+            )
+            .await
         }
-    });
-}
-
-/// Watches every Watched Folder, then, in the background, refreshes the remote checksum index and
-/// asks the scanner to scan each folder (a full scan). The index comes first, so the files the
-/// scan finds are compared against the current archive.
-async fn scan_all(app: &AppHandle) {
-    // Signed in with the bound Account (again): a 401 that stopped the queue no longer holds.
-    app.state::<SyncEngine>().after_sign_in();
-    let pool = app.state::<SqlitePool>().inner().clone();
-    if let Err(error) = app.state::<FolderWatcher>().watch_all(&pool).await {
-        log::warn!("cannot watch the watched folders: {error}");
+        Err(outcome) => outcome,
     }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let session = app.state::<InstanceSession>().inner().clone();
-        if let Some(client) = session.paperless_ai_client().await {
-            let index = app.state::<RemoteIndex>().inner().clone();
-            if let Err(error) = index.refresh(&pool, client.as_ref()).await {
-                log::warn!("cannot refresh the remote checksum index: {error}");
-            }
-        }
-        if let Err(error) = scanner::request_all(&pool, &app.state::<ScanRequests>()).await {
-            log::warn!("cannot request a scan of the watched folders: {error}");
-        }
-    });
+}
+
+/// Adds or reopens the Account the Instance accepted and saves its credentials; the tray then shows
+/// it.
+async fn complete_sign_in(
+    app: &AppHandle,
+    account_id: Option<i64>,
+    account: StoredAccount,
+    refresh: SignInRefresh<'_>,
+) -> SignInOutcome {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let outcome = match account_id {
+        Some(id) => accounts.sign_in_again(id, account, refresh).await,
+        None => accounts.complete_sign_in(account, refresh).await,
+    };
+    crate::tray::refresh(app);
+    outcome
+}
+
+/// After `otherUser`: adds the user who signed in as a new Account, or signs in to the one they
+/// already have.
+#[tauri::command]
+pub async fn accept_other_user(app: AppHandle) -> SignInOutcome {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let outcome = accounts.accept_other_user().await;
+    crate::tray::refresh(&app);
+    outcome
+}
+
+/// After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort).
+#[tauri::command]
+pub async fn decline_other_user(app: AppHandle) {
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts.decline_other_user().await;
 }
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
@@ -490,9 +612,10 @@ async fn allowed_url(url: &str) -> Result<String, SignInOutcome> {
 
 async fn run_sign_in(
     app: &AppHandle,
+    account_id: Option<i64>,
     url: &str,
     device_name: &str,
-    credentials: Credentials<'_>,
+    entered: Credentials<'_>,
 ) -> SignInOutcome {
     let url = match allowed_url(url).await {
         Ok(url) => url,
@@ -501,20 +624,15 @@ async fn run_sign_in(
     let Ok(client) = HttpInstanceClient::new(&url, None) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let session = app.state::<InstanceSession>().inner().clone();
-    let outcome = account::sign_in(
-        &client,
-        session.credentials().as_ref(),
-        &url,
-        device_name,
-        credentials,
-    )
-    .await;
-    session
-        .complete_sign_in(outcome, SignInRefresh::PaperlessAi(&client), || {
-            scan_all(app)
-        })
-        .await
+    let account = match account::sign_in(&client, &url, device_name, entered).await {
+        Ok(account) => account,
+        Err(outcome) => return outcome,
+    };
+    let refresh = SignInRefresh::PaperlessAi {
+        client: &client,
+        issued_key: true,
+    };
+    complete_sign_in(app, account_id, account, refresh).await
 }
 
 #[cfg(test)]

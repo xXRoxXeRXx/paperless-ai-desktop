@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Account, DesktopAdapter, SignInOutcome } from "../tauri/desktop-adapter";
 import {
   FAKE_PASSWORD,
@@ -9,7 +9,7 @@ import {
 import type { ConnectedInstance } from "./connect-controller.svelte";
 import { SignInController, type SignedIn } from "./sign-in-controller.svelte";
 
-const signedInAs = (account: Account): SignedIn => ({ kind: "signedIn", account });
+const signedInAs = (account: Account): SignedIn => ({ kind: "signedIn", account, added: true });
 
 const URL = "https://paperless.example.com";
 
@@ -44,7 +44,7 @@ describe("SignInController with an API Token", () => {
     controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
     await controller.submit();
     expect(signedIn).toHaveBeenCalledWith(
-      signedInAs({ kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster" }),
+      signedInAs({ id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" }),
     );
     expect(controller.apiToken).toBe("");
   });
@@ -75,6 +75,100 @@ describe("SignInController with an API Token", () => {
   });
 });
 
+describe("SignInController for an Account the user signs in to again", () => {
+  const account = (id: number, userId: string, name: string): Account => ({
+    id, kind: "paperlessAi", instanceUrl: URL, userId, displayName: name, name,
+  });
+
+  async function signInAgain(accounts: Account[], apiKey: string) {
+    const all = setup(new FakeDesktopAdapter({ accounts: accounts.map((entry) => ({ account: entry, signedIn: false })) }));
+    all.controller.reset(1);
+    all.controller.useApiKey();
+    all.controller.apiKey = apiKey;
+    await all.controller.submit();
+    const states = async () => (await all.fake.listAccounts()).map((entry) => entry.state);
+    return { ...all, states };
+  }
+
+  it("continues the Account of the same user", async () => {
+    const { controller, signedIn, states } = await signInAgain([account(1, "1", "Anna")], "pai_demo_anna");
+    expect(controller.otherUser).toBeNull();
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account: account(1, "1", "Anna"), added: false });
+    expect(await states()).toEqual(["signedIn"]);
+  });
+
+  it("asks before it adds another user", async () => {
+    const { controller, signedIn, states } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+    expect(controller.otherUser).toEqual({ displayName: "bob", existing: null });
+    expect(controller.apiKey).toBe("");
+    expect(signedIn).not.toHaveBeenCalled();
+    expect(await states()).toEqual(["signedOut"]);
+    await controller.acceptOtherUser();
+    expect(controller.otherUser).toBeNull();
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account: account(2, "2", "bob"), added: true });
+    expect(await states()).toEqual(["signedOut", "signedIn"]);
+  });
+
+  it("offers the Account the other user already has", async () => {
+    const both = [account(1, "1", "Anna"), account(2, "2", "bob")];
+    const { controller, signedIn, states } = await signInAgain(both, "pai_demo_bob");
+    expect(controller.otherUser?.existing).toEqual(both[1]);
+    await controller.acceptOtherUser();
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account: both[1], added: false });
+    expect(await states()).toEqual(["signedOut", "signedIn"]);
+  });
+
+  it("goes back to the form when the user declines, also when the backend fails", async () => {
+    for (const fails of [false, true]) {
+      const { fake, controller, signedIn, states } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+      const decline = vi.spyOn(fake, "declineOtherUser");
+      if (fails) decline.mockRejectedValue(new Error("gone"));
+      await controller.declineOtherUser();
+      expect(decline).toHaveBeenCalledOnce();
+      expect(controller.otherUser).toBeNull();
+      expect(controller.busy).toBe(false);
+      expect(signedIn).not.toHaveBeenCalled();
+      expect(await states()).toEqual(["signedOut"]);
+    }
+  });
+
+  it("declines the other user when the sign-in is left without an answer", async () => {
+    for (const fails of [false, true]) {
+      const { fake, controller } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+      const decline = vi.spyOn(fake, "declineOtherUser");
+      if (fails) decline.mockRejectedValue(new Error("gone"));
+      controller.reset(3);
+      expect(controller.otherUser).toBeNull();
+      controller.reset();
+      expect(decline).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("keeps the question when an update cannot be downloaded, and closes it once one installs", async () => {
+    const { fake, controller } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+    onTestFinished(controller.watchDeclined());
+    fake.state.availableUpdate = { version: "9.9.9", notes: "", date: null };
+    fake.state.updateInstallFails = true;
+    await fake.prepareUpdate();
+    await expect(fake.installUpdate(() => {})).rejects.toThrow();
+    await fake.abandonUpdate();
+    expect(controller.otherUser).not.toBeNull();
+
+    fake.state.updateInstallFails = false;
+    await fake.installUpdate(() => {});
+    expect(controller.otherUser).toBeNull();
+  });
+
+  it("says why when the other user cannot be added", async () => {
+    const { fake, controller, signedIn } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+    fake.failNext("acceptOtherUser");
+    await controller.acceptOtherUser();
+    expect(controller.otherUser).toBeNull();
+    expect(controller.message).toEqual({ key: "signin_error_other" });
+    expect(signedIn).not.toHaveBeenCalled();
+  });
+});
+
 describe("SignInController", () => {
   it("prefills the device name and cuts typed names to 60 characters", async () => {
     const { controller } = setup(new FakeDesktopAdapter({ deviceName: "Paperless-AI Desktop (pc)" }));
@@ -97,9 +191,9 @@ describe("SignInController", () => {
 
     await controller.submit();
 
-    const account = { kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna" };
-    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account });
-    expect(await fake.getAccount()).toEqual({ kind: "signedIn", account });
+    const account = { id: 1, kind: "paperlessAi" as const, instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" };
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account, added: true });
+    expect(await fake.listAccounts()).toEqual([{ account, state: "signedIn", signedIn: true }]);
     expect(fake.deviceNames).toEqual(["Paperless-AI Desktop (fake-pc)"]);
     expect(controller.password).toBe("");
     expect(controller.failure).toBeNull();
@@ -135,7 +229,7 @@ describe("SignInController", () => {
 
     controller.code = "123456";
     await controller.submit();
-    expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob", name: "bob" }));
     expect(fake.deviceNames).toHaveLength(3);
   });
 
@@ -224,7 +318,7 @@ describe("SignInController", () => {
     expect(controller.busy).toBe(true);
     expect(controller.canSubmitPassword).toBe(false);
     controller.cancel();
-    answer({ kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" } });
+    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" }, added: true });
     await pending;
 
     expect(controller.busy).toBe(false);
@@ -256,8 +350,8 @@ describe("SignInController", () => {
 
     await controller.submit();
 
-    expect(signedIn).toHaveBeenCalledWith(signedInAs({ kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" }));
-    expect(await fake.getAccount()).toMatchObject({ account: { userId: "2" } });
+    expect(signedIn).toHaveBeenCalledWith(signedInAs({ id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob", name: "bob" }));
+    expect(await fake.listAccounts()).toMatchObject([{ account: { userId: "2" } }]);
     expect(controller.apiKey).toBe("");
   });
 
@@ -287,21 +381,20 @@ describe("SignInController", () => {
     expect(controller.apiKey).toBe("");
   });
 
-  it("reports a different Account and leaves the form ready for the next sign-in", async () => {
-    const fake = new FakeDesktopAdapter({ binding: { instanceUrl: URL, userId: "1" } });
-    const { controller, signedIn } = setup(fake);
-    fill(controller, "bob", FAKE_PASSWORD);
-    await controller.submit();
-    controller.code = "123456";
+  it("reports an Account that cannot be opened and leaves the form ready for the next sign-in", async () => {
+    const { controller, signedIn } = setup();
+    controller.setInstance(checked("https://broken.example"));
+    fill(controller, "anna", FAKE_PASSWORD);
     await controller.submit();
 
     expect(signedIn).toHaveBeenCalledWith({
-      kind: "accountChanged",
-      account: { kind: "paperlessAi", instanceUrl: URL, userId: "2", displayName: "bob" },
+      kind: "unavailable",
+      account: { id: 1, kind: "paperlessAi", instanceUrl: "https://broken.example", userId: "1", displayName: "Anna", name: "Anna" },
+      added: true,
     });
     expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
-    expect(controller.username).toBe("bob");
+    expect(controller.username).toBe("anna");
   });
 });
 
@@ -332,7 +425,7 @@ describe("SignInController and the checked Instance", () => {
     await controller.submit();
     expect(controller.busy).toBe(false);
     expect(signedIn).not.toHaveBeenCalled();
-    expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
+    expect(await fake.listAccounts()).toEqual([]);
   });
 
   it("leaves the code step when the checked address changes or is discarded", async () => {
@@ -383,7 +476,7 @@ describe("SignInController and the checked Instance", () => {
 
     const pending = controller.submit();
     controller.setInstance(checked("https://other.example"));
-    answer({ kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" } });
+    answer({ kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Anna" }, added: true });
     await pending;
 
     expect(controller.busy).toBe(false);

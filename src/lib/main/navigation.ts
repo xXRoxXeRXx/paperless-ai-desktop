@@ -1,30 +1,19 @@
-import FolderSync from "lucide-svelte/icons/folder-sync";
 import Info from "lucide-svelte/icons/info";
-import ScrollText from "lucide-svelte/icons/scroll-text";
 import Settings from "lucide-svelte/icons/settings";
+import type { AppPage } from "../app/app-controller.svelte";
 
-/** The views of the main window, one per sidebar entry. */
-export type MainView = "sync" | "logs" | "settings" | "info";
+/** The pages of an Account. */
+export type AccountPage = "sync" | "activity" | "details";
 
-export interface NavigationEntry {
-  view: MainView;
-  /** The locale key of the sidebar label, which is also the page title. */
-  label: string;
-  icon: typeof Settings;
-}
-
-/** The sidebar in display order, in groups: the work first, then the app itself. */
-export const NAVIGATION_GROUPS: NavigationEntry[][] = [
-  [
-    { view: "sync", label: "nav_sync", icon: FolderSync },
-    { view: "logs", label: "nav_logs", icon: ScrollText },
-  ],
-  [
-    { view: "settings", label: "nav_settings", icon: Settings },
-    { view: "info", label: "nav_info", icon: Info },
-  ],
+/** The pages of an Account in display order; `label` is a locale key. */
+export const ACCOUNT_PAGES: { page: AccountPage; label: string }[] = [
+  { page: "sync", label: "nav_sync" },
+  { page: "activity", label: "nav_activity" },
+  { page: "details", label: "nav_account" },
 ];
 
-export function labelOf(view: MainView): string {
-  return NAVIGATION_GROUPS.flat().find((entry) => entry.view === view)!.label;
-}
+/** The pages of the app itself, below the Accounts in the sidebar; `label` is also the page title. */
+export const APP_PAGES: { page: Exclude<AppPage, "account">; label: string; icon: typeof Settings }[] = [
+  { page: "settings", label: "nav_settings", icon: Settings },
+  { page: "info", label: "nav_info", icon: Info },
+];

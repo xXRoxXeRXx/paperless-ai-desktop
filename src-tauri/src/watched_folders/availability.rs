@@ -85,7 +85,7 @@ pub async fn check_all(
     Ok(changed)
 }
 
-/// Runs for the life of the app: checks at once, then every [`RECHECK_INTERVAL`].
+/// Runs until its Account stops: checks at once, then every [`RECHECK_INTERVAL`].
 pub async fn run(
     pool: SqlitePool,
     availability: FolderAvailability,

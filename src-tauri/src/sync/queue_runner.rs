@@ -36,6 +36,7 @@ use crate::instance::{
     UploadResult, UploadTasks,
 };
 use crate::instance_settings;
+use crate::logging;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
 use sqlx::SqlitePool;
@@ -63,14 +64,17 @@ const UNAVAILABLE_DELAY: Duration = Duration::from_secs(60);
 /// How often an idle runner looks for due work (new files, scheduled retries).
 const IDLE_POLL: Duration = Duration::from_secs(5);
 
+/// How often a Paperless-AI Instance that answers, but names no archive mode, is asked again.
+const ARCHIVE_MODE_POLL: Duration = Duration::from_secs(60);
+
 /// How long the first run waits for the start refresh. An Instance that does not answer by then
 /// leaves the values the last run stored.
 pub const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The configured number of parallel uploads; out-of-range or missing values give the default
 /// (Lymic: `get_upload_parallelism` / `validate_upload_parallelism`).
-pub async fn upload_parallelism(pool: &SqlitePool) -> usize {
-    settings::get::<i64>(pool, UPLOAD_PARALLELISM_SETTING)
+pub async fn upload_parallelism(app_pool: &SqlitePool) -> usize {
+    settings::get::<i64>(app_pool, UPLOAD_PARALLELISM_SETTING)
         .await
         .ok()
         .flatten()
@@ -88,7 +92,10 @@ pub fn validate_upload_parallelism(value: i64) -> Option<usize> {
 /// Everything a run needs. Cheap to clone; each worker holds a clone.
 #[derive(Clone)]
 pub struct QueueContext {
+    /// The Account's database.
     pub pool: SqlitePool,
+    /// The app database, only for the upload parallelism.
+    pub app_pool: SqlitePool,
     pub client: Arc<dyn InstanceClient>,
     pub hasher: Hasher,
     pub cancellations: FolderCancellations,
@@ -340,6 +347,26 @@ async fn check_archive_mode(pool: &SqlitePool) -> Result<(), RunOutcome> {
     }
 }
 
+/// While the archive mode of a Paperless-AI Instance is not known (the request after the sign-in
+/// did not get through), asks for it before the run. Answers whether the Instance was asked and
+/// answered; the error when the call did not get through.
+async fn ask_unknown_archive_mode(context: &QueueContext) -> Result<bool, InstanceError> {
+    if !instance_settings::archive_mode_unknown(&context.pool).await {
+        return Ok(false);
+    }
+    match context.client.refresh_capabilities().await {
+        Ok(_) => Ok(true),
+        Err(error) if Interruption::of(&error).is_some() => {
+            log::warn!("cannot ask the Instance for its archive mode: {error}");
+            Err(error)
+        }
+        Err(error) => {
+            log::warn!("the Instance does not tell its archive mode: {error}");
+            Ok(false)
+        }
+    }
+}
+
 /// Runs one block with up to `upload_parallelism` files at once (Lymic's `upload_missing_units`:
 /// start until the limit, then start the next whenever one finishes). After an interruption no
 /// further file starts; the ones running finish.
@@ -350,7 +377,7 @@ async fn run_block(
     block: Vec<LocalFile>,
     summary: &mut RunSummary,
 ) -> Result<Option<InstanceError>, sqlx::Error> {
-    let parallelism = upload_parallelism(&context.pool).await;
+    let parallelism = upload_parallelism(&context.app_pool).await;
     let folders: HashMap<i64, FolderPath> = folders::get_folders(&context.pool)
         .await?
         .into_iter()
@@ -375,7 +402,7 @@ async fn run_block(
             let context = context.clone();
             let progress = progress.clone();
             let tracked = context.control.track_file();
-            running.spawn(async move {
+            running.spawn(logging::in_same_account(async move {
                 let _tracked = tracked;
                 progress.started(&file.relative_path);
                 let outcome = process_file(&context, capabilities, &folder_path, &file).await;
@@ -389,7 +416,7 @@ async fn run_block(
                 };
                 progress.finished(&file.relative_path, uploaded);
                 outcome
-            });
+            }));
         }
         let Some(joined) = running.join_next().await else {
             break;
@@ -645,7 +672,10 @@ fn later(delay: Duration) -> i64 {
 /// What the long-running service needs besides a client. Cheap to clone.
 #[derive(Clone)]
 pub struct ServiceContext {
+    /// The Account's database.
     pub pool: SqlitePool,
+    /// The app database, only for the upload parallelism.
+    pub app_pool: SqlitePool,
     pub hasher: Hasher,
     pub cancellations: FolderCancellations,
     pub availability: FolderAvailability,
@@ -662,6 +692,7 @@ impl ServiceContext {
     fn with_client(&self, client: Arc<dyn InstanceClient>, sign_outs: u64) -> QueueContext {
         QueueContext {
             pool: self.pool.clone(),
+            app_pool: self.app_pool.clone(),
             client: Arc::new(StopsAtSignOut {
                 client,
                 control: self.control.clone(),
@@ -685,9 +716,13 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
             // Only backed-off files are left: still Offline until one of them gets through.
             (SyncStatus::Offline, IDLE_POLL)
         }
-        RunOutcome::Idle(_) | RunOutcome::ArchiveModeUnknown => {
+        RunOutcome::Idle(_) => {
             *offline_runs = 0;
             (SyncStatus::Synchronized, IDLE_POLL)
+        }
+        RunOutcome::ArchiveModeUnknown => {
+            *offline_runs = 0;
+            (SyncStatus::Synchronized, ARCHIVE_MODE_POLL)
         }
         RunOutcome::Paused(_) => (SyncStatus::Paused, IDLE_POLL),
         RunOutcome::CompanionMode => (SyncStatus::CompanionMode, IDLE_POLL),
@@ -713,9 +748,9 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
     }
 }
 
-/// Runs for the life of the app: first waits for the start refresh (at most
-/// [`START_REFRESH_TIMEOUT`]); then, whenever `client_for` gives a client (signed in with the bound
-/// Account), works through the queue; then waits (`after_run`) or until
+/// Runs until its Account stops: first waits for the start refresh (at most
+/// [`START_REFRESH_TIMEOUT`]); then, whenever `client_for` gives a client (the Account is signed
+/// in), works through the queue; then waits (`after_run`) or until
 /// `SyncControl::wake` is called (resume, sign-in). After a 401 nothing runs until
 /// `SyncStatusBoard::clear_after_sign_in`.
 pub async fn run_service<F, Fut>(service: ServiceContext, client_for: F)
@@ -769,12 +804,26 @@ where
         .await
         .unwrap_or_default();
     // Offline and HttpRefused stay until a run gets through.
-    if due > 0 && !matches!(status.get(), SyncStatus::Offline | SyncStatus::HttpRefused) {
+    if due > 0
+        && !service.control.signed_out_since(sign_outs)
+        && !matches!(status.get(), SyncStatus::Offline | SyncStatus::HttpRefused)
+    {
         status.set(SyncStatus::Synchronizing);
     }
-    match run_until_idle(&service.with_client(client, sign_outs)).await {
-        Ok(RunOutcome::Interrupted(InstanceError::SignedOut, _)) => {
-            // `SyncEngine::sign_out` sets the state shown once the credentials are gone.
+    let context = service.with_client(client, sign_outs);
+    let run = match ask_unknown_archive_mode(&context).await {
+        Ok(answered) => {
+            if answered {
+                *offline_runs = 0;
+            }
+            run_until_idle(&context).await
+        }
+        Err(error) => Ok(RunOutcome::Interrupted(error, RunSummary::default())),
+    };
+    match run {
+        // Whatever ended the run, such as a 401 for a revoked API Key, says nothing about the
+        // credentials stored now. `SyncEngine::change_credentials` sets the state shown.
+        Ok(_) if service.control.signed_out_since(sign_outs) => {
             *offline_runs = 0;
             IDLE_POLL
         }
@@ -805,7 +854,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{local_files::LocalFileState, test_pool, to_ms};
+    use crate::db::{local_files::LocalFileState, test_app_pool, test_pool, to_ms};
     use crate::instance::fake::{Call, CallKind, FakeInstance};
     use crate::instance::PaperlessAiClient;
     use crate::sync::progress::SyncProgress;
@@ -815,6 +864,7 @@ mod tests {
     struct Fixture {
         dir: tempfile::TempDir,
         pool: SqlitePool,
+        app_pool: SqlitePool,
         folder_id: i64,
         fake: Arc<FakeInstance>,
         events: Arc<Mutex<Vec<SyncProgress>>>,
@@ -845,6 +895,7 @@ mod tests {
             Self {
                 dir,
                 pool,
+                app_pool: test_app_pool().await,
                 folder_id,
                 fake: Arc::new(fake),
                 events: Arc::new(Mutex::new(Vec::new())),
@@ -858,6 +909,7 @@ mod tests {
             let events = self.events.clone();
             QueueContext {
                 pool: self.pool.clone(),
+                app_pool: self.app_pool.clone(),
                 client: self.fake.clone(),
                 hasher: Hasher::default(),
                 cancellations: self.cancellations.clone(),
@@ -918,6 +970,7 @@ mod tests {
             let context = self.context();
             ServiceContext {
                 pool: context.pool,
+                app_pool: context.app_pool,
                 hasher: context.hasher,
                 cancellations: context.cancellations,
                 availability: context.availability,
@@ -987,7 +1040,7 @@ mod tests {
             Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(15)))
                 .await;
         fixture.add_many(200).await;
-        assert_eq!(upload_parallelism(&fixture.pool).await, 3);
+        assert_eq!(upload_parallelism(&fixture.app_pool).await, 3);
 
         let outcome = run_until_idle(&fixture.context()).await.unwrap();
 
@@ -1033,7 +1086,7 @@ mod tests {
             let fixture =
                 Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(20)))
                     .await;
-            settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &setting)
+            settings::set(&fixture.app_pool, UPLOAD_PARALLELISM_SETTING, &setting)
                 .await
                 .unwrap();
             fixture.add_many(24).await;
@@ -1047,7 +1100,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_setting_falls_back_to_three_outside_one_to_eight() {
-        let pool = test_pool().await;
+        let pool = test_app_pool().await;
         for (stored, expected) in [(0_i64, 3), (9, 3), (-1, 3), (1, 1), (8, 8), (5, 5)] {
             settings::set(&pool, UPLOAD_PARALLELISM_SETTING, &stored)
                 .await
@@ -1342,6 +1395,41 @@ mod tests {
         assert_eq!(fixture.fake.calls(), calls);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_401_for_replaced_credentials_does_not_ask_to_sign_in_again() {
+        let fixture =
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(300)))
+                .await;
+        fixture.add("a.pdf", b"a").await;
+        fixture.fake.fail_next(
+            CallKind::Upload,
+            InstanceError::Unauthorized {
+                code: None,
+                message: None,
+            },
+        );
+        let status = SyncStatusBoard::default();
+        let service = fixture.service(status.clone());
+        let client: Arc<dyn InstanceClient> = fixture.fake.clone();
+        let run = tokio::spawn(async move {
+            let client_for = || {
+                let client = client.clone();
+                async move { Some(client) }
+            };
+            run_once(&service, &client_for, &mut 0).await
+        });
+        wait_for("an upload", Duration::from_secs(5), || {
+            fixture.fake.most_uploads_in_flight() == 1
+        })
+        .await;
+
+        // Another sign-in replaces the credentials while the upload waits for its answer.
+        drop(fixture.control.begin_sign_out());
+        run.await.unwrap();
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+        assert_ne!(status.get(), SyncStatus::SignInRequired);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_sign_out_during_a_block_stops_it_and_sends_nothing_more() {
         use crate::sync::SyncEngine;
@@ -1367,14 +1455,16 @@ mod tests {
 
         let fake = fixture.fake.clone();
         engine
-            .sign_out(async {
+            .change_credentials(async {
                 // Running files have finished; while the credentials are removed nothing starts.
                 let calls = fake.calls().len();
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 assert_eq!(fake.calls().len(), calls, "a call during the sign-out");
                 signed_in.store(false, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
             })
-            .await;
+            .await
+            .unwrap();
 
         let calls = fixture.fake.calls().len();
         let uploads = fixture.fake.call_count(CallKind::Upload);
@@ -1449,74 +1539,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn after_moving_to_paperless_ngx_and_the_reset_earlier_uploads_are_duplicates() {
-        use crate::account::AccountSummary;
-        use crate::binding::{self, AccountStatus};
-        use crate::instance::ngx::NgxServer;
-
+    async fn after_moving_to_paperless_ngx_earlier_uploads_are_duplicates() {
         // Synchronized with the Paperless-AI Instance first.
-        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let paperless_ai = Fixture::new(FakeInstance::builtin()).await;
         let contents: Vec<Vec<u8>> = (0..3).map(|n| format!("scan {n}").into_bytes()).collect();
         for (n, content) in contents.iter().enumerate() {
-            fixture.add(&format!("scan-{n}.pdf"), content).await;
+            paperless_ai.add(&format!("scan-{n}.pdf"), content).await;
         }
-        let paperless_ai = AccountSummary {
-            kind: InstanceKind::PaperlessAi,
-            instance_url: "https://ai.example".into(),
-            user_id: "1".into(),
-            display_name: "Anna".into(),
-        };
-        binding::check_binding(&fixture.pool, &paperless_ai)
-            .await
-            .unwrap();
-        run_until_idle(&fixture.context()).await.unwrap();
-        assert_eq!(fixture.fake.documents().len(), 3);
+        run_until_idle(&paperless_ai.context()).await.unwrap();
+        assert_eq!(paperless_ai.fake.documents().len(), 3);
 
-        // Its archive moved to Paperless-ngx 3.x, which now holds those Documents.
-        let ngx = Arc::new(FakeInstance::ngx(10));
-        for content in &contents {
-            ngx.add_document(&sha256_hex(content));
-        }
-        let paperless_ngx = AccountSummary {
-            kind: InstanceKind::PaperlessNgx,
-            instance_url: "https://ngx.example".into(),
-            user_id: "3".into(),
-            display_name: "Anna".into(),
-        };
-        // Signing in to it asks the reset question: a different Account.
-        assert!(matches!(
-            binding::status_for(&fixture.pool, paperless_ngx.clone())
-                .await
-                .unwrap(),
-            AccountStatus::AccountChanged { .. }
-        ));
-        binding::reset_sync_history(&fixture.pool, &paperless_ngx)
-            .await
-            .unwrap();
-        instance_settings::store_ngx(
-            &fixture.pool,
-            &NgxServer {
-                api_version: 10,
-                server_api_version: 10,
-                version: Some("3.5.1".into()),
-            },
-        )
-        .await;
-        assert!(fixture.rows().await.is_empty());
-
-        // The scan records the files again; the checksum lookup finds every one.
+        // Its archive moved to Paperless-ngx 3.x, which now holds those Documents. Signing in to it
+        // is another Account with its own, empty database; the checksum lookup finds every file.
+        let ngx = Fixture::new(FakeInstance::ngx(10)).await;
         for (n, content) in contents.iter().enumerate() {
-            fixture.add(&format!("scan-{n}.pdf"), content).await;
+            ngx.fake.add_document(&sha256_hex(content));
+            ngx.add(&format!("scan-{n}.pdf"), content).await;
         }
-        let context = QueueContext {
-            client: ngx.clone(),
-            ..fixture.context()
-        };
-        run_until_idle(&context).await.unwrap();
+        run_until_idle(&ngx.context()).await.unwrap();
 
-        assert_eq!(ngx.call_count(CallKind::Upload), 0);
-        assert_eq!(ngx.call_count(CallKind::FindDocumentByChecksum), 3);
-        let rows = fixture.rows().await;
+        assert_eq!(ngx.fake.call_count(CallKind::Upload), 0);
+        assert_eq!(ngx.fake.call_count(CallKind::FindDocumentByChecksum), 3);
+        let rows = ngx.rows().await;
         assert_eq!(rows.len(), 3);
         assert!(rows
             .iter()
@@ -1862,9 +1906,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let files = dir.path().join("Scans");
             fs::create_dir_all(&files).unwrap();
-            let database = crate::db::database_path(&dir.path().join("data"));
+            let database = crate::db::account_database_path(&dir.path().join("data"), 1);
             let fake = Arc::new(FakeInstance::ngx(api));
+            let app_pool = test_app_pool().await;
             let context = |pool: &SqlitePool| QueueContext {
+                app_pool: app_pool.clone(),
                 pool: pool.clone(),
                 client: fake.clone(),
                 hasher: Hasher::default(),
@@ -1874,7 +1920,7 @@ mod tests {
                 control: SyncControl::default(),
                 sign_outs: 0,
             };
-            let pool = crate::db::open(&database).await.unwrap();
+            let pool = crate::db::open_account(&database).await.unwrap();
             instance_settings::store_kind(&pool, InstanceKind::PaperlessNgx, Some(api)).await;
             let folder_id = folders::add_folder(&pool, &files.display().to_string(), None)
                 .await
@@ -1915,7 +1961,7 @@ mod tests {
             pool.close().await;
 
             // Restart; the back-off is over.
-            let pool = crate::db::open(&database).await.unwrap();
+            let pool = crate::db::open_account(&database).await.unwrap();
             local_files::make_all_due(&pool).await;
             let outcome = run_until_idle(&context(&pool)).await.unwrap();
 
@@ -2088,7 +2134,7 @@ mod tests {
     async fn an_interruption_stops_the_run_and_leaves_the_rest_pending() {
         let fixture = Fixture::new(FakeInstance::builtin()).await;
         fixture.add_many(10).await;
-        settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
+        settings::set(&fixture.app_pool, UPLOAD_PARALLELISM_SETTING, &1)
             .await
             .unwrap();
         fixture
@@ -2190,7 +2236,7 @@ mod tests {
         ] {
             let fixture = Fixture::new(FakeInstance::builtin()).await;
             fixture.add_many(5).await;
-            settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
+            settings::set(&fixture.app_pool, UPLOAD_PARALLELISM_SETTING, &1)
                 .await
                 .unwrap();
             let before = fixture.outcomes().await;
@@ -2586,7 +2632,7 @@ mod tests {
             let mut random = XorShift(0x9E37_79B9_7F4A_7C15 ^ (run + 1));
             let dir = tempfile::tempdir().unwrap();
             let files = dir.path().join("Scans");
-            let database = crate::db::database_path(&dir.path().join("data"));
+            let database = crate::db::account_database_path(&dir.path().join("data"), 1);
             // Every upload is stored halfway through and answered later, so a crash can land
             // between "stored on the Instance" and "recorded locally".
             let fake = Arc::new(
@@ -2597,7 +2643,7 @@ mod tests {
                     .with_stale_checksum_index(),
             );
 
-            let mut pool = crate::db::open(&database).await.unwrap();
+            let mut pool = crate::db::open_account(&database).await.unwrap();
             fs::create_dir_all(&files).unwrap();
             let folder_id = folders::add_folder(&pool, &files.display().to_string(), None)
                 .await
@@ -2625,7 +2671,9 @@ mod tests {
                 .unwrap();
             }
 
+            let app_pool = test_app_pool().await;
             let start = |pool: &SqlitePool, control: SyncControl| QueueContext {
+                app_pool: app_pool.clone(),
                 pool: pool.clone(),
                 client: fake.clone(),
                 hasher: Hasher::default(),
@@ -2646,7 +2694,7 @@ mod tests {
                 pool.close().await;
 
                 // Restart.
-                pool = crate::db::open(&database).await.unwrap();
+                pool = crate::db::open_account(&database).await.unwrap();
                 let rows = local_files::list_for_folder(&pool, folder_id)
                     .await
                     .unwrap();
@@ -2713,7 +2761,7 @@ mod tests {
                 message: None,
             },
         );
-        settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
+        settings::set(&fixture.app_pool, UPLOAD_PARALLELISM_SETTING, &1)
             .await
             .unwrap();
         let service = fixture.spawn_service(status.clone());
@@ -2727,7 +2775,7 @@ mod tests {
         assert_eq!(fixture.outcomes().await, before);
         assert!(fixture.fake.documents().is_empty());
 
-        // Signed in again (commands::scan_all).
+        // Signed in again (AccountRuntime::start_sync).
         assert!(status.clear_after_sign_in());
         fixture.control.wake();
         wait_for("the uploads", Duration::from_secs(3), || {
@@ -2752,7 +2800,7 @@ mod tests {
                 retry_after_secs: Some(1),
             },
         );
-        settings::set(&fixture.pool, UPLOAD_PARALLELISM_SETTING, &1)
+        settings::set(&fixture.app_pool, UPLOAD_PARALLELISM_SETTING, &1)
             .await
             .unwrap();
         let started = std::time::Instant::now();

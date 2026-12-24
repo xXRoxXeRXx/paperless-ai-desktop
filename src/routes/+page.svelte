@@ -1,41 +1,48 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ActivityController } from "#lib/activity/activity-controller.svelte.ts";
-  import { LogsController } from "#lib/activity/logs-controller.svelte.ts";
-  import AccountChangeDialog from "#lib/app/AccountChangeDialog.svelte";
+  import AccountSetupScreen from "#lib/accounts/AccountSetupScreen.svelte";
+  import type { AccountSession } from "#lib/accounts/account-session.svelte.ts";
   import { AppController } from "#lib/app/app-controller.svelte.ts";
   import ConnectScreen from "#lib/connect/ConnectScreen.svelte";
   import { ConnectController } from "#lib/connect/connect-controller.svelte.ts";
   import { SignInController } from "#lib/connect/sign-in-controller.svelte.ts";
-  import { WatchedFoldersController } from "#lib/folders/watched-folders-controller.svelte.ts";
-  import { InstanceController } from "#lib/instance/instance-controller.svelte.ts";
   import MainScreen from "#lib/main/MainScreen.svelte";
-  import { ProblemsController } from "#lib/problems/problems-controller.svelte.ts";
   import { AboutController } from "#lib/settings/about-controller.svelte.ts";
+  import { LogsController } from "#lib/settings/logs-controller.svelte.ts";
   import { SettingsController } from "#lib/settings/settings-controller.svelte.ts";
-  import { SyncStatusController } from "#lib/sync/sync-status-controller.svelte.ts";
   import { desktopAdapter } from "#lib/tauri/desktop-adapter.ts";
   import UpdateDialog from "#lib/update/UpdateDialog.svelte";
   import { UpdateController } from "#lib/update/update-controller.svelte.ts";
 
   const app = new AppController(desktopAdapter);
-  const signIn = new SignInController(desktopAdapter, (status) => app.apply(status));
+  const signIn = new SignInController(desktopAdapter, (outcome) => {
+    // The form comes back by itself once the last Account is removed.
+    clearSignIn();
+    app.signedIn(outcome);
+  });
   const connect = new ConnectController(desktopAdapter, (instance) => signIn.setInstance(instance));
-  const folders = new WatchedFoldersController(desktopAdapter);
-  const instance = new InstanceController(desktopAdapter);
-  const syncStatus = new SyncStatusController(desktopAdapter);
-  // Retried files move from "failed" to "pending" in the folder counts.
-  const problems = new ProblemsController(desktopAdapter, () => void folders.load());
-  const activity = new ActivityController(desktopAdapter);
   const logs = new LogsController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
 
-  // Signed out: a later sign-in must not show this Instance until its own is read.
-  $effect(() => {
-    if (!app.account) instance.forget();
-  });
+  /** Opens the connect screen with an empty form, or for the Account to sign in to again. */
+  function openSignIn(session?: AccountSession) {
+    connect.open(session?.account);
+    signIn.reset(session?.id);
+    app.openSignIn(session?.id);
+  }
+
+  /** Nothing the user typed stays in the form. */
+  function clearSignIn() {
+    connect.open();
+    signIn.reset();
+  }
+
+  function cancelSignIn() {
+    clearSignIn();
+    app.cancelSignIn();
+  }
 
   onMount(() => {
     let stopped = false;
@@ -46,45 +53,34 @@
       if (!stopped) stopUpdates = updates.start(() => settings.preferences.checkForUpdates);
     });
     const stopThemeWatch = settings.watchSystemTheme();
+    const stopAccountWatch = app.watchChanges();
+    const stopDeclinedWatch = signIn.watchDeclined();
     void app.load();
     void signIn.load();
     return () => {
       stopped = true;
       stopThemeWatch();
+      stopAccountWatch();
+      stopDeclinedWatch();
       stopUpdates();
     };
   });
 </script>
 
-{#if app.view === "main" && app.account}
+{#if app.view === "main"}
   <MainScreen
-    account={app.account}
-    {folders}
-    {instance}
-    {syncStatus}
-    {problems}
-    {activity}
+    {app}
     {logs}
     {settings}
     {about}
     {updates}
-    signingOut={app.signingOut}
-    onSignOut={() => app.signOut()}
+    onAddAccount={() => openSignIn()}
+    onSignInAgain={openSignIn}
   />
 {:else if app.view === "connect"}
-  <!-- Behind the open question, the form cannot be reached with Tab. -->
-  <div inert={app.pendingAccount !== null}>
-    <ConnectScreen controller={connect} {signIn} />
-  </div>
-  {#if app.pendingAccount}
-    <AccountChangeDialog
-      account={app.pendingAccount}
-      busy={app.resolving}
-      failed={app.resetFailed}
-      onConfirm={() => app.confirmReset()}
-      onCancel={() => app.cancelReset()}
-    />
-  {/if}
+  <ConnectScreen controller={connect} {signIn} onCancel={app.canCancelSignIn ? cancelSignIn : undefined} />
+{:else if app.setup}
+  <AccountSetupScreen setup={app.setup} />
 {:else}
   <div class="min-h-screen bg-canvas" aria-busy="true"></div>
 {/if}

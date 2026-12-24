@@ -79,6 +79,17 @@ describe("SyncStatusController", () => {
     expect(controller.view.kind).toBe("synchronized");
   });
 
+  it("does not hide a sign-in that became necessary while pausing", async () => {
+    const { fake, controller } = await watched();
+    const release = fake.holdNext("pauseSync");
+    const pausing = controller.togglePause();
+    fake.setSyncStatus("signInRequired");
+    release();
+    await pausing;
+    expect(await fake.getSyncPaused()).toBe(true);
+    expect(controller.view.kind).toBe("signInRequired");
+  });
+
   it("keeps the state and reports when pausing fails", async () => {
     const fake = new FakeDesktopAdapter();
     fake.failAlways("pauseSync", new Error("db locked"));

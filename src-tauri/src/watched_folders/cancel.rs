@@ -26,23 +26,45 @@ impl CancelToken {
 /// One token per Watched Folder id, shared as Tauri state.
 #[derive(Debug, Clone, Default)]
 pub struct FolderCancellations {
-    tokens: Arc<Mutex<HashMap<i64, CancelToken>>>,
+    tokens: Arc<Mutex<Tokens>>,
+}
+
+#[derive(Debug, Default)]
+struct Tokens {
+    by_folder: HashMap<i64, CancelToken>,
+    /// Set by [`FolderCancellations::cancel_all`]: tokens taken later are cancelled too.
+    all_cancelled: bool,
 }
 
 impl FolderCancellations {
     /// The token work for `folder_id` checks. Folder ids are never reused, so a removed folder's
     /// token stays cancelled for everybody who holds it.
     pub fn token(&self, folder_id: i64) -> CancelToken {
-        self.lock().entry(folder_id).or_default().clone()
+        let mut tokens = self.lock();
+        let token = tokens.by_folder.entry(folder_id).or_default().clone();
+        if tokens.all_cancelled {
+            token.cancel();
+        }
+        token
     }
 
     /// Cancels all work for `folder_id`.
     pub fn cancel(&self, folder_id: i64) {
-        let token = self.lock().remove(&folder_id).unwrap_or_default();
+        let token = self.lock().by_folder.remove(&folder_id).unwrap_or_default();
         token.cancel();
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, CancelToken>> {
+    /// Cancels all work for every Watched Folder, also work that asks for its token later: the
+    /// Account stops.
+    pub fn cancel_all(&self) {
+        let mut tokens = self.lock();
+        tokens.all_cancelled = true;
+        for token in tokens.by_folder.values() {
+            token.cancel();
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Tokens> {
         // A panic while holding the lock cannot leave the map half-updated.
         self.tokens
             .lock()
@@ -66,6 +88,16 @@ mod tests {
         assert!(first.is_cancelled());
         assert!(second.is_cancelled());
         assert!(!other.is_cancelled());
+    }
+
+    #[test]
+    fn cancel_all_reaches_tokens_taken_before_and_after() {
+        let cancellations = FolderCancellations::default();
+        let before = cancellations.token(1);
+        cancellations.cancel_all();
+        assert!(before.is_cancelled());
+        assert!(cancellations.token(1).is_cancelled());
+        assert!(cancellations.token(2).is_cancelled());
     }
 
     #[test]

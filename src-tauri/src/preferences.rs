@@ -1,5 +1,6 @@
 //! The user's settings for how the app looks and behaves: language, theme, accent and upload
-//! parallelism. Each is one `app_settings` key; a missing or unreadable value gives the default.
+//! parallelism. Each is one `settings` key of the app database; a missing or unreadable value gives
+//! the default.
 
 use crate::db::settings::{self, SettingsError};
 use crate::sync::queue_runner::{
@@ -147,11 +148,11 @@ async fn read<T: DeserializeOwned + Default>(pool: &SqlitePool, key: &str) -> T 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::test_pool;
+    use crate::db::test_app_pool;
 
     #[tokio::test]
     async fn defaults_when_nothing_is_stored() {
-        let pool = test_pool().await;
+        let pool = test_app_pool().await;
         assert_eq!(
             load(&pool).await,
             Preferences {
@@ -167,7 +168,7 @@ mod tests {
 
     #[tokio::test]
     async fn round_trips_and_feeds_the_queue_runner() {
-        let pool = test_pool().await;
+        let pool = test_app_pool().await;
         let chosen = Preferences {
             language: Language::De,
             theme: Theme::Dark,
@@ -183,7 +184,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_write_leaves_the_previous_preferences_stored() {
-        let pool = test_pool().await;
+        let pool = test_app_pool().await;
         let previous = Preferences {
             language: Language::De,
             theme: Theme::Dark,
@@ -216,7 +217,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_parallelism_outside_1_to_8() {
-        let pool = test_pool().await;
+        let pool = test_app_pool().await;
         for value in [0, 9] {
             let error = save(
                 &pool,
@@ -236,7 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreadable_values_fall_back_to_the_default() {
-        let pool = test_pool().await;
+        let pool = test_app_pool().await;
         settings::set(&pool, THEME_SETTING, "purple").await.unwrap();
         settings::set(&pool, ACCENT_SETTING, &42).await.unwrap();
         settings::set(&pool, START_WITH_SYSTEM_SETTING, "yes")

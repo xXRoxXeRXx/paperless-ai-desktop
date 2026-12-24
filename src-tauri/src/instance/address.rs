@@ -24,7 +24,10 @@ pub enum UrlPolicy {
 #[error("not a valid Instance address: {0}")]
 pub struct InvalidUrl(pub String);
 
-/// Trims the input, adds `https://` when no scheme is given, and removes trailing slashes.
+/// Trims the input, adds `https://` when no scheme is given, and removes trailing slashes. The
+/// address is part of an Account's identity, so every spelling of it gives the same text: scheme
+/// and host in lower case, no default port. Input that is not a web address is left for
+/// [`check_url`] to refuse.
 pub fn normalise_url(input: &str) -> String {
     let trimmed = input.trim();
     let with_scheme = if has_scheme(trimmed) {
@@ -32,7 +35,11 @@ pub fn normalise_url(input: &str) -> String {
     } else {
         format!("https://{trimmed}")
     };
-    with_scheme.trim_end_matches('/').to_owned()
+    let canonical = match Url::parse(&with_scheme) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => url.into(),
+        _ => with_scheme,
+    };
+    canonical.trim_end_matches('/').to_owned()
 }
 
 /// The web UI page of Document `document_id` on the Instance at `instance_url`:
@@ -194,7 +201,15 @@ mod tests {
                 "https://paperless.example.com",
             ),
             ("http://nas:8080//", "http://nas:8080"),
-            ("HTTP://NAS.local", "HTTP://NAS.local"),
+            ("HTTP://NAS.local", "http://nas.local"),
+            (
+                "https://Paperless.Example/Archive/",
+                "https://paperless.example/Archive",
+            ),
+            ("https://host:443", "https://host"),
+            ("http://host:80/paperless", "http://host/paperless"),
+            ("http://host:443", "http://host:443"),
+            ("https://", "https:"),
             ("192.168.1.5:3000", "https://192.168.1.5:3000"),
             ("[fe80::1]:3000/", "https://[fe80::1]:3000"),
             ("https://host/paperless/", "https://host/paperless"),

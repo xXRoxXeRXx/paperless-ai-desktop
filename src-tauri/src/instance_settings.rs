@@ -5,20 +5,20 @@
 use crate::db::settings;
 use crate::file_types;
 use crate::instance::ngx::NgxServer;
-use crate::instance::{ArchiveMode, InstanceKind, PaperlessAiClient};
+use crate::instance::{ArchiveMode, InstanceError, InstanceKind, PaperlessAiClient};
 use sqlx::SqlitePool;
 
-/// `app_settings` key of the Instance's archive mode (`"builtin"`, `"paperless"` or `null`).
+/// `settings` key of the Instance's archive mode (`"builtin"`, `"paperless"` or `null`).
 pub const ARCHIVE_MODE_SETTING: &str = "instance.archive_mode";
 
-/// `app_settings` key of the version the Instance reported: Paperless-AI's (e.g. `"4.9.0"`) or
+/// `settings` key of the version the Instance reported: Paperless-AI's (e.g. `"4.9.0"`) or
 /// Paperless-ngx's (e.g. `"2.16.3"`).
 pub const VERSION_SETTING: &str = "instance.version";
 
-/// `app_settings` key of the kind of Instance (`"paperlessAi"` or `"paperlessNgx"`).
+/// `settings` key of the kind of Instance (`"paperlessAi"` or `"paperlessNgx"`).
 pub const KIND_SETTING: &str = "instance.kind";
 
-/// `app_settings` key of the API version negotiated with a Paperless-ngx Instance (`9` or `10`);
+/// `settings` key of the API version negotiated with a Paperless-ngx Instance (`9` or `10`);
 /// `null` for a Paperless-AI Instance.
 pub const API_VERSION_SETTING: &str = "instance.api_version";
 
@@ -40,15 +40,24 @@ pub struct InstanceInfo {
 /// setting. When the
 /// Instance cannot be asked, the stored values stay.
 pub async fn refresh(pool: &SqlitePool, client: &dyn PaperlessAiClient) {
-    let Ok(session) = client.get_session().await else {
-        return;
-    };
+    if let Err(error) = try_refresh(pool, client).await {
+        log::warn!("cannot read what the Instance allows: {error}");
+    }
+}
+
+/// Like [`refresh`], but answers why the Instance could not be asked.
+pub async fn try_refresh(
+    pool: &SqlitePool,
+    client: &dyn PaperlessAiClient,
+) -> Result<(), InstanceError> {
+    let session = client.get_session().await?;
     file_types::store_office_enabled(pool, &session).await;
     store_kind(pool, InstanceKind::PaperlessAi, None).await;
     let mode = session.archive.as_ref().map(|archive| archive.mode);
     // A failed write only means the value is read again next time.
     let _ = settings::set(pool, ARCHIVE_MODE_SETTING, &mode).await;
     let _ = settings::set(pool, VERSION_SETTING, &session.version).await;
+    Ok(())
 }
 
 /// Stores what the client agreed on with a Paperless-ngx Instance: its kind, the API version and
@@ -114,12 +123,18 @@ pub async fn archive_mode(pool: &SqlitePool) -> Option<ArchiveMode> {
         .flatten()
 }
 
+/// Whether a Paperless-AI Instance still has to be asked for its archive mode: the request after the
+/// sign-in did not get through, or its archive is not set up.
+pub async fn archive_mode_unknown(pool: &SqlitePool) -> bool {
+    archive_mode(pool).await.is_none() && kind(pool).await != Some(InstanceKind::PaperlessNgx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::test_pool;
     use crate::instance::fake::CallKind;
-    use crate::instance::{FakeInstance, InstanceError};
+    use crate::instance::FakeInstance;
 
     #[tokio::test]
     async fn refresh_stores_archive_mode_and_office_setting() {

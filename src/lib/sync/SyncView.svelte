@@ -3,32 +3,24 @@
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import WatchedFoldersSection from "../folders/WatchedFoldersSection.svelte";
-  import type { WatchedFoldersController } from "../folders/watched-folders-controller.svelte";
   import ProblemsSection from "../problems/ProblemsSection.svelte";
-  import type { InstanceController } from "../instance/instance-controller.svelte";
-  import type { ProblemsController } from "../problems/problems-controller.svelte";
-  import type { Account } from "../tauri/desktop-adapter";
+  import type { AccountSession } from "../accounts/account-session.svelte";
   import SyncStatusPanel from "./SyncStatusPanel.svelte";
-  import type { SyncStatusController } from "./sync-status-controller.svelte";
 
   let {
-    account,
-    folders,
-    instance,
-    syncStatus,
-    problems,
+    session,
     onSignInAgain,
-  }: {
-    account: Account;
-    folders: WatchedFoldersController;
-    instance: InstanceController;
-    syncStatus: SyncStatusController;
-    problems: ProblemsController;
-    onSignInAgain?: () => void;
-  } = $props();
+    onAddAccount,
+  }: { session: AccountSession; onSignInAgain?: () => void; onAddAccount?: () => void } = $props();
 
-  // The kind, archive mode and version are read each time the page opens.
-  onMount(() => void instance.load());
+  const account = $derived(session.account);
+  const instance = $derived(session.instance);
+
+  // The kind, archive mode, version and problems are read each time the page opens.
+  onMount(() => {
+    void instance.load();
+    void session.problems.load();
+  });
 
   const encrypted = $derived(!account.instanceUrl.toLowerCase().startsWith("http://"));
 </script>
@@ -72,9 +64,16 @@
       </div>
     </div>
     <div class="px-4 py-3.5">
-      <SyncStatusPanel controller={syncStatus} instanceUrl={account.instanceUrl} instanceKind={account.kind} {onSignInAgain} />
+      <SyncStatusPanel
+        controller={session.syncStatus}
+        instanceUrl={account.instanceUrl}
+        instanceKind={account.kind}
+        signedOut={session.state === "signedOut"}
+        {onSignInAgain}
+        {onAddAccount}
+      />
     </div>
   </section>
-  <ProblemsSection controller={problems} />
-  <WatchedFoldersSection controller={folders} instanceKind={account.kind} />
+  <ProblemsSection controller={session.problems} />
+  <WatchedFoldersSection controller={session.folders} instanceKind={account.kind} />
 </div>

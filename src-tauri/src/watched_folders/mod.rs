@@ -35,6 +35,18 @@ pub struct WatchedFolderSummary {
     pub available: bool,
 }
 
+/// A folder about to be added whose files another Account of the same Instance synchronizes, too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedFolder {
+    /// The folder about to be added.
+    pub path: String,
+    /// The Account Name of the other Account.
+    pub account_name: String,
+    /// Its Watched Folder that is the same as, lies inside or contains `path`.
+    pub existing_path: String,
+}
+
 /// Why a folder could not be added. Serialized as `{kind, path, …}` for the frontend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(
@@ -101,13 +113,7 @@ pub async fn add_on_volumes(
     volumes: &ActiveRemovableVolumes,
     path: &str,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
-    let requested = path.to_owned();
-    let candidate = tokio::task::spawn_blocking(move || resolve_folder(&requested))
-        .await
-        .map_err(|error| AddFolderError::Unreadable {
-            path: path.to_owned(),
-            message: error.to_string(),
-        })??;
+    let candidate = resolve(path).await?;
 
     let existing: Vec<String> = folders::get_folders(pool)
         .await?
@@ -134,6 +140,25 @@ pub async fn add_on_volumes(
         counts: StateCounts::default(),
         available: true,
     })
+}
+
+/// Copies the Watched Folders of the Account in `source` with their Exclusion Patterns into `target`,
+/// without their Local Files; afterwards the two lists are independent. A folder that equals, lies
+/// inside or contains one `target` already has is left out, so copying twice changes nothing.
+/// Returns the ids of the added ones.
+pub async fn copy(source: &SqlitePool, target: &SqlitePool) -> Result<Vec<i64>, sqlx::Error> {
+    let existing: Vec<String> = folders::get_folders(target)
+        .await?
+        .into_iter()
+        .map(|folder| folder.path)
+        .collect();
+    let mut copied = folders::get_folders(source).await?;
+    copied.retain(|folder| {
+        folder
+            .folder_path()
+            .is_some_and(|path| check_overlap(&path, &existing).is_ok())
+    });
+    folders::add_copies(target, &copied).await
 }
 
 /// Removes a Watched Folder: cancels its queued and running work, then deletes the folder row and
@@ -199,6 +224,17 @@ pub fn check_overlap(candidate: &FolderPath, existing: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// [`resolve_folder`] off the async threads: a network drive may take long to answer.
+pub async fn resolve(path: &str) -> Result<FolderPath, AddFolderError> {
+    let requested = path.to_owned();
+    tokio::task::spawn_blocking(move || resolve_folder(&requested))
+        .await
+        .map_err(|error| AddFolderError::Unreadable {
+            path: path.to_owned(),
+            message: error.to_string(),
+        })?
 }
 
 /// Checks that `path` is an existing folder and returns its canonical form.

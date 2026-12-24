@@ -1,4 +1,10 @@
-import type { AddFolderRefusal, ExclusionRefusal, WatchedFolder, WatchedFoldersPort } from "../tauri/desktop-adapter";
+import type {
+  AddFolderRefusal,
+  ExclusionRefusal,
+  SharedFolder,
+  WatchedFolder,
+  WatchedFoldersPort,
+} from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
 /** What went wrong last: a refused folder (shown with its reason) or a call that failed. */
@@ -74,6 +80,8 @@ export class WatchedFoldersController {
   loaded = $state(false);
   /** The picker is open or the new folder is being added. */
   adding = $state(false);
+  /** The picked folder that waits for the user's answer, because another Account watches it, too. */
+  sharedCandidate = $state.raw<{ path: string; shared: SharedFolder[] } | null>(null);
   /** The folder the remove question is open for. */
   removalCandidate = $state<WatchedFolder | null>(null);
   removing = $state(false);
@@ -99,8 +107,12 @@ export class WatchedFoldersController {
   /** Counts list reads and saved changes: a list read before a later one is out of date. */
   #generation = 0;
 
-  constructor(adapter: WatchedFoldersControllerPorts) {
+  readonly #onFilesForgotten: () => void;
+
+  /** `onFilesForgotten` runs after Local Files of a folder were forgotten (its problems go, too). */
+  constructor(adapter: WatchedFoldersControllerPorts, onFilesForgotten: () => void = () => {}) {
     this.#adapter = adapter;
+    this.#onFilesForgotten = onFilesForgotten;
   }
 
   /**
@@ -126,15 +138,46 @@ export class WatchedFoldersController {
     }
   }
 
-  /** Opens the folder picker (titled `pickerTitle`) and adds the chosen folder. */
+  /**
+   * Opens the folder picker (titled `pickerTitle`) and adds the chosen folder. When another Account
+   * of the same Instance watches its files already, `sharedCandidate` asks first.
+   */
   async add(pickerTitle: string): Promise<void> {
+    let question: typeof this.sharedCandidate = null;
+    await this.#runAdd(async () => {
+      const path = await this.#adapter.pickFolder(pickerTitle);
+      if (path === null) return;
+      const shared = await this.#adapter.findSharedFolders(path);
+      if (shared.length > 0) question = { path, shared };
+      else await this.#addPath(path);
+    });
+    // Only now that nothing runs: a busy dialog cannot take the focus.
+    if (question) this.sharedCandidate = question;
+  }
+
+  /** The user wants the folder although another Account watches it, too. */
+  async confirmShared(): Promise<void> {
+    const candidate = this.sharedCandidate;
+    if (!candidate) return;
+    await this.#runAdd(async () => {
+      try {
+        await this.#addPath(candidate.path);
+      } finally {
+        this.sharedCandidate = null;
+      }
+    });
+  }
+
+  cancelShared(): void {
+    if (!this.adding) this.sharedCandidate = null;
+  }
+
+  async #runAdd(step: () => Promise<void>): Promise<void> {
     if (this.adding) return;
     this.adding = true;
     this.problem = null;
     try {
-      const path = await this.#adapter.pickFolder(pickerTitle);
-      if (path === null) return;
-      await this.#addPath(path);
+      await step();
     } catch {
       this.problem = { kind: "addFailed" };
     } finally {
@@ -170,6 +213,7 @@ export class WatchedFoldersController {
       this.#generation += 1;
       this.folders = this.folders.filter((candidate) => candidate.id !== folder.id);
       this.removalCandidate = null;
+      this.#onFilesForgotten();
       await this.load();
     } catch {
       this.removalCandidate = null;
@@ -231,7 +275,9 @@ export class WatchedFoldersController {
       this.savingPatterns = false;
     }
     // Excluded Local Files were forgotten: the counts changed.
-    if (saved) await this.load();
+    if (!saved) return;
+    this.#onFilesForgotten();
+    await this.load();
   }
 
   dismissProblem(): void {

@@ -2,27 +2,25 @@
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import CircleX from "lucide-svelte/icons/circle-x";
   import ExternalLink from "lucide-svelte/icons/external-link";
+  import FolderOpen from "lucide-svelte/icons/folder-open";
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import logo from "../assets/logo.png";
-  import type { InstanceController } from "../instance/instance-controller.svelte";
   import { type AboutController, displayUrl, REPOSITORY_URL } from "./about-controller.svelte";
   import LicenseList from "./LicenseList.svelte";
+  import type { LogsController } from "./logs-controller.svelte";
 
-  let { about, instance }: { about: AboutController; instance: InstanceController } = $props();
+  let { about, logs }: { about: AboutController; logs: LogsController } = $props();
 
-  // Versions are read each time the page opens.
-  onMount(() => {
-    void about.load();
-    void instance.load();
-  });
+  // The version is read each time the page opens.
+  onMount(() => void about.load());
 
   const row = "grid gap-1 px-4 py-3 sm:grid-cols-[180px_1fr] sm:items-center sm:gap-4";
   const term = "text-[0.83rem] text-muted";
   const value = "min-w-0 text-[0.88rem] text-fg";
 </script>
 
-<!-- Info: what this app is, its version and that of the Instance, its source and its licences. -->
+<!-- Info: what this app is, its version, source and licences, and its log files on disk. -->
 <div data-testid="settings-about">
   <div class="flex items-center gap-4">
     <img src={logo} alt="" class="size-14 shrink-0 object-contain" />
@@ -45,12 +43,6 @@
         <dt class={term}>{$_("settings_about_app_version")}</dt>
         <dd class="{value} font-mono tabular-nums" data-testid="settings-app-version">
           {about.loaded ? (about.appVersion ?? $_("settings_about_unknown")) : "…"}
-        </dd>
-      </div>
-      <div class={row}>
-        <dt class={term}>{$_("settings_about_instance_version")}</dt>
-        <dd class="{value} font-mono tabular-nums" data-testid="settings-instance-version">
-          {instance.loaded ? (instance.info?.version ?? $_("settings_about_unknown")) : "…"}
         </dd>
       </div>
       <div class={row}>
@@ -100,4 +92,23 @@
       {/if}
     </div>
   </div>
+
+  <section class="mt-6 rounded-xl border border-border bg-sheet shadow-card" aria-labelledby="logs-files" data-testid="logs-files">
+    <div class="flex flex-wrap items-center gap-3 px-4 py-3">
+      <div class="min-w-0 flex-1 basis-64">
+        <h2 id="logs-files" class="text-[0.88rem] font-medium text-fg">{$_("logs_files")}</h2>
+        <p class="hint mt-0.5">{$_("logs_files_hint")}</p>
+      </div>
+      <button class="btn btn-secondary" type="button" onclick={() => logs.openFolder()} data-testid="logs-open-folder">
+        <FolderOpen class="size-4" aria-hidden="true" />
+        {$_("logs_files_open")}
+      </button>
+    </div>
+  </section>
+  {#if logs.folderFailed}
+    <div class="alert alert-danger mt-3" role="alert" data-testid="logs-folder-failed">
+      <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <div class="min-w-0 flex-1 font-medium text-fg">{$_("logs_files_failed")}</div>
+    </div>
+  {/if}
 </div>

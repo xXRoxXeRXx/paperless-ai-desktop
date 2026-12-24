@@ -212,7 +212,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 - **Order of work:** US-001 to US-004 first. They change the backend while the window can still show a single Account. US-005 to US-011 build on them.
 - **Reading a file twice:** a directory in two Accounts is watched and hashed once per Account. This is accepted for the sake of isolation; the shared hash limit keeps the load on the disk bounded.
 - **Total load:** three Accounts with parallelism 3 can run nine uploads at once. The hint in Settings mentions it.
-- **Same Instance, two users:** on Paperless-ngx 2.x the second upload of the same content is rejected as a Duplicate. From 3.0 a Duplicate Copy can appear when both Accounts upload before either lookup finds the Document. How a Built-in Archive treats the same content from two users still has to be **verified** before the text for US-010 is written.
+- **Same Instance, two users:** on Paperless-ngx 2.x the second upload of the same content is rejected as a Duplicate. From 3.0 a Duplicate Copy can appear when both Accounts upload before either lookup finds the Document. A Built-in Archive compares only within a Library (checked in the source of 4.9.0 and 4.12.0): when both users upload to the same Library, the second upload is a Duplicate of a Document both can open; otherwise, or when the Library allows duplicates, the file is kept twice. So the message of US-010 mentions Documents this user cannot open only for Paperless-ngx.
 
 ## 8. Success Metrics
 
@@ -222,4 +222,4 @@ The app has not been released yet. There is **no migration**: databases and keyr
 
 ## 9. Open Questions
 
-- How does the Built-in Archive answer an upload whose content another user already archived (see §7)? It affects only the text in US-010.
+None.

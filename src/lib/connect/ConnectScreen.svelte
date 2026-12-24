@@ -7,12 +7,25 @@
   import LockOpen from "lucide-svelte/icons/lock-open";
   import { _ } from "svelte-i18n";
   import type { ConnectController } from "./connect-controller.svelte";
+  import OtherUserDialog from "./OtherUserDialog.svelte";
   import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
 
-  let { controller, signIn }: { controller: ConnectController; signIn: SignInController } = $props();
+  let {
+    controller,
+    signIn,
+    onCancel,
+  }: {
+    controller: ConnectController;
+    signIn: SignInController;
+    /** Set while there are Accounts: goes back to the one that was open. */
+    onCancel?: () => void;
+  } = $props();
 
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
+
+  /** The Account the user signs in to again; its address cannot be changed. */
+  const account = $derived(controller.account);
 
   const alertClass = { success: "alert-success", info: "alert-warn", danger: "alert-danger" } as const;
 
@@ -39,18 +52,26 @@
   <div class="relative w-full max-w-[380px]">
     <header class="mb-8">
       <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
-      <h1 class="mt-1 text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg">{$_("connect_title")}</h1>
-      <p class="mt-2 text-[15px] text-muted">{$_("home_tagline")}</p>
+      <h1 class="mt-1 text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg">
+        {$_(account ? "connect_again_title" : "connect_title")}
+      </h1>
+      <p class="mt-2 text-[15px] break-words text-muted">
+        {account
+          ? $_("connect_again_hint", { values: { name: account.name, user: account.displayName } })
+          : $_("home_tagline")}
+      </p>
     </header>
 
+    <!-- Nothing here may discard a running sign-in: the backend would finish it unseen. -->
     <form class="space-y-3" onsubmit={submitAddress} novalidate>
       <div>
         <label class="label" for="instance-url">{$_("connect_url_label")}</label>
         <div class="flex gap-2">
           <input
             id="instance-url"
-            class="input"
+            class="input read-only:bg-surface-2 read-only:text-muted"
             type="text"
+            readonly={account !== null}
             inputmode="url"
             autocomplete="url"
             autocapitalize="off"
@@ -58,9 +79,10 @@
             placeholder={$_("connect_url_placeholder")}
             aria-describedby="instance-url-hint"
             value={controller.url}
+            disabled={signIn.busy}
             oninput={(event) => controller.setUrl(event.currentTarget.value)}
           />
-          <button class="btn btn-secondary h-10" type="submit" disabled={!controller.canCheck}>
+          <button class="btn btn-secondary h-10" type="submit" disabled={!controller.canCheck || signIn.busy}>
             {#if controller.checking}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
               {$_("connect_checking")}
@@ -69,7 +91,9 @@
             {/if}
           </button>
         </div>
-        <p class="hint" id="instance-url-hint">{$_("connect_url_hint")}</p>
+        <p class="hint" id="instance-url-hint">
+          {$_(account ? "connect_url_fixed_hint" : "connect_url_hint")}
+        </p>
       </div>
 
       <div aria-live="polite">
@@ -228,7 +252,7 @@
             <p class="hint text-center">{$_("signin_check_first")}</p>
           {/if}
           <p class="text-center">
-            <button class="link-button" type="button" onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
+            <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
           </p>
         {:else if signIn.form === "apiKey"}
           <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
@@ -240,11 +264,11 @@
             {/if}
           </button>
           <p class="text-center">
-            <button class="link-button" type="button" onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
+            <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
           </p>
         {:else}
           <div class="flex gap-2">
-            <button class="btn btn-secondary" type="button" onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
+            <button class="btn btn-secondary" type="button" disabled={signIn.busy} onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
             <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmit}>
               {#if signIn.busy}
                 <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
@@ -257,5 +281,23 @@
         {/if}
       </fieldset>
     </form>
+
+    {#if onCancel}
+      <p class="mt-4 text-center">
+        <button class="link-button" type="button" disabled={signIn.busy} onclick={onCancel} data-testid="connect-cancel">
+          {$_("connect_cancel")}
+        </button>
+      </p>
+    {/if}
   </div>
 </main>
+
+{#if signIn.otherUser && account}
+  <OtherUserDialog
+    {account}
+    otherUser={signIn.otherUser}
+    busy={signIn.busy}
+    onAccept={() => void signIn.acceptOtherUser()}
+    onDecline={() => void signIn.declineOtherUser()}
+  />
+{/if}

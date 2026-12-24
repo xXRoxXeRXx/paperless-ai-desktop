@@ -9,6 +9,9 @@ The German UI uses exactly these words for the terms in [GLOSSARY.md](../../../G
 | Paperless-ngx Instance | Paperless-ngx-Instanz | Mostly just "Paperless-ngx": the product name stays as it is in both languages. |
 | Built-in Archive | Integriertes Archiv | Mobile app (`archiveModeBuiltIn`). |
 | Account | Konto | Mobile app. |
+| Account Name | Kontoname | Not "Benutzername" (that is the user on the Instance). |
+| Sign-out | Abmelden | Verb and button label; "abgemeldet" for the state. Not "Konto entfernen". |
+| Account Removal | Konto entfernen | Verb and button label. Not "Konto löschen": the user on the Instance stays. |
 | API Key | API-Schlüssel | Mobile app. Not "Token". |
 | API Token | API-Token | Neuter: "das API-Token". Paperless-ngx's own field is "API-Auth-Token" ("Mein Profil"). Not "API-Schlüssel". |
 | Document | Dokument | Mobile app. Plural "Dokumente". |

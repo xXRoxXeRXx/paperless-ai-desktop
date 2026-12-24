@@ -5,7 +5,8 @@
 //! The password passes through here once and is never stored: only the API Key the Instance
 //! issues (or the API Token the user pasted) is saved.
 
-use crate::credentials::{CredentialError, CredentialStore, StoredAccount};
+use crate::credentials::{on_keyring, CredentialError, SharedCredentialStore, StoredAccount};
+use crate::db::accounts::Account;
 use crate::instance::ngx::{NgxServer, NgxUser};
 use crate::instance::{
     InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient, SessionUser, SignInResult,
@@ -56,26 +57,54 @@ pub fn clean_device_name(input: &str, fallback: &str) -> String {
         .to_owned()
 }
 
-/// The signed-in Account as the main window shows it.
+/// An Account as the main window shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
+    /// The Account's id; commands name it.
+    pub id: i64,
     pub kind: InstanceKind,
     pub instance_url: String,
     pub user_id: String,
     /// The display name, or the username when the Account has none.
     pub display_name: String,
+    /// The Account Name.
+    pub name: String,
 }
 
-impl From<&StoredAccount> for AccountSummary {
-    fn from(account: &StoredAccount) -> Self {
+impl From<&Account> for AccountSummary {
+    fn from(account: &Account) -> Self {
         AccountSummary {
+            id: account.id,
             kind: account.kind,
             instance_url: account.instance_url.clone(),
             user_id: account.user_id.clone(),
-            display_name: account.display_name.clone().unwrap_or_default(),
+            display_name: account.display_name.clone(),
+            name: account.name.clone(),
         }
     }
+}
+
+/// Whether an Account can synchronize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountState {
+    SignedIn,
+    /// The keyring holds no credentials for it. Its Watched Folders and its history stay.
+    SignedOut,
+    /// Its database cannot be opened (the log says why), signed in or not: nothing is synchronized
+    /// for it.
+    Unavailable,
+}
+
+/// One entry of the window's Account list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountEntry {
+    pub account: AccountSummary,
+    pub state: AccountState,
+    /// The keyring holds its credentials; says so also for an unavailable Account.
+    pub signed_in: bool,
 }
 
 /// Why a sign-in step failed, one per message on the sign-in form.
@@ -122,11 +151,27 @@ pub enum SignInFailure {
     rename_all_fields = "camelCase"
 )]
 pub enum SignInOutcome {
-    /// Signed in; the credentials are saved.
-    SignedIn { account: AccountSummary },
-    /// Signed in, but the local Synchronization state belongs to another Account: ask whether to
-    /// reset it. The credentials are saved; cancelling signs out again.
-    AccountChanged { account: AccountSummary },
+    /// Signed in; the credentials are saved. `added`: the Account is new; otherwise this sign-in
+    /// replaced the credentials of one that was there.
+    SignedIn {
+        account: AccountSummary,
+        added: bool,
+    },
+    /// Signed in and the credentials are saved, but the Account's database cannot be opened
+    /// ([`AccountStatus::Unavailable`]).
+    Unavailable {
+        account: AccountSummary,
+        added: bool,
+    },
+    /// The user signed in to an Account again, but as somebody else. Nothing is saved: the
+    /// credentials are held until the user decides ([`crate::accounts::Accounts::accept_other_user`],
+    /// [`crate::accounts::Accounts::decline_other_user`]).
+    OtherUser {
+        /// Who signed in.
+        display_name: String,
+        /// The Account this user already has in the client.
+        existing: Option<Box<AccountSummary>>,
+    },
     /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
     /// The step failed. `message` is the Instance's own text, when it sent one.
@@ -158,15 +203,18 @@ pub enum Credentials<'a> {
     },
 }
 
-/// Runs one sign-in step against `client` and, when the Instance issues an API Key, saves it in
-/// `store` together with `instance_url` and the user.
+/// What a sign-in step ended with: the credentials the Instance accepted, not saved yet
+/// ([`crate::accounts::Accounts::complete_sign_in`] does that), or what the form shows next.
+pub type SignInStep<T = StoredAccount> = Result<T, SignInOutcome>;
+
+/// Runs one sign-in step against `client`. When the Instance issues an API Key, answers it together
+/// with `instance_url` and the user.
 pub async fn sign_in(
     client: &dyn PaperlessAiClient,
-    store: &dyn CredentialStore,
     instance_url: &str,
     device_name: &str,
     credentials: Credentials<'_>,
-) -> SignInOutcome {
+) -> SignInStep {
     let device_name = clean_device_name(device_name, &this_device_name());
     let answer = match credentials {
         Credentials::Password { username, password } => {
@@ -180,140 +228,114 @@ pub async fn sign_in(
                 .await
         }
     };
-    let outcome = match answer {
-        Ok(SignInResult::TwoFactor { ticket }) => SignInOutcome::TwoFactor { ticket },
+    let step = match answer {
+        Ok(SignInResult::TwoFactor { ticket }) => Err(SignInOutcome::TwoFactor { ticket }),
         Ok(SignInResult::Token { token, user, .. }) => {
-            save(client, store, instance_url, token, user, true).await
+            Ok(paperless_ai_account(instance_url, token, user))
         }
-        Err(error) => failure(error, matches!(credentials, Credentials::Ticket { .. })),
+        Err(error) => Err(failure(
+            error,
+            matches!(credentials, Credentials::Ticket { .. }),
+        )),
     };
-    log_outcome(instance_url, &outcome);
-    outcome
+    log_step(instance_url, step.as_ref());
+    step
 }
 
 /// The log line of a sign-in step: never the API Key, the password, the code or the ticket.
-fn log_outcome(instance_url: &str, outcome: &SignInOutcome) {
-    match outcome {
-        SignInOutcome::SignedIn { account } | SignInOutcome::AccountChanged { account } => {
-            log::info!("signed in to {instance_url} as user {}", account.user_id);
-        }
-        SignInOutcome::TwoFactor { .. } => {
-            log::info!("sign-in to {instance_url}: two-factor code required");
-        }
-        SignInOutcome::Failed { reason, message } => log::warn!(
+fn log_step(instance_url: &str, step: Result<&StoredAccount, &SignInOutcome>) {
+    match step {
+        Ok(account) => log::info!("signed in to {instance_url} as user {}", account.user_id),
+        Err(SignInOutcome::Failed { reason, message }) => log::warn!(
             "sign-in to {instance_url} failed: {reason:?}{}",
             message
                 .as_deref()
                 .map(|text| format!(" ({text})"))
                 .unwrap_or_default()
         ),
+        Err(SignInOutcome::TwoFactor { .. }) => {
+            log::info!("sign-in to {instance_url}: two-factor code required");
+        }
+        // Only `Accounts` answers these.
+        Err(
+            SignInOutcome::SignedIn { .. }
+            | SignInOutcome::Unavailable { .. }
+            | SignInOutcome::OtherUser { .. },
+        ) => {}
     }
 }
 
 /// Signs in with an API Key the user pasted. `client` must send `api_key`. The key is checked
-/// with an authenticated request (the Document ids) before it is saved; `/api/session` then names
+/// with an authenticated request (the Document ids) before it is accepted; `/api/session` then names
 /// its user.
 pub async fn sign_in_with_api_key(
     client: &dyn PaperlessAiClient,
-    store: &dyn CredentialStore,
     instance_url: &str,
     api_key: &str,
-) -> SignInOutcome {
-    let outcome = check_api_key(client, store, instance_url, api_key).await;
-    log_outcome(instance_url, &outcome);
-    outcome
+) -> SignInStep {
+    let step = check_api_key(client, instance_url, api_key).await;
+    log_step(instance_url, step.as_ref());
+    step
 }
 
 async fn check_api_key(
     client: &dyn PaperlessAiClient,
-    store: &dyn CredentialStore,
     instance_url: &str,
     api_key: &str,
-) -> SignInOutcome {
-    if api_key.trim().is_empty() {
-        return SignInOutcome::failed(SignInFailure::InvalidKey);
+) -> SignInStep {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err(SignInOutcome::failed(SignInFailure::InvalidKey));
     }
-    if let Err(error) = client.list_document_ids().await {
-        return match error {
-            InstanceError::Unauthorized { .. } => SignInOutcome::failed(SignInFailure::InvalidKey),
-            error => failure(error, false),
-        };
-    }
-    match client.get_session().await {
-        Ok(session) => match session.user {
-            Some(user) => {
-                // The user's own key: never revoke it, even when it cannot be saved.
-                save(
-                    client,
-                    store,
-                    instance_url,
-                    api_key.trim().to_owned(),
-                    user,
-                    false,
-                )
-                .await
-            }
-            None => SignInOutcome::failed(SignInFailure::NotPersonalKey),
-        },
-        Err(InstanceError::Unauthorized { .. }) => SignInOutcome::failed(SignInFailure::InvalidKey),
-        Err(error) => failure(error, false),
+    let refused = |error| match error {
+        InstanceError::Unauthorized { .. } => SignInOutcome::failed(SignInFailure::InvalidKey),
+        error => failure(error, false),
+    };
+    client.list_document_ids().await.map_err(refused)?;
+    let session = client.get_session().await.map_err(refused)?;
+    match session.user {
+        Some(user) => Ok(paperless_ai_account(instance_url, api_key.to_owned(), user)),
+        None => Err(SignInOutcome::failed(SignInFailure::NotPersonalKey)),
     }
 }
 
 /// Signs in to a Paperless-ngx Instance with an API Token the user pasted. `client` must send
 /// `api_token`. The token is checked with authenticated requests (the API version, then the user
-/// it belongs to) before it is saved; nothing is ever revoked, because Paperless-ngx has no API for
-/// it. Answers the agreed server too, so the caller can store its version.
+/// it belongs to) before it is accepted. Answers the agreed server too, so the caller can store its
+/// version.
 pub async fn sign_in_with_api_token(
     client: &dyn PaperlessNgxClient,
-    store: &dyn CredentialStore,
     instance_url: &str,
     api_token: &str,
-) -> (SignInOutcome, Option<NgxServer>) {
-    let result = check_api_token(client, store, instance_url, api_token).await;
-    log_outcome(instance_url, &result.0);
-    result
+) -> SignInStep<(StoredAccount, NgxServer)> {
+    let step = check_api_token(client, instance_url, api_token).await;
+    log_step(instance_url, step.as_ref().map(|(account, _)| account));
+    step
 }
 
 async fn check_api_token(
     client: &dyn PaperlessNgxClient,
-    store: &dyn CredentialStore,
     instance_url: &str,
     api_token: &str,
-) -> (SignInOutcome, Option<NgxServer>) {
-    if api_token.trim().is_empty() {
-        return (SignInOutcome::failed(SignInFailure::InvalidToken), None);
+) -> SignInStep<(StoredAccount, NgxServer)> {
+    let api_token = api_token.trim();
+    if api_token.is_empty() {
+        return Err(SignInOutcome::failed(SignInFailure::InvalidToken));
     }
-    let server = match client.connect().await {
-        Ok(server) => server,
-        Err(error) => return (ngx_failure(error), None),
-    };
-    let user = match client.current_user().await {
-        Ok(user) => user,
-        Err(error) => return (ngx_failure(error), None),
-    };
+    let server = client.connect().await.map_err(ngx_failure)?;
     let NgxUser {
         id,
         username,
         display_name,
-    } = user;
+    } = client.current_user().await.map_err(ngx_failure)?;
     let account = StoredAccount {
         kind: InstanceKind::PaperlessNgx,
         instance_url: instance_url.to_owned(),
-        credential: api_token.trim().to_owned(),
+        credential: api_token.to_owned(),
         user_id: id.to_string(),
         display_name: Some(display_name.unwrap_or(username)),
     };
-    let outcome = match store.save(&account) {
-        Ok(()) => SignInOutcome::SignedIn {
-            account: AccountSummary::from(&account),
-        },
-        Err(error) => SignInOutcome::Failed {
-            reason: SignInFailure::KeyringUnavailable,
-            message: Some(error.to_string()),
-        },
-    };
-    (outcome, Some(server))
+    Ok((account, server))
 }
 
 /// The sign-in failure for an error of the Paperless-ngx client.
@@ -347,58 +369,42 @@ fn ngx_failure(error: InstanceError) -> SignInOutcome {
 /// How long signing out waits for the Instance before it goes on without it.
 pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Signs out: revokes the API Key on the Instance (best effort: errors and timeouts are ignored,
+/// Signs the Account `id` out: revokes the API Key on the Instance (best effort: errors and timeouts are ignored,
 /// so it works offline) and removes the credentials from the store. `client` sends the stored key;
 /// it is `None` when there is no usable address. Local state stays.
 pub async fn sign_out(
     client: Option<&dyn PaperlessAiClient>,
-    store: &dyn CredentialStore,
+    store: &SharedCredentialStore,
+    id: i64,
 ) -> Result<(), CredentialError> {
     if let Some(client) = client {
-        match tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await {
-            Ok(Ok(())) => log::info!("API Key revoked on the Instance"),
-            Ok(Err(error)) => log::warn!("cannot revoke the API Key on the Instance: {error}"),
-            Err(_) => log::warn!("the Instance did not answer the sign-out in time"),
-        }
+        revoke(client).await;
     }
+    on_keyring(store, move |store| store.delete(id)).await?;
     log::info!("signed out");
-    store.delete()
+    Ok(())
 }
 
-async fn save(
-    client: &dyn PaperlessAiClient,
-    store: &dyn CredentialStore,
-    instance_url: &str,
-    api_key: String,
-    user: SessionUser,
-    revoke_on_failure: bool,
-) -> SignInOutcome {
+/// Revokes the API Key `client` sends, best effort: errors and timeouts are only logged.
+pub async fn revoke(client: &dyn PaperlessAiClient) {
+    match tokio::time::timeout(SIGN_OUT_TIMEOUT, client.sign_out()).await {
+        Ok(Ok(())) => log::info!("API Key revoked on the Instance"),
+        Ok(Err(error)) => log::warn!("cannot revoke the API Key on the Instance: {error}"),
+        Err(_) => log::warn!("the Instance did not answer the sign-out in time"),
+    }
+}
+
+fn paperless_ai_account(instance_url: &str, api_key: String, user: SessionUser) -> StoredAccount {
     let display_name = user
         .display_name
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(user.username);
-    let account = StoredAccount {
+    StoredAccount {
         kind: InstanceKind::PaperlessAi,
         instance_url: instance_url.to_owned(),
         credential: api_key,
         user_id: user.id.to_string(),
         display_name: Some(display_name),
-    };
-    match store.save(&account) {
-        Ok(()) => SignInOutcome::SignedIn {
-            account: AccountSummary::from(&account),
-        },
-        Err(error) => {
-            // A key the app issued and nobody can use again should not stay valid: revoke it,
-            // best effort.
-            if revoke_on_failure {
-                let _ = client.sign_out().await;
-            }
-            SignInOutcome::Failed {
-                reason: SignInFailure::KeyringUnavailable,
-                message: Some(error.to_string()),
-            }
-        }
     }
 }
 
@@ -430,38 +436,35 @@ fn failure(error: InstanceError, code_step: bool) -> SignInOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::{CredentialError, MemoryStore};
+    use crate::credentials::MemoryStore;
     use crate::instance::fake::{CallKind, FAKE_PASSWORD, FAKE_USERNAME};
     use crate::instance::FakeInstance;
     use serde_json::json;
+    use std::sync::Arc;
 
     const URL: &str = "https://paperless.example.com";
 
     #[tokio::test]
-    async fn api_token_sign_in_saves_a_paperless_ngx_account() {
+    async fn api_token_sign_in_answers_a_paperless_ngx_account() {
         for (api_version, version) in [(9, "2.16.3"), (10, "3.5.1")] {
             let fake = FakeInstance::ngx(api_version).with_version(version);
-            let store = MemoryStore::default();
 
-            let (outcome, agreed) = sign_in_with_api_token(&fake, &store, URL, " tok-123 ").await;
+            let (account, agreed) = sign_in_with_api_token(&fake, URL, " tok-123 ")
+                .await
+                .unwrap();
 
             assert_eq!(
-                outcome,
-                SignInOutcome::SignedIn {
-                    account: AccountSummary {
-                        kind: InstanceKind::PaperlessNgx,
-                        instance_url: URL.into(),
-                        user_id: "1".into(),
-                        display_name: "Anna".into()
-                    }
+                account,
+                StoredAccount {
+                    kind: InstanceKind::PaperlessNgx,
+                    instance_url: URL.into(),
+                    credential: "tok-123".into(),
+                    user_id: "1".into(),
+                    display_name: Some("Anna".into())
                 }
             );
-            let agreed = agreed.unwrap();
             assert_eq!(agreed.api_version, api_version);
             assert_eq!(agreed.version.as_deref(), Some(version));
-            let saved = store.load().unwrap().unwrap();
-            assert_eq!(saved.kind, InstanceKind::PaperlessNgx);
-            assert_eq!(saved.credential, "tok-123");
             assert_eq!(fake.call_count(CallKind::NgxConnect), 1);
             assert_eq!(fake.call_count(CallKind::NgxCurrentUser), 1);
         }
@@ -469,31 +472,25 @@ mod tests {
 
     #[tokio::test]
     async fn api_token_sign_in_reports_every_refusal() {
-        let store = MemoryStore::default();
-
         // Invalid token (401) and blank token.
         let unauthed = FakeInstance::ngx(10).signed_out();
         assert_eq!(
-            sign_in_with_api_token(&unauthed, &store, URL, "wrong")
-                .await
-                .0,
-            SignInOutcome::failed(SignInFailure::InvalidToken)
+            sign_in_with_api_token(&unauthed, URL, "wrong").await,
+            Err(SignInOutcome::failed(SignInFailure::InvalidToken))
         );
         assert_eq!(
-            sign_in_with_api_token(&unauthed, &store, URL, "   ")
-                .await
-                .0,
-            SignInOutcome::failed(SignInFailure::InvalidToken)
+            sign_in_with_api_token(&unauthed, URL, "   ").await,
+            Err(SignInOutcome::failed(SignInFailure::InvalidToken))
         );
 
         // Unsupported Paperless-ngx version (API < 9).
         let old = FakeInstance::ngx(8).with_version("2.15.3");
         assert_eq!(
-            sign_in_with_api_token(&old, &store, URL, "tok").await.0,
-            SignInOutcome::Failed {
+            sign_in_with_api_token(&old, URL, "tok").await,
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::NgxVersionTooOld,
                 message: Some("2.15.3".into())
-            }
+            })
         );
 
         // Host not allowed (PAPERLESS_ALLOWED_HOSTS).
@@ -505,11 +502,11 @@ mod tests {
             },
         );
         assert_eq!(
-            sign_in_with_api_token(&fake, &store, URL, "tok").await.0,
-            SignInOutcome::Failed {
+            sign_in_with_api_token(&fake, URL, "tok").await,
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::HostNotAllowed,
                 message: Some("127.0.0.1".into())
-            }
+            })
         );
 
         // Offline / unreachable.
@@ -518,28 +515,9 @@ mod tests {
             InstanceError::Network("offline".into()),
         );
         assert_eq!(
-            sign_in_with_api_token(&fake, &store, URL, "tok").await.0,
-            SignInOutcome::failed(SignInFailure::Unreachable)
+            sign_in_with_api_token(&fake, URL, "tok").await,
+            Err(SignInOutcome::failed(SignInFailure::Unreachable))
         );
-
-        assert!(store.load().unwrap().is_none(), "nothing was saved");
-    }
-
-    #[tokio::test]
-    async fn api_token_sign_in_without_a_keyring_keeps_the_token_valid() {
-        let fake = FakeInstance::ngx(10).with_version("3.5.1");
-        let (outcome, _) = sign_in_with_api_token(&fake, &BrokenStore, URL, "tok").await;
-        assert!(matches!(
-            outcome,
-            SignInOutcome::Failed {
-                reason: SignInFailure::KeyringUnavailable,
-                ..
-            }
-        ));
-        // Only the version check and the user were asked: nothing is revoked.
-        assert_eq!(fake.call_count(CallKind::NgxConnect), 1);
-        assert_eq!(fake.call_count(CallKind::NgxCurrentUser), 1);
-        assert_eq!(fake.call_count(CallKind::SignOut), 0);
     }
 
     fn password<'a>(username: &'a str, password: &'a str) -> Credentials<'a> {
@@ -574,34 +552,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn password_sign_in_saves_the_key_and_never_the_password() {
+    async fn password_sign_in_answers_the_key_and_never_the_password() {
         let fake = FakeInstance::builtin().signed_out();
-        let store = MemoryStore::default();
 
-        let outcome = sign_in(
+        let account = sign_in(
             &fake,
-            &store,
             URL,
             "Paperless-AI Desktop (pc)",
             password(" anna ", FAKE_PASSWORD),
         )
-        .await;
+        .await
+        .unwrap();
 
         assert_eq!(
-            outcome,
-            SignInOutcome::SignedIn {
-                account: AccountSummary {
-                    kind: InstanceKind::PaperlessAi,
-                    instance_url: URL.into(),
-                    user_id: "1".into(),
-                    display_name: "Anna".into()
-                }
+            account,
+            StoredAccount {
+                kind: InstanceKind::PaperlessAi,
+                instance_url: URL.into(),
+                credential: fake.api_key().unwrap(),
+                user_id: "1".into(),
+                display_name: Some("Anna".into())
             }
         );
-        let saved = store.load().unwrap().unwrap();
-        assert_eq!(saved.credential, fake.api_key().unwrap());
-        assert_eq!(saved.instance_url, URL);
-        assert!(!store.raw().unwrap().contains(FAKE_PASSWORD));
+        let stored = serde_json::to_string(&account).unwrap();
+        assert!(!stored.contains(FAKE_PASSWORD));
         assert!(fake.calls().iter().any(|call| matches!(
             call,
             crate::instance::fake::Call::SignIn { username, device_name, code: None }
@@ -614,17 +588,14 @@ mod tests {
         let fake = FakeInstance::builtin()
             .signed_out()
             .with_two_factor("123456");
-        let store = MemoryStore::default();
 
-        let first = sign_in(&fake, &store, URL, "pc", password("anna", FAKE_PASSWORD)).await;
-        let SignInOutcome::TwoFactor { ticket } = first else {
+        let first = sign_in(&fake, URL, "pc", password("anna", FAKE_PASSWORD)).await;
+        let Err(SignInOutcome::TwoFactor { ticket }) = first else {
             panic!("expected the code step, got {first:?}");
         };
-        assert!(store.load().unwrap().is_none());
 
         let wrong = sign_in(
             &fake,
-            &store,
             URL,
             "pc",
             Credentials::Ticket {
@@ -635,15 +606,14 @@ mod tests {
         .await;
         assert_eq!(
             wrong,
-            SignInOutcome::Failed {
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::WrongCode,
                 message: Some("Wrong code".into())
-            }
+            })
         );
 
         let done = sign_in(
             &fake,
-            &store,
             URL,
             "pc",
             Credentials::Ticket {
@@ -652,8 +622,7 @@ mod tests {
             },
         )
         .await;
-        assert!(matches!(done, SignInOutcome::SignedIn { .. }));
-        assert!(store.load().unwrap().is_some());
+        assert!(done.is_ok(), "{done:?}");
     }
 
     #[tokio::test]
@@ -661,9 +630,8 @@ mod tests {
         let fake = FakeInstance::builtin()
             .signed_out()
             .with_two_factor("123456");
-        let store = MemoryStore::default();
-        let SignInOutcome::TwoFactor { ticket } =
-            sign_in(&fake, &store, URL, "pc", password("anna", FAKE_PASSWORD)).await
+        let Err(SignInOutcome::TwoFactor { ticket }) =
+            sign_in(&fake, URL, "pc", password("anna", FAKE_PASSWORD)).await
         else {
             panic!("expected the code step");
         };
@@ -671,7 +639,6 @@ mod tests {
 
         let outcome = sign_in(
             &fake,
-            &store,
             URL,
             "pc",
             Credentials::Ticket {
@@ -682,41 +649,33 @@ mod tests {
         .await;
         assert!(matches!(
             outcome,
-            SignInOutcome::Failed {
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::TicketExpired,
                 ..
-            }
+            })
         ));
     }
 
     #[tokio::test]
     async fn failures_carry_the_server_message() {
         let fake = FakeInstance::builtin().signed_out();
-        let store = MemoryStore::default();
         assert_eq!(
-            sign_in(&fake, &store, URL, "pc", password("anna", "wrong")).await,
-            SignInOutcome::Failed {
+            sign_in(&fake, URL, "pc", password("anna", "wrong")).await,
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::WrongCredentials,
                 message: Some("Invalid username or password".into())
-            }
+            })
         );
 
         let disabled = FakeInstance::builtin()
             .signed_out()
             .with_password_login_disabled();
         assert!(matches!(
-            sign_in(
-                &disabled,
-                &store,
-                URL,
-                "pc",
-                password("anna", FAKE_PASSWORD)
-            )
-            .await,
-            SignInOutcome::Failed {
+            sign_in(&disabled, URL, "pc", password("anna", FAKE_PASSWORD)).await,
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::PasswordLoginDisabled,
                 message: Some(_)
-            }
+            })
         ));
 
         for (error, reason) in [
@@ -740,130 +699,82 @@ mod tests {
             (InstanceError::Server { status: 502 }, SignInFailure::Other),
         ] {
             fake.fail_next(CallKind::SignIn, error);
-            let outcome = sign_in(&fake, &store, URL, "pc", password("anna", FAKE_PASSWORD)).await;
+            let outcome = sign_in(&fake, URL, "pc", password("anna", FAKE_PASSWORD)).await;
             assert!(
-                matches!(outcome, SignInOutcome::Failed { reason: r, .. } if r == reason),
+                matches!(outcome, Err(SignInOutcome::Failed { reason: r, .. }) if r == reason),
                 "{outcome:?}"
             );
         }
-        assert!(store.load().unwrap().is_none());
     }
 
-    struct BrokenStore;
-
-    impl CredentialStore for BrokenStore {
-        fn load(&self) -> Result<Option<StoredAccount>, CredentialError> {
-            Ok(None)
-        }
-        fn save(&self, _: &StoredAccount) -> Result<(), CredentialError> {
-            Err(CredentialError::Keyring("locked".into()))
-        }
-        fn delete(&self) -> Result<(), CredentialError> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn a_key_that_cannot_be_saved_is_revoked() {
-        let fake = FakeInstance::builtin().signed_out();
-        let outcome = sign_in(
-            &fake,
-            &BrokenStore,
-            URL,
-            "pc",
-            password("anna", FAKE_PASSWORD),
-        )
-        .await;
-        assert!(matches!(
-            outcome,
-            SignInOutcome::Failed {
-                reason: SignInFailure::KeyringUnavailable,
-                ..
-            }
-        ));
-        assert_eq!(fake.call_count(CallKind::SignOut), 1);
-        assert_eq!(fake.api_key(), None);
-    }
-
-    #[tokio::test]
-    async fn username_stands_in_for_a_missing_display_name() {
-        let fake = FakeInstance::builtin();
-        let store = MemoryStore::default();
+    #[test]
+    fn username_stands_in_for_a_missing_display_name() {
         for display_name in [None, Some("  ".to_owned())] {
             let user = SessionUser {
                 id: 7,
                 username: "bob".into(),
                 display_name,
             };
-            let outcome = save(&fake, &store, URL, "k".into(), user, true).await;
-            let SignInOutcome::SignedIn { account } = outcome else {
-                panic!("expected success");
-            };
-            assert_eq!(account.display_name, "bob");
+            let account = paperless_ai_account(URL, "k".into(), user);
+            assert_eq!(account.display_name.as_deref(), Some("bob"));
             assert_eq!(account.user_id, "7");
         }
     }
 
     #[tokio::test]
-    async fn a_pasted_key_is_checked_and_saved() {
+    async fn a_pasted_key_is_checked() {
         let fake = FakeInstance::builtin();
-        let store = MemoryStore::default();
 
-        let outcome = sign_in_with_api_key(&fake, &store, URL, "  pai_pasted  ").await;
+        let account = sign_in_with_api_key(&fake, URL, "  pai_pasted  ")
+            .await
+            .unwrap();
 
         assert_eq!(
-            outcome,
-            SignInOutcome::SignedIn {
-                account: AccountSummary {
-                    kind: InstanceKind::PaperlessAi,
-                    instance_url: URL.into(),
-                    user_id: "1".into(),
-                    display_name: "Anna".into()
-                }
+            account,
+            StoredAccount {
+                kind: InstanceKind::PaperlessAi,
+                instance_url: URL.into(),
+                credential: "pai_pasted".into(),
+                user_id: "1".into(),
+                display_name: Some("Anna".into())
             }
         );
-        assert_eq!(store.load().unwrap().unwrap().credential, "pai_pasted");
         assert_eq!(fake.call_count(CallKind::ListDocumentIds), 1);
         assert_eq!(fake.call_count(CallKind::SignIn), 0);
     }
 
     #[tokio::test]
-    async fn an_invalid_key_is_not_saved() {
+    async fn an_invalid_key_is_refused() {
         let fake = FakeInstance::builtin().signed_out();
-        let store = MemoryStore::default();
         assert_eq!(
-            sign_in_with_api_key(&fake, &store, URL, "pai_wrong").await,
-            SignInOutcome::failed(SignInFailure::InvalidKey)
+            sign_in_with_api_key(&fake, URL, "pai_wrong").await,
+            Err(SignInOutcome::failed(SignInFailure::InvalidKey))
         );
         assert_eq!(
-            sign_in_with_api_key(&fake, &store, URL, "   ").await,
-            SignInOutcome::failed(SignInFailure::InvalidKey)
+            sign_in_with_api_key(&fake, URL, "   ").await,
+            Err(SignInOutcome::failed(SignInFailure::InvalidKey))
         );
-        assert!(store.load().unwrap().is_none());
     }
 
     #[tokio::test]
     async fn the_legacy_key_is_refused() {
         let fake = FakeInstance::builtin().with_legacy_api_key();
-        let store = MemoryStore::default();
         assert_eq!(
-            sign_in_with_api_key(&fake, &store, URL, "global-key").await,
-            SignInOutcome::failed(SignInFailure::NotPersonalKey)
+            sign_in_with_api_key(&fake, URL, "global-key").await,
+            Err(SignInOutcome::failed(SignInFailure::NotPersonalKey))
         );
-        assert!(store.load().unwrap().is_none());
     }
 
     #[tokio::test]
     async fn key_check_failures_are_reported() {
         let fake = FakeInstance::builtin();
-        let store = MemoryStore::default();
         fake.fail_next(
             CallKind::ListDocumentIds,
             InstanceError::Network("down".into()),
         );
         assert_eq!(
-            sign_in_with_api_key(&fake, &store, URL, "pai_x").await,
-            SignInOutcome::failed(SignInFailure::Unreachable)
+            sign_in_with_api_key(&fake, URL, "pai_x").await,
+            Err(SignInOutcome::failed(SignInFailure::Unreachable))
         );
         fake.fail_next(
             CallKind::ListDocumentIds,
@@ -873,27 +784,12 @@ mod tests {
             },
         );
         assert_eq!(
-            sign_in_with_api_key(&fake, &store, URL, "pai_x").await,
-            SignInOutcome::Failed {
+            sign_in_with_api_key(&fake, URL, "pai_x").await,
+            Err(SignInOutcome::Failed {
                 reason: SignInFailure::Forbidden,
                 message: Some("This API key lacks the read permission".into())
-            }
+            })
         );
-        assert!(store.load().unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn a_pasted_key_that_cannot_be_saved_is_not_revoked() {
-        let fake = FakeInstance::builtin();
-        let outcome = sign_in_with_api_key(&fake, &BrokenStore, URL, "pai_x").await;
-        assert!(matches!(
-            outcome,
-            SignInOutcome::Failed {
-                reason: SignInFailure::KeyringUnavailable,
-                ..
-            }
-        ));
-        assert_eq!(fake.call_count(CallKind::SignOut), 0);
     }
 
     fn stored() -> StoredAccount {
@@ -909,28 +805,28 @@ mod tests {
     #[tokio::test]
     async fn sign_out_revokes_the_key_and_forgets_it() {
         let fake = FakeInstance::builtin();
-        let store = MemoryStore::default();
-        store.save(&stored()).unwrap();
+        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
+        store.save(1, &stored()).unwrap();
 
-        sign_out(Some(&fake), &store).await.unwrap();
+        sign_out(Some(&fake), &store, 1).await.unwrap();
 
         assert_eq!(fake.call_count(CallKind::SignOut), 1);
         assert_eq!(fake.api_key(), None);
-        assert!(store.load().unwrap().is_none());
+        assert!(store.load(1).unwrap().is_none());
     }
 
     #[tokio::test]
     async fn sign_out_works_offline() {
         let fake = FakeInstance::builtin();
         fake.fail_next(CallKind::SignOut, InstanceError::Network("offline".into()));
-        let store = MemoryStore::default();
-        store.save(&stored()).unwrap();
+        let store: SharedCredentialStore = Arc::new(MemoryStore::default());
+        store.save(1, &stored()).unwrap();
 
-        sign_out(Some(&fake), &store).await.unwrap();
-        assert!(store.load().unwrap().is_none());
+        sign_out(Some(&fake), &store, 1).await.unwrap();
+        assert!(store.load(1).unwrap().is_none());
 
         // Nothing stored and no client: still fine.
-        sign_out(None, &store).await.unwrap();
+        sign_out(None, &store, 1).await.unwrap();
     }
 
     #[test]
@@ -957,14 +853,44 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SignInOutcome::SignedIn {
                 account: AccountSummary {
+                    id: 4,
                     kind: InstanceKind::PaperlessAi,
                     instance_url: URL.into(),
                     user_id: "1".into(),
-                    display_name: "Anna".into()
-                }
+                    display_name: "Anna".into(),
+                    name: "Anna".into()
+                },
+                added: true
             })
             .unwrap(),
-            json!({ "kind": "signedIn", "account": { "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" } })
+            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna", "name": "Anna" }, "added": true })
+        );
+    }
+
+    #[test]
+    fn account_list_serializes_for_the_frontend() {
+        let entry = AccountEntry {
+            account: AccountSummary {
+                id: 4,
+                kind: InstanceKind::PaperlessAi,
+                instance_url: URL.into(),
+                user_id: "1".into(),
+                display_name: "Anna".into(),
+                name: "Private".into(),
+            },
+            state: AccountState::SignedOut,
+            signed_in: false,
+        };
+        assert_eq!(
+            serde_json::to_value(entry).unwrap(),
+            json!({
+                "account": {
+                    "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1",
+                    "displayName": "Anna", "name": "Private"
+                },
+                "state": "signedOut",
+                "signedIn": false
+            })
         );
     }
 }

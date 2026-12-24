@@ -7,8 +7,12 @@
 //!   and the updater's (update check and install); other crates from `info` up.
 //! - Never logged: the API Key, passwords, two-factor codes and tickets, file contents (US-010).
 //!   Paths, Document ids, HTTP methods, paths and statuses are fine.
+//! - Work for one Account runs in [`for_account`], and each of its lines starts with
+//!   `Account <id>: `. A message logged there does not name the Account itself. A task spawned from
+//!   such work starts without the Account: spawn it with [`in_same_account`].
 
 use log::LevelFilter;
+use std::future::Future;
 use tauri::plugin::TauriPlugin;
 use tauri::Runtime;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
@@ -46,6 +50,34 @@ fn kept(target: &str, level: log::Level) -> bool {
     level <= limit
 }
 
+tokio::task_local! {
+    /// The id of the Account the current task works for.
+    static ACCOUNT: i64;
+}
+
+/// Runs `work` for the Account `id`: its log lines name the Account.
+pub async fn for_account<F: Future>(id: i64, work: F) -> F::Output {
+    ACCOUNT.scope(id, work).await
+}
+
+/// `work` for a new task that belongs to the Account of the current one, if there is any.
+pub fn in_same_account<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    let account = ACCOUNT.try_with(|id| *id).ok();
+    async move {
+        match account {
+            Some(id) => for_account(id, work).await,
+            None => work.await,
+        }
+    }
+}
+
+/// What a log line starts its message with: the Account the current task works for.
+fn account_prefix() -> String {
+    ACCOUNT
+        .try_with(|id| format!("Account {id}: "))
+        .unwrap_or_default()
+}
+
 /// The log plugin as the app registers it.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
     let mut targets = vec![Target::new(TargetKind::LogDir {
@@ -63,6 +95,22 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
         .max_file_size(MAX_FILE_SIZE)
         .rotation_strategy(RotationStrategy::KeepSome(KEPT_FILES))
         .timezone_strategy(TimezoneStrategy::UseLocal)
+        // After the time zone, which sets a format of its own: the same one without the Account.
+        .format(|out, message, record| {
+            let now = TimezoneStrategy::UseLocal.get_now();
+            out.finish(format_args!(
+                "[{}-{:02}-{:02}][{:02}:{:02}:{:02}][{}][{}] {}{message}",
+                now.year(),
+                u8::from(now.month()),
+                now.day(),
+                now.hour(),
+                now.minute(),
+                now.second(),
+                record.level(),
+                record.target(),
+                account_prefix(),
+            ))
+        })
         .build()
 }
 
@@ -88,7 +136,13 @@ pub mod capture {
             if !self.enabled(record.metadata()) {
                 return;
             }
-            let line = format!("{} {} {}", record.level(), record.target(), record.args());
+            let line = format!(
+                "{} {} {}{}",
+                record.level(),
+                record.target(),
+                super::account_prefix(),
+                record.args()
+            );
             lock().push(line);
         }
 
@@ -128,7 +182,6 @@ pub mod capture {
 mod tests {
     use super::capture;
     use crate::account::{self, Credentials, SignInOutcome};
-    use crate::credentials::MemoryStore;
     use crate::instance::{HttpInstanceClient, PaperlessAiClient, UploadStatus};
     use serde_json::json;
     use wiremock::matchers::{method, path};
@@ -167,6 +220,31 @@ mod tests {
         assert!(super::kept("reqwest::connect", Level::Info));
     }
 
+    #[tokio::test]
+    async fn only_lines_of_work_for_an_account_name_it() {
+        capture::install();
+        super::for_account(41, async {
+            log::info!("prefix-check direct");
+            tokio::spawn(super::in_same_account(async {
+                log::info!("prefix-check spawned");
+            }))
+            .await
+            .unwrap();
+        })
+        .await;
+        super::in_same_account(async { log::info!("prefix-check outside") }).await;
+
+        let target = module_path!();
+        assert_eq!(
+            capture::lines_with("prefix-check"),
+            [
+                format!("INFO {target} Account 41: prefix-check direct"),
+                format!("INFO {target} Account 41: prefix-check spawned"),
+                format!("INFO {target} prefix-check outside"),
+            ]
+        );
+    }
+
     /// The sign-in steps and an upload through the real HTTP client, as the app runs them. The
     /// upload is sent directly: the queue runner is tested against `FakeInstance` only.
     #[tokio::test]
@@ -184,10 +262,9 @@ mod tests {
             username: "anna",
             password: PASSWORD,
         };
-        let outcome =
-            account::sign_in(&client, &MemoryStore::default(), &url, "pc", password).await;
+        let outcome = account::sign_in(&client, &url, "pc", password).await;
         assert!(
-            matches!(outcome, SignInOutcome::TwoFactor { .. }),
+            matches!(outcome, Err(SignInOutcome::TwoFactor { .. })),
             "{outcome:?}"
         );
 
@@ -199,11 +276,8 @@ mod tests {
             ticket: TICKET,
             code: CODE,
         };
-        let outcome = account::sign_in(&client, &MemoryStore::default(), &url, "pc", code).await;
-        assert!(
-            matches!(outcome, SignInOutcome::SignedIn { .. }),
-            "{outcome:?}"
-        );
+        let outcome = account::sign_in(&client, &url, "pc", code).await;
+        assert!(outcome.is_ok(), "{outcome:?}");
         assert_eq!(client.api_key().as_deref(), Some(API_KEY));
 
         // A pasted API Key the Instance refuses, with a message.
@@ -215,10 +289,9 @@ mod tests {
             .mount(&instance)
             .await;
         let pasted = HttpInstanceClient::new(&url, Some(API_KEY.to_owned())).unwrap();
-        let outcome =
-            account::sign_in_with_api_key(&pasted, &MemoryStore::default(), &url, API_KEY).await;
+        let outcome = account::sign_in_with_api_key(&pasted, &url, API_KEY).await;
         assert!(
-            matches!(outcome, SignInOutcome::Failed { .. }),
+            matches!(outcome, Err(SignInOutcome::Failed { .. })),
             "{outcome:?}"
         );
 

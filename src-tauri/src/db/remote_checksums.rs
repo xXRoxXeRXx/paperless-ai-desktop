@@ -73,14 +73,6 @@ pub async fn find_document_by_sha256(
     .await
 }
 
-/// Empties the index, e.g. after a change of Account or Instance. Takes a pool or a transaction.
-pub async fn clear<'e>(executor: impl sqlx::SqliteExecutor<'e>) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM remote_checksums")
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
 /// Tests: the Document ids in the index, ascending.
 #[cfg(test)]
 pub async fn document_ids(pool: &SqlitePool) -> Vec<i64> {
@@ -219,17 +211,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(find_document_by_sha256(&pool, "x").await.unwrap(), Some(12));
-    }
-
-    #[tokio::test]
-    async fn clear_empties_the_index() {
-        let pool = test_pool().await;
-        upsert_many(&pool, &[entry(1, Some("a"), None)])
-            .await
-            .unwrap();
-        clear(&pool).await.unwrap();
-        assert!(all(&pool).await.is_empty());
-        assert_eq!(find_document_by_sha256(&pool, "a").await.unwrap(), None);
     }
 
     #[tokio::test]

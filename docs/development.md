@@ -11,7 +11,21 @@ What the code does not tell you. Setup and commands are in the [README](../READM
 - There is no Prettier. Keep the existing style of about 120 columns by hand.
 - After adding a dependency run `npm run licenses`, otherwise a test fails.
 - `cargo test` and `clippy --all-targets` also enable the features of the dev-dependencies. Run a plain `cargo clippy -- -D warnings` too.
-- Never edit a migration that has shipped: sqlx checks its checksum. Add a new one.
+- Never edit a migration that has shipped: sqlx checks its checksum. Add a new one, in the directory of its database (see below).
+
+## Local data
+
+The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` on Windows, `~/Library/Application Support/io.github.xxroxxerxx.paperless-ai-desktop` on macOS and `~/.local/share/io.github.xxroxxerxx.paperless-ai-desktop` on Linux. It holds two kinds of SQLite databases ([ADR-0006](adr/0006-one-database-file-per-account.md)):
+
+| File | Content | Migrations |
+|---|---|---|
+| `app.db` | The Account list and the app settings | `src-tauri/migrations/app/` |
+| `accounts/<id>.db` | Everything of one Account: Watched Folders, Local Files, Activity, remote checksums, pause state, Instance settings | `src-tauri/migrations/account/` |
+
+- The databases run in WAL mode: copy or delete a file together with its `-wal` and `-shm` files, and only while the app is closed.
+- At start the app deletes every `accounts/<id>.db` whose id is not in the Account list. Deleting `app.db` therefore loses all Accounts.
+- API Keys and API Tokens are in the OS keyring: service `paperless-ai-desktop`, entry `account-<id>`.
+- `paperless-ai-desktop.db` is from builds before several Accounts. Nothing reads or deletes it.
 
 ## Tests
 
@@ -22,7 +36,24 @@ What the code does not tell you. Setup and commands are in the [README](../READM
 
 ## The fake in the browser
 
-`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`.
+`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. These act on the Account that signed in last, at first Account 1; `forAccount(2).setSyncStatus("offline")` acts on another one. `unlockKeyring(account)` plays a keyring that was locked at start.
+
+The query of the page picks the Accounts it starts with; reloading starts them afresh:
+
+| Query | Accounts |
+|---|---|
+| none | All four of the table below |
+| `?accounts=one` | Only Account 1 |
+| `?accounts=none` | No Account: the connect screen |
+
+| Id | Name | Instance | User | State |
+|---|---|---|---|---|
+| 1 | Private | Paperless-AI, `paperless.example.com` | `anna` | Failed Synchronizations, one folder not available |
+| 2 | Company | Paperless-ngx, `ngx.example.com` | `ngx_demo_anna` | Synchronized |
+| 3 | Club | Paperless-AI, `club.example.org` | `bob` | Paused |
+| 4 | Archive | Paperless-ngx, `ngx2.example.com` | `ngx_demo_bob` | Signed out |
+
+Signing out keeps the Account in the sidebar; removing it forgets its state, so the same user is a new Account afterwards. Signing in as the same user on the same address adds nothing and continues with the state the Account had: "Add account" with `paperless.example.com` and `anna` shows the message for it. Any other sign-in adds an Account and asks for its Account Name, then offers to copy the Watched Folders of another one. Copying from an Account on the same address asks first, because both would synchronize the same files: add `paperless.example.com` with `pai_demo_bob` and copy from Account 1. "Add folder" always picks `/home/anna/Scans`; set another one with `setPickedFolder("/home/anna")`. "Sign in again" as another user asks what to do with that sign-in: on Account 4 with `ngx_demo_anna` it offers a new Account, and once that exists, to use it. The fake keeps each Account's state apart, and commands for an unknown id fail as in the backend.
 
 The address entered on the connect screen picks the Instance:
 
@@ -36,6 +67,7 @@ The address entered on the connect screen picks the Instance:
 | `away` (as `http://away.local`) | Paperless-AI whose status after sign-in is "HTTP refused" |
 | `old`, `setup`, `missing` | Paperless-AI too old, without an archive, not found |
 | `sso` | Paperless-AI without password sign-in |
+| `broken` | Paperless-AI whose Account database cannot be opened after sign-in |
 | anything else | Paperless-AI with the Built-in Archive |
 
 Sign-in:

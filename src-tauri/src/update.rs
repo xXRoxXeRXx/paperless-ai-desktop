@@ -10,7 +10,7 @@ use crate::sync::control::SyncControl;
 use sqlx::SqlitePool;
 use std::time::Duration;
 
-/// `app_settings` key: Synchronization was paused for an update and resumes after the restart.
+/// `settings` key: Synchronization was paused for an update and resumes after the restart.
 pub const RESUME_AFTER_UPDATE_SETTING: &str = "update.resume_after_restart";
 
 /// How long the install waits for running uploads before giving up.
@@ -91,8 +91,8 @@ mod tests {
     #[tokio::test]
     async fn a_running_sync_is_paused_for_the_update_and_resumes_after_the_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let path = db::database_path(dir.path());
-        let pool = db::open(&path).await.unwrap();
+        let path = db::account_database_path(dir.path(), 1);
+        let pool = db::open_account(&path).await.unwrap();
         let control = SyncControl::load(&pool).await.unwrap();
 
         prepare(&pool, &control, SHORT).await.unwrap();
@@ -101,7 +101,7 @@ mod tests {
         pool.close().await;
 
         // The installer restarts the app.
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         assert!(resume_after_restart(&pool).await.unwrap());
         let control = SyncControl::load(&pool).await.unwrap();
         assert!(!control.is_paused());

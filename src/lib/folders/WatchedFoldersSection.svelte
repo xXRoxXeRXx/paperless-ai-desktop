@@ -13,6 +13,7 @@
   import { instanceNameKey } from "../instance/instance-name";
   import type { InstanceKind, StateCounts } from "../tauri/desktop-adapter";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
+  import SharedFoldersDialog from "./SharedFoldersDialog.svelte";
   import type { WatchedFoldersController } from "./watched-folders-controller.svelte";
 
   let { controller, instanceKind }: { controller: WatchedFoldersController; instanceKind: InstanceKind } = $props();
@@ -220,6 +221,17 @@
     </ul>
   {/if}
 </section>
+
+{#if controller.sharedCandidate}
+  <SharedFoldersDialog
+    shared={controller.sharedCandidate.shared}
+    {instanceKind}
+    confirmLabel={$_("shared_folders_add")}
+    busy={controller.adding}
+    onConfirm={() => controller.confirmShared()}
+    onCancel={() => controller.cancelShared()}
+  />
+{/if}
 
 {#if controller.removalCandidate}
   <RemoveFolderDialog

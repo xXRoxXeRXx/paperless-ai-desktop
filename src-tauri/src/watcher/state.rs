@@ -53,6 +53,13 @@ impl WatcherState {
         self.stop_watching(path)
     }
 
+    /// Stops watching every folder. One that cannot be unwatched is given up.
+    pub fn unwatch_all(&mut self) {
+        for path in std::mem::take(&mut self.watched_paths) {
+            let _ = self.watcher.unwatch(&path);
+        }
+    }
+
     fn stop_watching(&mut self, path: &Path) -> notify::Result<()> {
         if !self.watched_paths.contains(path) {
             return Ok(());

@@ -3,6 +3,7 @@
 use super::model::VolumeEvent;
 use tokio::sync::mpsc::Sender;
 
+/// Reports until it is dropped.
 pub trait RemovableMediaMonitor: Send + Sync {
     /// Starts reporting: first the volumes mounted now, then arrivals and removals.
     fn start(&self, tx: Sender<VolumeEvent>) -> Result<(), String>;

@@ -18,6 +18,7 @@ use crate::db::folders::{self, WatchedFolder};
 use crate::db::local_files;
 use crate::file_types::{self, FileTypes};
 use crate::watched_folders::admission::{relative_path, Admission};
+use crate::watched_folders::availability::ChangeListener;
 use crate::watched_folders::cancel::{CancelToken, FolderCancellations};
 use crate::watched_folders::exclusions::ExclusionMatcher;
 use crate::watched_folders::scan_requests::ScanRequests;
@@ -34,6 +35,8 @@ const BATCH: usize = 500;
 pub struct ScanReport {
     /// Local Files found on disk.
     pub found: usize,
+    /// Local Files that are new or changed since the last scan.
+    pub changed: usize,
     /// Rows forgotten because their file is no longer a Local File on disk.
     pub forgotten: u64,
     /// Sub-folders (relative, `/`-separated) that could not be read; their rows were kept.
@@ -84,6 +87,8 @@ pub async fn scan_folder(
                 message: error.to_string(),
             })??;
 
+    let started = crate::db::now_ms();
+    let mut changed = 0;
     for batch in walk.files.chunks(BATCH) {
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
@@ -98,13 +103,12 @@ pub async fn scan_folder(
                 file.mtime,
             )
             .await;
-            if let Err(error) = recorded {
+            match recorded {
+                // A known, unchanged file keeps its row as it was.
+                Ok(row) => changed += usize::from(row.updated_at >= started),
                 // The folder row went away (foreign key) because the folder was removed.
-                return Err(if cancel.is_cancelled() {
-                    ScanError::Cancelled
-                } else {
-                    error.into()
-                });
+                Err(_) if cancel.is_cancelled() => return Err(ScanError::Cancelled),
+                Err(error) => return Err(error.into()),
             }
         }
         tx.commit().await?;
@@ -140,6 +144,7 @@ pub async fn scan_folder(
 
     Ok(ScanReport {
         found: walk.files.len(),
+        changed,
         forgotten,
         unreadable: walk.unreadable,
     })
@@ -169,13 +174,21 @@ pub async fn request_all(pool: &SqlitePool, scans: &ScanRequests) -> Result<(), 
     Ok(())
 }
 
-/// Runs for the life of the app: scans each folder [`ScanRequests`] names, one at a time.
-/// Requests that arrive during a scan are merged and served afterwards.
-pub async fn run(pool: SqlitePool, scans: ScanRequests, cancellations: FolderCancellations) {
+/// Runs until its Account stops: scans each folder [`ScanRequests`] names, one at a time.
+/// Requests that arrive during a scan are merged and served afterwards. `on_change` is called after a
+/// scan that forgot Local Files or found changed ones: Failed Synchronizations may be among them, and
+/// no run of the queue has to follow that would tell.
+pub async fn run(
+    pool: SqlitePool,
+    scans: ScanRequests,
+    cancellations: FolderCancellations,
+    on_change: ChangeListener,
+) {
     loop {
         scans.wait().await;
         for folder_id in scans.take() {
             match scan_folder_by_id(&pool, &cancellations, folder_id).await {
+                Ok(Some(report)) if report.forgotten > 0 || report.changed > 0 => on_change(),
                 Ok(_) | Err(ScanError::Cancelled) => {}
                 Err(error) => log::warn!("scan of watched folder {folder_id} failed: {error}"),
             }
@@ -262,6 +275,7 @@ mod tests {
     use crate::db::local_files::{LocalFile, LocalFileState};
     use crate::db::test_pool;
     use std::fs;
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     const OFF: FileTypes = FileTypes::PaperlessAi { office: false };
@@ -572,21 +586,34 @@ mod tests {
         let fixture = Fixture::new().await;
         fixture.write("a.pdf", b"x");
         let scans = ScanRequests::default();
+        let (changes, mut changed) = tokio::sync::mpsc::unbounded_channel();
         let runner = tokio::spawn(run(
             fixture.pool.clone(),
             scans.clone(),
             FolderCancellations::default(),
+            Arc::new(move || changes.send(()).unwrap()),
         ));
 
         request_all(&fixture.pool, &scans).await.unwrap();
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while fixture.rows().await.is_empty() {
-            assert!(tokio::time::Instant::now() < deadline, "no scan ran");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        runner.abort();
+        let next_change = Duration::from_secs(5);
+        tokio::time::timeout(next_change, changed.recv())
+            .await
+            .expect("a new file is reported");
         assert_eq!(fixture.paths().await, vec!["a.pdf"]);
+
+        // Later than the row's `updated_at`, so the next scan sees it as unchanged.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        request_all(&fixture.pool, &scans).await.unwrap();
+        let unchanged = tokio::time::timeout(Duration::from_millis(500), changed.recv()).await;
+        assert!(unchanged.is_err(), "nothing changed");
+
+        fs::remove_file(fixture.dir.path().join("a.pdf")).unwrap();
+        request_all(&fixture.pool, &scans).await.unwrap();
+        tokio::time::timeout(next_change, changed.recv())
+            .await
+            .expect("a forgotten file is reported");
+        assert!(fixture.rows().await.is_empty());
+        runner.abort();
     }
 
     #[tokio::test]

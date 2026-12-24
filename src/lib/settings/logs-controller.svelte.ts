@@ -3,7 +3,7 @@ import type { AppPort } from "../tauri/desktop-adapter";
 /** The desktop adapter ports LogsController uses. */
 export type LogsControllerPorts = Pick<AppPort, "openLogFolder">;
 
-/** Logs → the application log files on disk. */
+/** Info: the application log files on disk. */
 export class LogsController {
   folderFailed = $state(false);
 

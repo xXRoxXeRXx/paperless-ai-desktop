@@ -3,7 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { DEMO_ACTIVITY, DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "./fake-desktop-adapter";
+import { demoAccounts } from "./demo-accounts";
+import { FakeDesktopAdapter } from "./fake-desktop-adapter";
 
 /**
  * `builtin`: Built-in Archive. `paperless`: the Paperless-AI keeps its Documents in Paperless-ngx;
@@ -28,22 +29,34 @@ export type InstanceCheck =
   | { kind: "httpRefused" }
   | { kind: "notFound" };
 
-/** The signed-in Account (Rust `AccountSummary`). */
+/** An Account (Rust `AccountSummary`). */
 export interface Account {
+  /** The Account's id in the app; ids are never reused. */
+  id: number;
   kind: InstanceKind;
   instanceUrl: string;
   /** The user's id on the Instance, as text. */
   userId: string;
   /** The display name, or the username when the Account has none. */
   displayName: string;
+  /** The Account Name. */
+  name: string;
 }
 
-/** The Account the app starts with (Rust `AccountStatus`). */
-export type AccountStatus =
-  | { kind: "signedOut" }
-  | { kind: "signedIn"; account: Account }
-  /** Signed in, but the local Synchronization state belongs to another Account: ask to reset. */
-  | { kind: "accountChanged"; account: Account };
+/**
+ * Whether an Account can synchronize (Rust `AccountState`). `signedOut`: the keyring holds no
+ * credentials for it; its Watched Folders and history stay. `unavailable`: its database cannot be
+ * opened; the log says why.
+ */
+export type AccountState = "signedIn" | "signedOut" | "unavailable";
+
+/** One entry of the Account list (Rust `AccountEntry`). */
+export interface AccountEntry {
+  account: Account;
+  state: AccountState;
+  /** There are credentials for it; says so also for an `unavailable` Account. */
+  signedIn: boolean;
+}
 
 /** Why a sign-in step failed (Rust `SignInFailure`). */
 export type SignInFailure =
@@ -68,35 +81,43 @@ export type SignInFailure =
 
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
 export type SignInOutcome =
-  | { kind: "signedIn"; account: Account }
-  | { kind: "accountChanged"; account: Account }
+  /** `added`: the Account is new; otherwise its credentials were replaced. */
+  | { kind: "signedIn"; account: Account; added: boolean }
+  | { kind: "unavailable"; account: Account; added: boolean }
+  /**
+   * The user signed in to the Account `accountId` again, but as somebody else: nothing is changed
+   * until `acceptOtherUser` or `declineOtherUser`. `existing`: the Account that user already has.
+   */
+  | { kind: "otherUser"; displayName: string; existing: Account | null }
   | { kind: "twoFactor"; ticket: string }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
-export interface PasswordSignIn {
+interface SignInTarget {
   /** The normalised Instance address from `checkInstance`. */
   url: string;
+  /** The Account the user signs in to again; without it they add one. */
+  accountId?: number;
+}
+
+export interface PasswordSignIn extends SignInTarget {
   username: string;
   password: string;
   deviceName: string;
 }
 
-export interface CodeSignIn {
-  url: string;
+export interface CodeSignIn extends SignInTarget {
   /** The ticket from the `twoFactor` answer. */
   ticket: string;
   code: string;
   deviceName: string;
 }
 
-export interface ApiKeySignIn {
-  url: string;
+export interface ApiKeySignIn extends SignInTarget {
   /** A personal API Key, created in Paperless-AI under Settings → API keys. */
   apiKey: string;
 }
 
-export interface ApiTokenSignIn {
-  url: string;
+export interface ApiTokenSignIn extends SignInTarget {
   /** The API Auth Token from My Profile in Paperless-ngx. */
   apiToken: string;
 }
@@ -150,6 +171,19 @@ export type AddFolderRefusal =
 export type AddFolderOutcome =
   | { kind: "added"; folder: WatchedFolder }
   | { kind: "refused"; refusal: AddFolderRefusal };
+
+/**
+ * A folder about to be added whose files another Account of the same Instance synchronizes, too
+ * (Rust `SharedFolder`).
+ */
+export interface SharedFolder {
+  /** The folder about to be added. */
+  path: string;
+  /** The Account Name of the other Account. */
+  accountName: string;
+  /** Its Watched Folder that is the same as, lies inside or contains `path`. */
+  existingPath: string;
+}
 
 /**
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
@@ -303,8 +337,8 @@ export interface AccountPort {
   checkInstance(url: string): Promise<InstanceCheck>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
   getDefaultDeviceName(): Promise<string>;
-  /** The Account in the OS keyring and whether the local state belongs to it. */
-  getAccount(): Promise<AccountStatus>;
+  /** Every Account in the order they were added. */
+  listAccounts(): Promise<AccountEntry[]>;
   /** Signs in with username and password; saves the issued API Key on success. */
   signIn(request: PasswordSignIn): Promise<SignInOutcome>;
   /** The second step for Accounts with two-factor authentication. */
@@ -316,13 +350,33 @@ export interface AccountPort {
    * authenticated request. No password sign-in exists for Paperless-ngx.
    */
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome>;
+  /** After `otherUser`: adds that user as a new Account, or signs in to the one they already have. */
+  acceptOtherUser(): Promise<SignInOutcome>;
+  /** After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort). */
+  declineOtherUser(): Promise<void>;
   /**
-   * After `accountChanged`, the user confirmed: forget the Synchronization history of every
-   * Watched Folder and bind the state to the signed-in Account.
+   * Calls `handler` when the backend declined the user of `otherUser` on its own, because an update
+   * installs. Resolves to a function that stops it.
    */
-  resetSyncHistory(): Promise<Account>;
-  /** Revokes the API Key (best effort, works offline) and removes it from the keyring. */
-  signOut(): Promise<void>;
+  onOtherUserDeclined(handler: () => void): Promise<() => void>;
+  /**
+   * Signs the Account `accountId` out: revokes its API Key (best effort, works offline) and removes
+   * it from the keyring.
+   */
+  signOut(accountId: number): Promise<void>;
+  /**
+   * Signs the Account `accountId` out and forgets it with its Watched Folders and its
+   * Synchronization history. Local Files and Documents stay.
+   */
+  removeAccount(accountId: number): Promise<void>;
+  /** Changes the Account Name and answers the Account; an empty name becomes the display name. */
+  renameAccount(accountId: number, name: string): Promise<Account>;
+  /**
+   * Calls `handler` when `listAccounts` may answer something else: the keyring was locked at start
+   * and can be read now, or an Account was renamed, signed out or removed. Resolves to a function
+   * that stops it.
+   */
+  onAccountsChanged(handler: () => void): Promise<() => void>;
 }
 
 /** Watched Folders and their Exclusion Patterns. */
@@ -333,11 +387,24 @@ export interface WatchedFoldersPort {
   listWatchedFolders(): Promise<WatchedFolder[]>;
   /** Adds a Watched Folder; refused when it equals, lies inside or contains an existing one. */
   addWatchedFolder(path: string): Promise<AddFolderOutcome>;
+  /**
+   * Where other Accounts of the same Instance synchronize the files of `path` already: allowed, but
+   * the user is asked first. Empty for a folder `addWatchedFolder` refuses.
+   */
+  findSharedFolders(path: string): Promise<SharedFolder[]>;
+  /** `findSharedFolders` for the folders `copyWatchedFoldersFrom` would add. */
+  findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]>;
+  /**
+   * Adds the Watched Folders of the Account `sourceAccountId` with their Exclusion Patterns and
+   * starts to synchronize them. The two lists are independent afterwards.
+   */
+  copyWatchedFoldersFrom(sourceAccountId: number): Promise<void>;
   /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
   removeWatchedFolder(id: number): Promise<void>;
   /**
    * Calls `handler` whenever the backend changed a Watched Folder on its own (it became available
-   * or not available, or moved to another drive letter). Resolves to a function that stops it.
+   * or not available, or moved to another drive letter) or a scan changed its Local Files. Resolves
+   * to a function that stops it.
    */
   onWatchedFoldersChanged(handler: () => void): Promise<() => void>;
   /**
@@ -380,7 +447,10 @@ export interface UpdatesPort {
    * five minutes). Remembers whether it ran, so the restarted app resumes it.
    */
   prepareUpdate(): Promise<void>;
-  /** Downloads and installs the update found by the last `checkForUpdate`. */
+  /**
+   * Downloads and installs the update found by the last `checkForUpdate`. Once it is downloaded, the
+   * backend declines an open `otherUser`, since the install may end the app.
+   */
   installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void>;
   /** The update did not install: resumes Synchronization if `prepareUpdate` paused it. */
   abandonUpdate(): Promise<void>;
@@ -414,20 +484,22 @@ export interface PreferencesPort {
   setPreferences(preferences: Preferences): Promise<Preferences>;
 }
 
+/** What belongs to one Account. Ids of folders and files are unique only within it. */
+export type AccountPorts = WatchedFoldersPort & SyncPort & InstancePort & ActivityPort & ProblemsPort;
+
 /**
  * The only way the frontend reaches the backend: every port, as the Tauri and the fake adapter
- * each implement them. A controller takes only the ports it uses, so it runs in a plain browser
+ * each implement them. The ports of one Account come from `forAccount`, so a call that was started
+ * for an Account can never reach another one. A controller takes only the ports it uses, so it runs in a plain browser
  * (`npm run dev`) and in tests with the fake.
  */
 export type DesktopAdapter = AppPort &
   AccountPort &
-  WatchedFoldersPort &
-  SyncPort &
-  InstancePort &
   UpdatesPort &
-  ActivityPort &
-  ProblemsPort &
-  PreferencesPort;
+  PreferencesPort & {
+    /** The ports of the Account `accountId`. */
+    forAccount(accountId: number): AccountPorts;
+  };
 
 /** Talks to the Rust backend through Tauri commands. */
 export class TauriDesktopAdapter implements DesktopAdapter {
@@ -443,16 +515,28 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<string>("default_device_name");
   }
 
-  getAccount(): Promise<AccountStatus> {
-    return invoke<AccountStatus>("get_account");
+  listAccounts(): Promise<AccountEntry[]> {
+    return invoke<AccountEntry[]>("list_accounts");
   }
 
-  resetSyncHistory(): Promise<Account> {
-    return invoke<Account>("reset_sync_history");
+  signOut(accountId: number): Promise<void> {
+    return invoke<void>("sign_out", { accountId });
   }
 
-  signOut(): Promise<void> {
-    return invoke<void>("sign_out");
+  removeAccount(accountId: number): Promise<void> {
+    return invoke<void>("remove_account", { accountId });
+  }
+
+  renameAccount(accountId: number, name: string): Promise<Account> {
+    return invoke<Account>("rename_account", { accountId, name });
+  }
+
+  onAccountsChanged(handler: () => void): Promise<() => void> {
+    return listen("accounts-changed", () => handler());
+  }
+
+  forAccount(accountId: number): AccountPorts {
+    return new TauriAccountPorts(accountId);
   }
 
   signIn(request: PasswordSignIn): Promise<SignInOutcome> {
@@ -471,72 +555,16 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<SignInOutcome>("sign_in_with_api_token", { ...request });
   }
 
-  async pickFolder(title: string): Promise<string | null> {
-    const selected = await open({ directory: true, multiple: false, title });
-    return typeof selected === "string" ? selected : null;
+  acceptOtherUser(): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("accept_other_user");
   }
 
-  listWatchedFolders(): Promise<WatchedFolder[]> {
-    return invoke<WatchedFolder[]>("list_watched_folders");
+  declineOtherUser(): Promise<void> {
+    return invoke<void>("decline_other_user");
   }
 
-  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
-    try {
-      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { path }) };
-    } catch (error) {
-      // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
-      if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
-      throw error;
-    }
-  }
-
-  async removeWatchedFolder(id: number): Promise<void> {
-    await invoke<boolean>("remove_watched_folder", { id });
-  }
-  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
-    return listen("watched-folders-changed", () => handler());
-  }
-
-
-  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
-    try {
-      return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { folderId, patterns }) };
-    } catch (error) {
-      if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
-      throw error;
-    }
-  }
-
-  getSyncPaused(): Promise<boolean> {
-    return invoke<boolean>("get_sync_paused");
-  }
-
-  pauseSync(): Promise<void> {
-    return invoke<void>("pause_sync");
-  }
-
-  resumeSync(): Promise<void> {
-    return invoke<void>("resume_sync");
-  }
-
-  getSyncStatus(): Promise<SyncStatus> {
-    return invoke<SyncStatus>("get_sync_status");
-  }
-
-  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
-    return listen<SyncStatus>("sync-status", (event) => handler(event.payload));
-  }
-
-  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
-    return listen<SyncProgress>("sync-progress", (event) => handler(event.payload));
-  }
-
-  getInstanceInfo(): Promise<InstanceInfo> {
-    return invoke<InstanceInfo>("get_instance_info");
-  }
-
-  setTikaEnabled(enabled: boolean): Promise<void> {
-    return invoke<void>("set_tika_enabled", { enabled });
+  onOtherUserDeclined(handler: () => void): Promise<() => void> {
+    return listen("other-user-declined", () => handler());
   }
 
   openRepository(): Promise<void> {
@@ -561,12 +589,15 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   }
 
   async installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
-    if (!this.#pendingUpdate) throw new Error("no update to install: check for updates first");
-    await this.#pendingUpdate.downloadAndInstall((event) => {
+    const update = this.#pendingUpdate;
+    if (!update) throw new Error("no update to install: check for updates first");
+    await update.download((event) => {
       if (event.event === "Started") onEvent({ kind: "started", contentLength: event.data.contentLength ?? null });
       else if (event.event === "Progress") onEvent({ kind: "progress", chunkLength: event.data.chunkLength });
       else onEvent({ kind: "finished" });
     });
+    await invoke<void>("before_update_install");
+    await update.install();
   }
 
   abandonUpdate(): Promise<void> {
@@ -579,17 +610,123 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   #pendingUpdate: Update | null = null;
 
+  getPreferences(): Promise<Preferences> {
+    return invoke<Preferences>("get_preferences");
+  }
+
+  setPreferences(preferences: Preferences): Promise<Preferences> {
+    return invoke<Preferences>("set_preferences", { preferences });
+  }
+}
+
+/**
+ * The commands of one Account; each names it. The backend sends the events of every Account, with
+ * its id; only those of this Account reach the handlers.
+ */
+class TauriAccountPorts implements AccountPorts {
+  readonly #accountId: number;
+
+  constructor(accountId: number) {
+    this.#accountId = accountId;
+  }
+
+  #listen<Payload = object>(event: string, handler: (payload: Payload) => void): Promise<() => void> {
+    return listen<Payload & { accountId: number }>(event, ({ payload }) => {
+      if (payload.accountId === this.#accountId) handler(payload);
+    });
+  }
+
+  async pickFolder(title: string): Promise<string | null> {
+    const selected = await open({ directory: true, multiple: false, title });
+    return typeof selected === "string" ? selected : null;
+  }
+
+  listWatchedFolders(): Promise<WatchedFolder[]> {
+    return invoke<WatchedFolder[]>("list_watched_folders", { accountId: this.#accountId });
+  }
+
+  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
+    try {
+      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { accountId: this.#accountId, path }) };
+    } catch (error) {
+      // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
+      if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
+      throw error;
+    }
+  }
+
+  findSharedFolders(path: string): Promise<SharedFolder[]> {
+    return invoke<SharedFolder[]>("find_shared_folders", { accountId: this.#accountId, path });
+  }
+
+  findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]> {
+    return invoke<SharedFolder[]>("find_shared_folders_to_copy", { accountId: this.#accountId, sourceAccountId });
+  }
+
+  copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {
+    return invoke<void>("copy_watched_folders", { accountId: this.#accountId, sourceAccountId });
+  }
+
+  async removeWatchedFolder(id: number): Promise<void> {
+    await invoke<boolean>("remove_watched_folder", { accountId: this.#accountId, id });
+  }
+
+  onWatchedFoldersChanged(handler: () => void): Promise<() => void> {
+    return this.#listen("watched-folders-changed", () => handler());
+  }
+
+  async setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
+    try {
+      return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { accountId: this.#accountId, folderId, patterns }) };
+    } catch (error) {
+      if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
+      throw error;
+    }
+  }
+
+  getSyncPaused(): Promise<boolean> {
+    return invoke<boolean>("get_sync_paused", { accountId: this.#accountId });
+  }
+
+  pauseSync(): Promise<void> {
+    return invoke<void>("pause_sync", { accountId: this.#accountId });
+  }
+
+  resumeSync(): Promise<void> {
+    return invoke<void>("resume_sync", { accountId: this.#accountId });
+  }
+
+  getSyncStatus(): Promise<SyncStatus> {
+    return invoke<SyncStatus>("get_sync_status", { accountId: this.#accountId });
+  }
+
+  onSyncStatusChanged(handler: (status: SyncStatus) => void): Promise<() => void> {
+    return this.#listen<{ status: SyncStatus }>("sync-status", ({ status }) => handler(status));
+  }
+
+  onSyncProgress(handler: (progress: SyncProgress) => void): Promise<() => void> {
+    return this.#listen<{ progress: SyncProgress }>("sync-progress", ({ progress }) => handler(progress));
+  }
+
+  getInstanceInfo(): Promise<InstanceInfo> {
+    return invoke<InstanceInfo>("get_instance_info", { accountId: this.#accountId });
+  }
+
+  setTikaEnabled(enabled: boolean): Promise<void> {
+    return invoke<void>("set_tika_enabled", { accountId: this.#accountId, enabled });
+  }
+
   listFailedSynchronizations(): Promise<FailedSynchronization[]> {
-    return invoke<FailedSynchronization[]>("list_failed_synchronizations");
+    return invoke<FailedSynchronization[]>("list_failed_synchronizations", { accountId: this.#accountId });
   }
 
   retryFailedSynchronizations(ids?: number[]): Promise<number> {
-    return invoke<number>("retry_failed_synchronizations", { ids: ids ?? null });
+    return invoke<number>("retry_failed_synchronizations", { accountId: this.#accountId, ids: ids ?? null });
   }
 
   async revealLocalFile(id: number): Promise<RevealOutcome> {
     try {
-      await invoke<void>("reveal_local_file", { id });
+      await invoke<void>("reveal_local_file", { accountId: this.#accountId, id });
       return { kind: "shown" };
     } catch (error) {
       if (hasKind(error) && error.kind === "notFound") return { kind: "notFound" };
@@ -599,19 +736,11 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   }
 
   listActivity(): Promise<ActivityEntry[]> {
-    return invoke<ActivityEntry[]>("list_activity");
+    return invoke<ActivityEntry[]>("list_activity", { accountId: this.#accountId });
   }
 
   openDocument(documentId: number): Promise<void> {
-    return invoke<void>("open_document", { documentId });
-  }
-
-  getPreferences(): Promise<Preferences> {
-    return invoke<Preferences>("get_preferences");
-  }
-
-  setPreferences(preferences: Preferences): Promise<Preferences> {
-    return invoke<Preferences>("set_preferences", { preferences });
+    return invoke<void>("open_document", { accountId: this.#accountId, documentId });
   }
 }
 
@@ -631,12 +760,10 @@ export function createDesktopAdapter(target: object | undefined = globalThis.win
   if (isTauriRuntime(target)) return new TauriDesktopAdapter();
   const fake = new FakeDesktopAdapter({
     latencyMs: 400,
-    watchedFolders: DEMO_WATCHED_FOLDERS,
-    failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,
-    activity: DEMO_ACTIVITY,
+    accounts: demoAccounts(globalThis.location?.search),
   });
   // Lets the browser console (and UI checks) play backend events, e.g.
-  // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.emitSyncProgress({...})`.
+  // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.forAccount(2).emitSyncProgress({...})`.
   if (target) (target as { __desktopFake?: FakeDesktopAdapter }).__desktopFake = fake;
   return fake;
 }

@@ -4,7 +4,7 @@
 //! [`SyncStatusBoard`] (the state shown in the main window and tray) in step so no caller outside
 //! `sync/` has to coordinate them by hand.
 
-use super::control::{StartRefresh, SyncControl};
+use super::control::{SigningOut, StartRefresh, SyncControl};
 use super::progress::ProgressSink;
 use super::queue_runner::ServiceContext;
 use super::status::{StatusListener, SyncStatus, SyncStatusBoard};
@@ -15,7 +15,7 @@ use crate::watched_folders::cancel::FolderCancellations;
 use sqlx::SqlitePool;
 use std::time::Duration;
 
-/// How long a sign-out waits for the Local Files being worked on (an upload already sent) to finish.
+/// How long a sign-out, or stopping an Account, waits for the Local Files being worked on (an upload already sent) to finish.
 pub const SIGN_OUT_WAIT: Duration = Duration::from_secs(10);
 
 /// Facade over `SyncControl`, `SyncStatusBoard` and the database pool. Cheap to clone.
@@ -61,9 +61,11 @@ impl SyncEngine {
         }
     }
 
-    /// Builds the [`ServiceContext`] for [`super::queue_runner::run_service`].
+    /// Builds the [`ServiceContext`] for [`super::queue_runner::run_service`]. `app_pool` is the app
+    /// database.
     pub fn service_context(
         &self,
+        app_pool: SqlitePool,
         hasher: Hasher,
         cancellations: FolderCancellations,
         availability: FolderAvailability,
@@ -71,6 +73,7 @@ impl SyncEngine {
     ) -> ServiceContext {
         ServiceContext {
             pool: self.pool.clone(),
+            app_pool,
             hasher,
             cancellations,
             availability,
@@ -97,10 +100,11 @@ impl SyncEngine {
         self.status.get()
     }
 
-    /// Pauses Synchronization: stored first, then the in-memory flag; status becomes `Paused`.
+    /// Pauses Synchronization: stored first, then the in-memory flag. The status becomes `Paused`,
+    /// unless the user has to sign in first ([`SyncStatusBoard::set_paused`]).
     pub async fn pause(&self) -> Result<(), sqlx::Error> {
         self.control.pause(&self.pool).await?;
-        self.status.set(SyncStatus::Paused);
+        self.status.set_paused();
         Ok(())
     }
 
@@ -121,7 +125,7 @@ impl SyncEngine {
     pub async fn prepare_update_within(&self, wait: Duration) -> Result<(), UpdateError> {
         let result = update::prepare(&self.pool, &self.control, wait).await;
         if self.control.is_paused() {
-            self.status.set(SyncStatus::Paused);
+            self.status.set_paused();
         }
         result
     }
@@ -146,27 +150,53 @@ impl SyncEngine {
         cleared
     }
 
-    /// Signs out with `sign_out` (revoke, remove the credentials, drop the cached client) after
-    /// stopping the running Synchronization: no new file or call to the Instance starts once this
-    /// is called, and running files get [`SIGN_OUT_WAIT`] to finish first. No run starts until
-    /// `sign_out` is done. The state shown becomes neutral (Synchronized, or Paused).
-    pub async fn sign_out<T>(&self, sign_out: impl std::future::Future<Output = T>) -> T {
-        let signing_out = self.control.begin_sign_out();
-        if !self.control.wait_until_idle(SIGN_OUT_WAIT).await {
+    /// Removes (sign-out) or replaces (another sign-in) the credentials with `change` after stopping
+    /// the running Synchronization: no new file or call to the Instance starts with the old ones once
+    /// this is called, and running files get [`SIGN_OUT_WAIT`] to finish first. No run starts until
+    /// `change` is done. The state shown then becomes neutral (Synchronized, or Paused); when `change`
+    /// fails it stays, because it still describes the credentials that are stored.
+    pub async fn change_credentials<T, E>(
+        &self,
+        change: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let signing_out = self.stop_run().await;
+        let result = change.await;
+        // Before the guard is dropped: that wakes the runner, whose next run sets its own state.
+        if result.is_ok() {
+            self.status.set(if self.control.is_paused() {
+                SyncStatus::Paused
+            } else {
+                SyncStatus::Synchronized
+            });
+        }
+        drop(signing_out);
+        result
+    }
+
+    /// Stops the running Synchronization: no new file or call to the Instance starts from now on, and
+    /// running files get [`SIGN_OUT_WAIT`] to finish. No run starts until the returned guard is
+    /// dropped.
+    pub async fn stop_run(&self) -> SigningOut {
+        self.stop_run_within(SIGN_OUT_WAIT).await
+    }
+
+    /// Like [`Self::stop_run`], with a caller-chosen wait.
+    pub async fn stop_run_within(&self, wait: Duration) -> SigningOut {
+        let stopping = self.control.begin_sign_out();
+        if !self.control.wait_until_idle(wait).await {
             log::warn!(
-                "sign-out: {} Local File(s) still running after {} s",
+                "stopping Synchronization: {} Local File(s) still running after {} s",
                 self.control.running_files(),
-                SIGN_OUT_WAIT.as_secs()
+                wait.as_secs()
             );
         }
-        let result = sign_out.await;
-        drop(signing_out);
-        self.status.set(if self.control.is_paused() {
-            SyncStatus::Paused
-        } else {
-            SyncStatus::Synchronized
-        });
-        result
+        stopping
+    }
+
+    /// Plays a Local File being worked on, until the returned guard is dropped.
+    #[cfg(test)]
+    pub(crate) fn track_file(&self) -> super::control::RunningFile {
+        self.control.track_file()
     }
 
     /// Lets a waiting runner look for work now.
@@ -224,16 +254,16 @@ mod tests {
     #[tokio::test]
     async fn load_starts_paused_when_database_flag_is_set() {
         let dir = tempfile::tempdir().unwrap();
-        let path = db::database_path(dir.path());
+        let path = db::account_database_path(dir.path(), 1);
 
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         let engine = SyncEngine::load(pool.clone(), Arc::new(|_| {}))
             .await
             .unwrap();
         engine.pause().await.unwrap();
         pool.close().await;
 
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         let (listener, seen) = recording_listener();
         let engine = SyncEngine::load(pool.clone(), listener).await.unwrap();
         assert!(engine.is_paused());
@@ -257,6 +287,37 @@ mod tests {
         assert!(!engine.is_paused());
         assert_eq!(engine.status(), SyncStatus::Offline);
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pause_does_not_hide_that_the_user_has_to_sign_in() {
+        for blocked in [SyncStatus::SignInRequired, SyncStatus::CompanionMode] {
+            let pool = db::test_pool().await;
+            let control = SyncControl::load(&pool).await.unwrap();
+            let (listener, seen) = recording_listener();
+            let status = SyncStatusBoard::with_initial(blocked, listener);
+            let engine = SyncEngine::from_parts(pool, control, status);
+
+            engine.pause().await.unwrap();
+            assert!(engine.is_paused());
+            assert_eq!(engine.status(), blocked);
+            engine.resume().await.unwrap();
+            assert!(!engine.is_paused());
+            assert_eq!(engine.status(), blocked);
+
+            engine.prepare_update_within(SHORT).await.unwrap();
+            assert!(engine.is_paused());
+            assert_eq!(engine.status(), blocked);
+            assert!(engine.abandon_update().await.unwrap());
+            assert_eq!(engine.status(), blocked);
+            assert!(seen.lock().unwrap().is_empty());
+
+            // Signed in again, the pause holds and shows.
+            engine.pause().await.unwrap();
+            let changed: Result<(), &str> = engine.change_credentials(async { Ok(()) }).await;
+            changed.unwrap();
+            assert_eq!(engine.status(), SyncStatus::Paused);
+        }
     }
 
     #[tokio::test]
@@ -340,6 +401,45 @@ mod tests {
 
         // Calling again when already Synchronized is a no-op.
         assert!(!engine.after_sign_in());
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_change_of_the_credentials_makes_the_state_neutral() {
+        for before in [SyncStatus::SignInRequired, SyncStatus::Offline] {
+            let pool = db::test_pool().await;
+            let control = SyncControl::load(&pool).await.unwrap();
+            let (listener, seen) = recording_listener();
+            let status = SyncStatusBoard::with_initial(before, listener);
+            let engine = SyncEngine::from_parts(pool, control, status);
+
+            let failed: Result<(), &str> = engine.change_credentials(async { Err("locked") }).await;
+            assert!(failed.is_err());
+            assert_eq!(engine.status(), before);
+            assert!(seen.lock().unwrap().is_empty());
+
+            let changed: Result<(), &str> = engine.change_credentials(async { Ok(()) }).await;
+            assert!(changed.is_ok());
+            assert_eq!(engine.status(), SyncStatus::Synchronized);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_state_is_neutral_before_the_runner_may_start_again() {
+        let pool = db::test_pool().await;
+        let control = SyncControl::load(&pool).await.unwrap();
+        let blocked = Arc::new(Mutex::new(None));
+        let (seen, watched) = (blocked.clone(), control.clone());
+        let status = SyncStatusBoard::with_initial(
+            SyncStatus::SignInRequired,
+            Arc::new(move |_| *seen.lock().unwrap() = Some(watched.is_signing_out())),
+        );
+        let engine = SyncEngine::from_parts(pool, control.clone(), status);
+
+        let changed: Result<(), &str> = engine.change_credentials(async { Ok(()) }).await;
+
+        changed.unwrap();
+        assert_eq!(*blocked.lock().unwrap(), Some(true));
+        assert!(!control.is_signing_out());
     }
 
     #[tokio::test]

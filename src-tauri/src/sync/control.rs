@@ -78,7 +78,7 @@ struct Inner {
     signing_out: AtomicUsize,
 }
 
-/// A sign-out in progress, until dropped (see [`SyncControl::begin_sign_out`]).
+/// A sign-out in progress (or an Account being stopped), until dropped (see [`SyncControl::begin_sign_out`]).
 pub struct SigningOut {
     inner: Arc<Inner>,
 }
@@ -210,9 +210,9 @@ mod tests {
     #[tokio::test]
     async fn pause_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let path = db::database_path(dir.path());
+        let path = db::account_database_path(dir.path(), 1);
 
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         let control = SyncControl::load(&pool).await.unwrap();
         assert!(!control.is_paused());
         control.pause(&pool).await.unwrap();
@@ -220,14 +220,14 @@ mod tests {
         pool.close().await;
 
         // Restart: a new pool and a new control read the stored flag.
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         let control = SyncControl::load(&pool).await.unwrap();
         assert!(control.is_paused());
         assert!(sync_state::get(&pool).await.unwrap().paused);
 
         control.resume(&pool).await.unwrap();
         pool.close().await;
-        let pool = db::open(&path).await.unwrap();
+        let pool = db::open_account(&path).await.unwrap();
         assert!(!SyncControl::load(&pool).await.unwrap().is_paused());
         pool.close().await;
     }

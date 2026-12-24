@@ -84,7 +84,7 @@ pub async fn current(pool: &SqlitePool) -> FileTypes {
     }
 }
 
-/// The `app_settings` key of the Account setting "Tika is enabled in Paperless-ngx".
+/// The `settings` key of the Account setting "Tika is enabled in Paperless-ngx".
 pub const TIKA_SETTING: &str = "instance.ngx_tika_enabled";
 
 /// Whether the user said Tika is enabled in their Paperless-ngx. Off until set.
@@ -153,7 +153,7 @@ pub fn has_hidden_attribute(metadata: &Metadata) -> bool {
     }
 }
 
-/// The `app_settings` key holding the Instance's last known `archive.officeDocuments`.
+/// The `settings` key holding the Instance's last known `archive.officeDocuments`.
 pub const OFFICE_SETTING: &str = "instance.office_documents";
 
 /// Whether Office files are Local Files, as last read from the Instance. False until known.

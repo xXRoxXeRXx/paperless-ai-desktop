@@ -37,6 +37,9 @@ describe("FakeDesktopAdapter", () => {
     expect(normaliseUrl("  paperless.example.com/ ")).toBe("https://paperless.example.com");
     expect(normaliseUrl("http://nas:8080//")).toBe("http://nas:8080");
     expect(normaliseUrl("https://host/paperless/")).toBe("https://host/paperless");
+    expect(normaliseUrl("HTTP://NAS.local")).toBe("http://nas.local");
+    expect(normaliseUrl("https://Paperless.Example:443/Archive/")).toBe("https://paperless.example/Archive");
+    expect(normaliseUrl("http://host:443")).toBe("http://host:443");
   });
 
   it("signs in demo users, with a code for bob", async () => {
@@ -51,20 +54,28 @@ describe("FakeDesktopAdapter", () => {
     await expect(fake.signInWithCode({ ...base, ticket, code: EXPIRING_CODE })).resolves.toMatchObject({
       reason: "ticketExpired",
     });
-    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(fake.listAccounts()).resolves.toEqual([]);
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
-      kind: "signedIn", account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
+      kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna" },
+      added: true,
     });
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { displayName: "Anna" } });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedIn", account: { displayName: "Anna" } }]);
 
     await fake.signOut();
-    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedOut" }]);
     const other = await fake.signInWithApiKey({ url: base.url, apiKey: "pai_demo_bob" });
-    expect(other.kind).toBe("accountChanged");
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "accountChanged" });
-    // Anna's sign-in bound the history to her; the reset binds it to Bob.
-    await expect(fake.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn" });
+    expect(other.kind).toBe("signedIn");
+    await expect(fake.listAccounts()).resolves.toMatchObject([
+      { state: "signedOut", account: { userId: "1" } },
+      { state: "signedIn", account: { userId: "2" } },
+    ]);
+  });
+
+  it("answers unavailable for an Account whose database cannot be opened", async () => {
+    const fake = new FakeDesktopAdapter();
+    const outcome = await fake.signInWithApiKey({ url: "https://broken.example", apiKey: "pai_demo_anna" });
+    expect(outcome).toMatchObject({ kind: "unavailable", account: { userId: "1" } });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "unavailable", account: { userId: "1" } }]);
   });
 
   it("names the Paperless-ngx server behind each demo address", () => {
@@ -242,40 +253,65 @@ describe("TauriDesktopAdapter", () => {
   });
 
   it("listens for the backend's watched-folders-changed event", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     const unlisten = vi.fn();
     tauri.listen.mockResolvedValue(unlisten);
     const handler = vi.fn();
     await expect(adapter.onWatchedFoldersChanged(handler)).resolves.toBe(unlisten);
     expect(tauri.listen).toHaveBeenCalledWith("watched-folders-changed", expect.any(Function));
-    tauri.listen.mock.calls[0][1]({ event: "watched-folders-changed", id: 1, payload: null });
+    const send = tauri.listen.mock.calls[0][1];
+    send({ event: "watched-folders-changed", id: 1, payload: { accountId: 5 } });
+    expect(handler, "another Account's event").not.toHaveBeenCalled();
+    send({ event: "watched-folders-changed", id: 1, payload: { accountId: 4 } });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("listens for the backend's accounts-changed event", async () => {
+    tauri.listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+    await new TauriDesktopAdapter().onAccountsChanged(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("accounts-changed", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "accounts-changed", id: 1, payload: null });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("listens for the backend's other-user-declined event", async () => {
+    tauri.listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+    await new TauriDesktopAdapter().onOtherUserDeclined(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("other-user-declined", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "other-user-declined", id: 1, payload: null });
     expect(handler).toHaveBeenCalledOnce();
   });
 
   it("reads the sync status and listens for the sync-status event", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     tauri.invoke.mockResolvedValue("offline");
     await expect(adapter.getSyncStatus()).resolves.toBe("offline");
-    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_status");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_status", { accountId: 4 });
 
     const unlisten = vi.fn();
     tauri.listen.mockResolvedValue(unlisten);
     const handler = vi.fn();
     await expect(adapter.onSyncStatusChanged(handler)).resolves.toBe(unlisten);
     expect(tauri.listen).toHaveBeenCalledWith("sync-status", expect.any(Function));
-    tauri.listen.mock.calls[0][1]({ event: "sync-status", id: 1, payload: "signInRequired" });
-    expect(handler).toHaveBeenCalledWith("signInRequired");
+    const send = tauri.listen.mock.calls[0][1];
+    send({ event: "sync-status", id: 1, payload: { accountId: 5, status: "offline" } });
+    send({ event: "sync-status", id: 1, payload: { accountId: 4, status: "signInRequired" } });
+    expect(handler.mock.calls).toEqual([["signInRequired"]]);
   });
 
   it("listens for sync-progress", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     tauri.listen.mockResolvedValue(vi.fn());
     const handler = vi.fn();
     await adapter.onSyncProgress(handler);
     expect(tauri.listen).toHaveBeenCalledWith("sync-progress", expect.any(Function));
     const progress = { currentFile: "a.pdf", done: 1, total: 3, bytesPerSecond: 10 };
-    tauri.listen.mock.calls.at(-1)![1]({ event: "sync-progress", id: 2, payload: progress });
-    expect(handler).toHaveBeenCalledWith(progress);
+    const send = tauri.listen.mock.calls.at(-1)![1];
+    send({ event: "sync-progress", id: 2, payload: { accountId: 5, progress: { ...progress, done: 2 } } });
+    send({ event: "sync-progress", id: 2, payload: { accountId: 4, progress } });
+    expect(handler.mock.calls).toEqual([[progress]]);
   });
 
   it("checks, installs and restarts through the updater and process plugins", async () => {
@@ -285,17 +321,22 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.installUpdate(() => {})).rejects.toThrow("check for updates first");
 
     const close = vi.fn().mockResolvedValue(undefined);
-    const downloadAndInstall = vi.fn(async (onEvent: (event: unknown) => void) => {
+    const steps: string[] = [];
+    const download = vi.fn(async (onEvent: (event: unknown) => void) => {
       onEvent({ event: "Started", data: { contentLength: 10 } });
       onEvent({ event: "Progress", data: { chunkLength: 10 } });
       onEvent({ event: "Finished" });
+      steps.push("download");
     });
-    tauri.check.mockResolvedValueOnce({ version: "0.2.0", body: " Notes \n", date: undefined, downloadAndInstall, close });
+    const install = vi.fn(async () => void steps.push("install"));
+    tauri.invoke.mockImplementation(async (command: string) => void steps.push(command));
+    tauri.check.mockResolvedValueOnce({ version: "0.2.0", body: " Notes \n", date: undefined, download, install, close });
     await expect(adapter.checkForUpdate()).resolves.toEqual({ version: "0.2.0", notes: "Notes", date: null });
 
     const events: unknown[] = [];
     await adapter.installUpdate((event) => events.push(event));
     expect(events).toEqual([{ kind: "started", contentLength: 10 }, { kind: "progress", chunkLength: 10 }, { kind: "finished" }]);
+    expect(steps).toEqual(["download", "before_update_install", "install"]);
 
     tauri.check.mockResolvedValueOnce(null);
     await adapter.checkForUpdate();
@@ -313,15 +354,15 @@ describe("TauriDesktopAdapter", () => {
   it("reads the Instance info and opens the repository through commands", async () => {
     const adapter = new TauriDesktopAdapter();
     tauri.invoke.mockResolvedValue({ archiveMode: "paperless", version: "4.9.0" });
-    await expect(adapter.getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
-    expect(tauri.invoke).toHaveBeenCalledWith("get_instance_info");
+    await expect(adapter.forAccount(4).getInstanceInfo()).resolves.toEqual({ archiveMode: "paperless", version: "4.9.0" });
+    expect(tauri.invoke).toHaveBeenCalledWith("get_instance_info", { accountId: 4 });
 
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.openRepository();
     expect(tauri.invoke).toHaveBeenCalledWith("open_repository");
 
-    await adapter.setTikaEnabled(true);
-    expect(tauri.invoke).toHaveBeenCalledWith("set_tika_enabled", { enabled: true });
+    await adapter.forAccount(4).setTikaEnabled(true);
+    expect(tauri.invoke).toHaveBeenCalledWith("set_tika_enabled", { accountId: 4, enabled: true });
   });
 
   it("fake takes archive mode and version from the Instance at sign-in", async () => {
@@ -344,34 +385,34 @@ describe("TauriDesktopAdapter", () => {
     await expect(fake.signInWithApiToken({ url: "https://badhost.example", apiToken: "ngx_demo_anna" })).resolves.toEqual({
       kind: "failed", reason: "hostNotAllowed", message: "badhost.example",
     });
-    await expect(fake.getAccount()).resolves.toEqual({ kind: "signedOut" });
+    await expect(fake.listAccounts()).resolves.toEqual([]);
 
     await expect(fake.signInWithApiToken({ url: "ngx2.example/", apiToken: " ngx_demo_anna " })).resolves.toEqual({
       kind: "signedIn",
-      account: { kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster" },
+      account: { id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" },
+      added: true,
     });
     await expect(fake.getInstanceInfo()).resolves.toEqual({
       kind: "paperlessNgx", archiveMode: null, version: "2.16.3", tikaEnabled: false,
     });
-    // The history is bound to this Paperless-ngx Account: the same sign-in is not a different Account.
-    await expect(fake.getAccount()).resolves.toMatchObject({ kind: "signedIn", account: { kind: "paperlessNgx", userId: "3" } });
+    await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedIn", account: { kind: "paperlessNgx", userId: "3" } }]);
   });
 
   it("lists, retries and reveals Failed Synchronizations through commands", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     tauri.invoke.mockResolvedValue([]);
     await expect(adapter.listFailedSynchronizations()).resolves.toEqual([]);
-    expect(tauri.invoke).toHaveBeenCalledWith("list_failed_synchronizations");
+    expect(tauri.invoke).toHaveBeenCalledWith("list_failed_synchronizations", { accountId: 4 });
 
     tauri.invoke.mockResolvedValue(2);
     await expect(adapter.retryFailedSynchronizations()).resolves.toBe(2);
-    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { ids: null });
+    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { accountId: 4, ids: null });
     await adapter.retryFailedSynchronizations([7]);
-    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { ids: [7] });
+    expect(tauri.invoke).toHaveBeenCalledWith("retry_failed_synchronizations", { accountId: 4, ids: [7] });
 
     tauri.invoke.mockResolvedValue(undefined);
     await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "shown" });
-    expect(tauri.invoke).toHaveBeenCalledWith("reveal_local_file", { id: 7 });
+    expect(tauri.invoke).toHaveBeenCalledWith("reveal_local_file", { accountId: 4, id: 7 });
     tauri.invoke.mockRejectedValue({ kind: "notFound" });
     await expect(adapter.revealLocalFile(7)).resolves.toEqual({ kind: "notFound" });
     tauri.invoke.mockRejectedValue({ kind: "failed", message: "no file manager" });
@@ -389,28 +430,18 @@ describe("TauriDesktopAdapter", () => {
   });
 
   it("lists the Activity log and opens a Document through commands", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     tauri.invoke.mockResolvedValue([]);
     await expect(adapter.listActivity()).resolves.toEqual([]);
-    expect(tauri.invoke).toHaveBeenCalledWith("list_activity");
+    expect(tauri.invoke).toHaveBeenCalledWith("list_activity", { accountId: 4 });
 
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.openDocument(42);
-    expect(tauri.invoke).toHaveBeenCalledWith("open_document", { documentId: 42 });
-  });
-
-  it("fake clears the Activity log when the Synchronization history is reset", async () => {
-    const fake = new FakeDesktopAdapter({
-      account: { kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
-      activity: DEMO_ACTIVITY,
-    });
-    await expect(fake.listActivity()).resolves.toHaveLength(DEMO_ACTIVITY.length);
-    await fake.resetSyncHistory();
-    await expect(fake.listActivity()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("open_document", { accountId: 4, documentId: 42 });
   });
 
   it("opens the native folder picker for one folder", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     tauri.open.mockResolvedValue("C:\\Scans");
     await expect(adapter.pickFolder("Choose")).resolves.toBe("C:\\Scans");
     expect(tauri.open).toHaveBeenCalledWith({ directory: true, multiple: false, title: "Choose" });
@@ -419,15 +450,15 @@ describe("TauriDesktopAdapter", () => {
   });
 
   it("manages Watched Folders through their commands", async () => {
-    const adapter = new TauriDesktopAdapter();
+    const adapter = new TauriDesktopAdapter().forAccount(4);
     const folder = { id: 3, path: "/scans", exclusionPatterns: [], counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 }, available: true };
     tauri.invoke.mockResolvedValue([folder]);
     await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
-    expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders");
+    expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders", { accountId: 4 });
 
     tauri.invoke.mockResolvedValue(folder);
     await expect(adapter.addWatchedFolder("/scans")).resolves.toEqual({ kind: "added", folder });
-    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { path: "/scans" });
+    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { accountId: 4, path: "/scans" });
 
     const refusal = { kind: "containsWatchedFolder", path: "/", existingPath: "/scans" };
     tauri.invoke.mockRejectedValue(refusal);
@@ -436,14 +467,22 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.addWatchedFolder("/")).rejects.toBe("ipc broke");
 
     tauri.invoke.mockResolvedValue(true);
+    const shared = [{ path: "/scans", accountName: "Private", existingPath: "/" }];
+    tauri.invoke.mockResolvedValue(shared);
+    await expect(adapter.findSharedFolders("/scans")).resolves.toEqual(shared);
+    expect(tauri.invoke).toHaveBeenCalledWith("find_shared_folders", { accountId: 4, path: "/scans" });
+    await expect(adapter.findSharedFoldersToCopy(9)).resolves.toEqual(shared);
+    expect(tauri.invoke).toHaveBeenCalledWith("find_shared_folders_to_copy", { accountId: 4, sourceAccountId: 9 });
+    await adapter.copyWatchedFoldersFrom(9);
+    expect(tauri.invoke).toHaveBeenCalledWith("copy_watched_folders", { accountId: 4, sourceAccountId: 9 });
     await adapter.removeWatchedFolder(3);
-    expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { id: 3 });
+    expect(tauri.invoke).toHaveBeenCalledWith("remove_watched_folder", { accountId: 4, id: 3 });
 
     tauri.invoke.mockResolvedValue(["**/tmp/**"]);
     await expect(adapter.setExclusionPatterns(3, [" **/tmp/** "])).resolves.toEqual({
       kind: "saved", patterns: ["**/tmp/**"],
     });
-    expect(tauri.invoke).toHaveBeenCalledWith("set_exclusion_patterns", { folderId: 3, patterns: [" **/tmp/** "] });
+    expect(tauri.invoke).toHaveBeenCalledWith("set_exclusion_patterns", { accountId: 4, folderId: 3, patterns: [" **/tmp/** "] });
     tauri.invoke.mockRejectedValue({ kind: "negation", pattern: "!x" });
     await expect(adapter.setExclusionPatterns(3, ["!x"])).resolves.toEqual({
       kind: "refused", refusal: { kind: "negation", pattern: "!x" },
@@ -451,12 +490,12 @@ describe("TauriDesktopAdapter", () => {
 
     tauri.invoke.mockResolvedValue(true);
     await expect(adapter.getSyncPaused()).resolves.toBe(true);
-    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_paused");
+    expect(tauri.invoke).toHaveBeenCalledWith("get_sync_paused", { accountId: 4 });
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.pauseSync();
-    expect(tauri.invoke).toHaveBeenCalledWith("pause_sync");
+    expect(tauri.invoke).toHaveBeenCalledWith("pause_sync", { accountId: 4 });
     await adapter.resumeSync();
-    expect(tauri.invoke).toHaveBeenCalledWith("resume_sync");
+    expect(tauri.invoke).toHaveBeenCalledWith("resume_sync", { accountId: 4 });
   });
 
   it("reads the version through the get_app_version command", async () => {
@@ -492,17 +531,33 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
   });
 
-  it("reads the Account and the device name", async () => {
+  it("names the Account of a repeated sign-in and answers the question about another user", async () => {
     const adapter = new TauriDesktopAdapter();
-    tauri.invoke.mockResolvedValue({ kind: "signedOut" });
-    await expect(adapter.getAccount()).resolves.toEqual({ kind: "signedOut" });
-    expect(tauri.invoke).toHaveBeenCalledWith("get_account");
+    tauri.invoke.mockResolvedValue({ kind: "otherUser", displayName: "bob", existing: null });
+    await adapter.signInWithApiKey({ url: "https://x", accountId: 4, apiKey: "pai_k" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", accountId: 4, apiKey: "pai_k" });
+    await adapter.acceptOtherUser();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("accept_other_user");
+    await adapter.declineOtherUser();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("decline_other_user");
+  });
+
+  it("renames an Account", async () => {
+    tauri.invoke.mockResolvedValue({ id: 4, name: "Private" });
+    await expect(new TauriDesktopAdapter().renameAccount(4, "Private")).resolves.toMatchObject({ name: "Private" });
+    expect(tauri.invoke).toHaveBeenCalledWith("rename_account", { accountId: 4, name: "Private" });
+  });
+
+  it("lists the Accounts and reads the device name", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue([]);
+    await expect(adapter.listAccounts()).resolves.toEqual([]);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_accounts");
     tauri.invoke.mockResolvedValue(undefined);
-    await adapter.signOut();
-    expect(tauri.invoke).toHaveBeenCalledWith("sign_out");
-    tauri.invoke.mockResolvedValue({ kind: "paperlessAi", instanceUrl: "https://x", userId: "2", displayName: "bob" });
-    await expect(adapter.resetSyncHistory()).resolves.toMatchObject({ userId: "2" });
-    expect(tauri.invoke).toHaveBeenCalledWith("reset_sync_history");
+    await adapter.signOut(4);
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_out", { accountId: 4 });
+    await adapter.removeAccount(4);
+    expect(tauri.invoke).toHaveBeenCalledWith("remove_account", { accountId: 4 });
     tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");
     await expect(adapter.getDefaultDeviceName()).resolves.toBe("Paperless-AI Desktop (pc)");
     expect(tauri.invoke).toHaveBeenCalledWith("default_device_name");

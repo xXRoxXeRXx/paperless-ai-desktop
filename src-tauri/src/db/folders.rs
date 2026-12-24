@@ -92,6 +92,37 @@ pub async fn add_folder(
     Ok(result.last_insert_rowid())
 }
 
+/// Adds copies of `folders` with their Exclusion Patterns: all of them or none. They become Watched
+/// Folders of their own. Returns their ids.
+pub async fn add_copies(
+    pool: &SqlitePool,
+    folders: &[WatchedFolder],
+) -> Result<Vec<i64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let mut ids = Vec::with_capacity(folders.len());
+    for folder in folders {
+        let removable = folder.removable.as_ref();
+        let result = sqlx::query(
+            "INSERT INTO watched_folders (path, volume_id, relative_path, exclusion_patterns, added_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&folder.path)
+        .bind(removable.map(|location| location.volume_id.as_str()))
+        .bind(removable.map(|location| location.relative_path.as_str()))
+        .bind(patterns_json(&folder.exclusion_patterns))
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+        ids.push(result.last_insert_rowid());
+    }
+    tx.commit().await?;
+    Ok(ids)
+}
+
+fn patterns_json(patterns: &[String]) -> String {
+    serde_json::to_string(patterns).expect("a list of strings serializes")
+}
+
 /// All Watched Folders, oldest first.
 pub async fn get_folders(pool: &SqlitePool) -> Result<Vec<WatchedFolder>, sqlx::Error> {
     let rows = sqlx::query_as::<_, Row>(&format!(
@@ -132,9 +163,8 @@ pub async fn update_exclusion_patterns(
     id: i64,
     patterns: &[String],
 ) -> Result<bool, sqlx::Error> {
-    let json = serde_json::to_string(patterns).expect("a list of strings serializes");
     let result = sqlx::query("UPDATE watched_folders SET exclusion_patterns = ? WHERE id = ?")
-        .bind(json)
+        .bind(patterns_json(patterns))
         .bind(id)
         .execute(pool)
         .await?;

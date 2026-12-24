@@ -10,7 +10,7 @@ pub mod queue_runner;
 mod retry;
 mod status;
 
-pub use engine::SyncEngine;
+pub use engine::{SyncEngine, SIGN_OUT_WAIT};
 pub use status::{SyncStatus, SYNC_STATUS_EVENT};
 
 use decide::{decide, Action, Checksums};

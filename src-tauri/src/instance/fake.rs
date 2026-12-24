@@ -206,6 +206,8 @@ struct State {
     clock: i64,
     idempotent: HashMap<String, UploadResult>,
     page_size: usize,
+    /// Every call fails with a network error.
+    offline: bool,
     failures: HashMap<CallKind, VecDeque<InstanceError>>,
     upload_answers: VecDeque<UploadResult>,
     calls: Vec<Call>,
@@ -217,6 +219,8 @@ pub struct FakeInstance {
     upload_delay: Duration,
     /// How long an upload's answer takes after the Instance stored the file; zero by default.
     answer_delay: Duration,
+    /// How long `/api/session` takes; zero by default.
+    session_delay: Duration,
     /// Built-in Archive: the checksum lookup answers as if the remote checksum index had not been
     /// refreshed since the fake was made (nothing found).
     stale_checksum_index: bool,
@@ -258,12 +262,14 @@ impl FakeInstance {
                 clock: 0,
                 idempotent: HashMap::new(),
                 page_size: DEFAULT_PAGE_SIZE,
+                offline: false,
                 failures: HashMap::new(),
                 upload_answers: VecDeque::new(),
                 calls: Vec::new(),
             }),
             upload_delay: Duration::ZERO,
             answer_delay: Duration::ZERO,
+            session_delay: Duration::ZERO,
             stale_checksum_index: false,
             uploads_in_flight: AtomicUsize::new(0),
             most_uploads_in_flight: AtomicUsize::new(0),
@@ -417,6 +423,11 @@ impl FakeInstance {
             .push_back(error);
     }
 
+    /// From now on every call fails with a network error, or no longer does.
+    pub fn set_offline(&self, offline: bool) {
+        self.state().offline = offline;
+    }
+
     /// Every upload and Document Version upload takes `delay`, so tests can see how many run at
     /// once ([`Self::most_uploads_in_flight`]).
     pub fn with_upload_delay(mut self, delay: Duration) -> Self {
@@ -428,6 +439,12 @@ impl FakeInstance {
     /// which a client that dies has sent a file without learning the answer.
     pub fn with_answer_delay(mut self, delay: Duration) -> Self {
         self.answer_delay = delay;
+        self
+    }
+
+    /// `/api/session` answers only after `delay`.
+    pub fn with_session_delay(mut self, delay: Duration) -> Self {
+        self.session_delay = delay;
         self
     }
 
@@ -543,6 +560,9 @@ impl FakeInstance {
         let mut state = self.state();
         let kind = call.kind();
         state.calls.push(call);
+        if state.offline {
+            return Err(InstanceError::Network("offline".to_owned()));
+        }
         match state.failures.get_mut(&kind).and_then(VecDeque::pop_front) {
             Some(error) => Err(error),
             None => Ok(state),
@@ -800,6 +820,9 @@ fn failed(reason: String) -> UploadResult {
 #[async_trait]
 impl PaperlessAiClient for FakeInstance {
     async fn get_session(&self) -> Result<SessionInfo, InstanceError> {
+        if !self.session_delay.is_zero() {
+            tokio::time::sleep(self.session_delay).await;
+        }
         let state = self.begin(Call::GetSession)?;
         state.require_paperless_ai()?;
         Ok(SessionInfo {

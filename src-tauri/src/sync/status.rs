@@ -66,10 +66,30 @@ impl SyncStatusBoard {
             let mut current = self.lock();
             std::mem::replace(&mut *current, status)
         };
+        self.report(previous, status);
+    }
+
+    fn report(&self, previous: SyncStatus, status: SyncStatus) {
         if previous != status {
             log::info!("Synchronization state: {previous:?} -> {status:?}");
             (self.listener)(status);
         }
+    }
+
+    /// Synchronization was paused. "Sign-in required" and Companion Mode stay: resuming would not
+    /// help there, and the user has to see what does.
+    pub fn set_paused(&self) {
+        let previous = {
+            let mut current = self.lock();
+            if matches!(
+                *current,
+                SyncStatus::SignInRequired | SyncStatus::CompanionMode
+            ) {
+                return;
+            }
+            std::mem::replace(&mut *current, SyncStatus::Paused)
+        };
+        self.report(previous, SyncStatus::Paused);
     }
 
     /// After a sign-in: a pending "Sign-in required" (or a refused `http://` address or the start

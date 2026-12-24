@@ -1,6 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// The demo without Accounts: the fake is made when the adapter is imported.
+vi.hoisted(() => window.history.replaceState(null, "", "/?accounts=none"));
+
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { DEFAULT_PREFERENCES } from "#lib/settings/preferences.ts";
@@ -39,16 +43,105 @@ describe("app shell", () => {
     expect(document.documentElement.dataset.accent).toBe("blue");
   });
 
-  it("signs out from Settings and lands on the connect screen", async () => {
+  it("adds Accounts, switches between them and goes back from the sign-in", async () => {
+    fake.state.latencyMs = 0;
     await storePreferences({ language: "en" });
-    // Signed in with a demo API Key, as on the connect screen.
-    await fake.signInWithApiKey({ url: "https://paperless.example", apiKey: "pai_demo_anna" });
     render(Page);
-    await fireEvent.click(await screen.findByRole("button", { name: en.nav_settings }));
-    expect(await screen.findByTestId("settings-account-user")).toHaveTextContent("Anna");
-    await fireEvent.click(screen.getByTestId("settings-sign-out"));
-    expect(await screen.findByText(en.home_tagline, {}, { timeout: 3000 })).toBeInTheDocument();
-    expect(await fake.getAccount()).toEqual({ kind: "signedOut" });
-    expect(screen.queryByTestId("settings")).not.toBeInTheDocument();
+    const signIn = async (url: string, apiKey: string) => {
+      await fireEvent.input(await screen.findByLabelText(en.connect_url_label), { target: { value: url } });
+      await fireEvent.click(screen.getByRole("button", { name: en.connect_check }));
+      await screen.findByText(en.connect_connected_builtin);
+      await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+      await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: apiKey } });
+      await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    };
+    await screen.findByText(en.home_tagline);
+    expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
+    await signIn("paperless.example", "pai_demo_anna");
+    await fireEvent.click(await screen.findByRole("button", { name: en.setup_continue }));
+    expect(await screen.findByTestId("account-name")).toHaveTextContent("Anna");
+
+    await fireEvent.click(screen.getByTestId("account-add"));
+    const address = screen.getByLabelText(en.connect_url_label);
+    expect(address, "nothing of the last sign-in is left").toHaveValue("");
+    await fireEvent.input(address, { target: { value: "typed.example" } });
+    await fireEvent.click(screen.getByTestId("connect-cancel"));
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
+
+    await fireEvent.click(screen.getByTestId("account-add"));
+    expect(screen.getByLabelText(en.connect_url_label)).toHaveValue("");
+    await signIn("paperless.example", "pai_demo_bob");
+    const name = await screen.findByLabelText(en.setup_name_label);
+    await fireEvent.input(name, { target: { value: "Bob at home" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.setup_continue }));
+    await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent("Bob at home"));
+    expect(screen.getAllByTestId("account-tab")).toHaveLength(2);
+
+    await fireEvent.click(screen.getByTestId("account-add"));
+    await signIn("paperless.example", "pai_demo_anna");
+    expect(await screen.findByTestId("account-already-added")).toBeInTheDocument();
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
+    expect(screen.getAllByTestId("account-tab"), "nothing was added").toHaveLength(2);
+  });
+
+  it("starts on the first Account, asks for each under its id, and signs in again after a sign-out", async () => {
+    const forAccount = vi.spyOn(fake, "forAccount");
+    render(Page);
+    expect(await screen.findByTestId("account-name")).toHaveTextContent("Anna");
+    expect(forAccount.mock.calls).toEqual([[1], [2]]);
+    forAccount.mockRestore();
+
+    await fireEvent.click(screen.getByTestId("account-page-details"));
+    await fireEvent.click(screen.getByTestId("account-sign-out"));
+    await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
+    const address = screen.getByLabelText(en.connect_url_label);
+    expect(address).toHaveValue("https://paperless.example");
+    expect(address).toHaveAttribute("readonly");
+    await fireEvent.input(address, { target: { value: "https://other.example" } });
+    expect(await screen.findByText(en.connect_connected_builtin)).toBeInTheDocument();
+    expect(screen.getByText(/· https:\/\/paperless\.example$/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId("connect-cancel"));
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
+    expect(screen.getAllByTestId("account-tab"), "the Account stays").toHaveLength(2);
+
+    const signInAgain = async (apiKey: string) => {
+      await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+      await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: apiKey } });
+      await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    };
+    await fireEvent.click(screen.getByRole("button", { name: en.status_sign_in_again }));
+    await screen.findByText(en.connect_connected_builtin);
+    await signInAgain("pai_demo_bob");
+    const question = await screen.findByRole("alertdialog");
+    expect(question).toHaveTextContent("“Bob at home”");
+    await fireEvent.click(within(question).getByRole("button", { name: en.other_user_cancel }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await signInAgain("pai_demo_anna");
+    expect(await screen.findByTestId("account-name")).toHaveTextContent("Anna");
+    expect(screen.queryByRole("button", { name: en.status_sign_in_again })).toBeNull();
+    expect(screen.queryByTestId("account-already-added")).toBeNull();
+  });
+
+  it("opens the neighbour of a removed Account, and an empty connect screen after the last one", async () => {
+    render(Page);
+    for (const name of ["Anna", "Bob at home"]) {
+      await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent(name));
+      await fireEvent.click(screen.getByTestId("account-page-details"));
+      if (name === "Bob at home") {
+        // The sign-in just before must not leave its address in the connect screen.
+        await fireEvent.click(screen.getByTestId("account-sign-out"));
+        await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
+        await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+        await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_bob" } });
+        await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+        await fireEvent.click(await screen.findByTestId("account-page-details"));
+      }
+      await fireEvent.click(screen.getByTestId("account-remove"));
+      await fireEvent.click(screen.getByTestId("account-remove-confirm"));
+    }
+    const address = await screen.findByLabelText(en.connect_url_label);
+    expect(address).toHaveValue("");
+    expect(address).not.toHaveAttribute("readonly");
+    expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
   });
 });

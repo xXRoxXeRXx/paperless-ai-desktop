@@ -1,11 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { createRawSnippet } from "svelte";
 import { locale } from "svelte-i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import AccountChangeDialog from "#lib/app/AccountChangeDialog.svelte";
 import FolderDialog from "#lib/folders/RemoveFolderDialog.svelte";
 import en from "#lib/i18n/en.json";
-import SignOutDialog from "#lib/settings/SignOutDialog.svelte";
+import RemoveAccountDialog from "#lib/accounts/RemoveAccountDialog.svelte";
+import SignOutDialog from "#lib/accounts/SignOutDialog.svelte";
 import { DEMO_WATCHED_FOLDERS, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import UpdateDialog from "#lib/update/UpdateDialog.svelte";
 import { UpdateController } from "../update/update-controller.svelte";
@@ -37,6 +37,14 @@ describe("Modal", () => {
     expect(screen.getByTestId("modal-backdrop")).toHaveClass("bg-backdrop");
   });
 
+  it("opens as a native modal, which keeps focus and clicks off the page behind it", () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    renderModal();
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(showModal.mock.contexts[0]).toBe(screen.getByRole("dialog"));
+    showModal.mockRestore();
+  });
+
   it("focuses the safe answer, not the first button", () => {
     renderModal();
     expect(screen.getByRole("button", { name: "Keep" })).toHaveFocus();
@@ -49,10 +57,34 @@ describe("Modal", () => {
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(onCancel).toHaveBeenCalledOnce();
 
-    document.body.innerHTML = "";
+    cleanup();
     const busyCancel = renderModal({ busy: true });
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(busyCancel).not.toHaveBeenCalled();
+  });
+});
+
+describe("Modal over another one", () => {
+  it("lets Escape cancel only the dialog on top, one at a time", async () => {
+    const below = renderModal();
+    const onTop = vi.fn();
+    const label = html("<span>Update</span>");
+    const top = render(Modal, { title: label, footer: label, onCancel: onTop });
+    // Closes at once, as a dialog can between two listeners of one key press.
+    onTop.mockImplementation(() => top.unmount());
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(onTop).toHaveBeenCalledOnce();
+    expect(below).not.toHaveBeenCalled();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(below).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Escape from the one below while the one on top is busy", async () => {
+    const below = renderModal();
+    const onTop = renderModal({ busy: true });
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(onTop).not.toHaveBeenCalled();
+    expect(below).not.toHaveBeenCalled();
   });
 });
 
@@ -64,16 +96,17 @@ describe("the dialogs built on Modal", () => {
   /** Renders a dialog; `cancelled()` says whether it was cancelled. */
   type Opened = { cancelled: () => boolean; role: "dialog" | "alertdialog"; title: string; safe: string };
   const dialogs: Record<string, (busy: boolean) => Promise<Opened>> = {
-    AccountChangeDialog: async (busy) => {
-      const onCancel = vi.fn();
-      const account = { kind: "paperlessAi" as const, instanceUrl: "https://a.example", userId: "2", displayName: "bob" };
-      render(AccountChangeDialog, { account, busy, failed: false, onConfirm: vi.fn(), onCancel });
-      return { cancelled: () => onCancel.mock.calls.length > 0, role: "alertdialog", title: en.account_change_title, safe: en.account_change_cancel };
-    },
     RemoveFolderDialog: async (busy) => {
       const onCancel = vi.fn();
       render(FolderDialog, { folder: DEMO_WATCHED_FOLDERS[0], instance: "Paperless-ngx", busy, onConfirm: vi.fn(), onCancel });
       return { cancelled: () => onCancel.mock.calls.length > 0, role: "alertdialog", title: en.folders_remove_title, safe: en.folders_remove_cancel };
+    },
+    RemoveAccountDialog: async (busy) => {
+      const onCancel = vi.fn();
+      const account = { id: 1, kind: "paperlessAi", instanceUrl: "https://a.example", userId: "1", displayName: "Anna", name: "Private" } as const;
+      render(RemoveAccountDialog, { account, busy, onConfirm: vi.fn(), onCancel });
+      const title = en.remove_account_title.replace("{name}", "Private");
+      return { cancelled: () => onCancel.mock.calls.length > 0, role: "alertdialog", title, safe: en.remove_account_cancel };
     },
     SignOutDialog: async () => {
       const onCancel = vi.fn();
@@ -102,7 +135,7 @@ describe("the dialogs built on Modal", () => {
     });
   }
 
-  for (const name of ["AccountChangeDialog", "RemoveFolderDialog", "UpdateDialog"]) {
+  for (const name of ["RemoveFolderDialog", "RemoveAccountDialog", "UpdateDialog"]) {
     it(`${name}: Escape does nothing while busy`, async () => {
       const dialog = await dialogs[name](true);
       await fireEvent.keyDown(window, { key: "Escape" });

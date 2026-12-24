@@ -165,9 +165,9 @@ impl RemoteIndex {
         Ok(Some(outcome))
     }
 
-    /// Runs for the life of the app: checks every [`REFRESH_INTERVAL`] and refreshes the index when
+    /// Runs until its Account stops: checks every [`REFRESH_INTERVAL`] and refreshes the index when
     /// the last refresh (periodic or before a full scan) is that old. `client_for` answers the
-    /// client of the signed-in, bound Account, or `None` (signed out, Account not decided yet).
+    /// client of the Account, or `None` (signed out).
     pub async fn run_periodic<F, Fut>(self, pool: SqlitePool, client_for: F)
     where
         F: Fn() -> Fut,
@@ -311,6 +311,14 @@ impl PaperlessAiInstance {
 impl InstanceClient for PaperlessAiInstance {
     fn capabilities(&self) -> Capabilities {
         Capabilities::BUILTIN_ARCHIVE
+    }
+
+    /// Asks only while the archive mode is not known yet; else it is read at each start.
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        if instance_settings::archive_mode_unknown(&self.index).await {
+            instance_settings::try_refresh(&self.index, self.api.as_ref()).await?;
+        }
+        Ok(self.capabilities())
     }
 
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
