@@ -15,6 +15,7 @@
 
 use crate::db::folders::WatchedFolder;
 use crate::db::local_files::{self, LocalFileState};
+use crate::db::settings::{self, SettingsError};
 use crate::db::{folders, to_ms};
 use crate::file_types::{self, FileTypes};
 use crate::watched_folders::admission::Admission;
@@ -42,6 +43,59 @@ pub fn paths_to_send<S: AsRef<OsStr>>(args: &[S], directory: &Path) -> Vec<Strin
         .skip(1)
         .map(|path| directory.join(path).to_string_lossy().into_owned())
         .collect()
+}
+
+/// `settings` key of the app database: the paths after [`SEND_ARGUMENT`] of the copy that installs an
+/// update.
+const SENT_BEFORE_UPDATE_SETTING: &str = "update.sent_before_restart";
+
+/// The paths after [`SEND_ARGUMENT`] as they were passed.
+fn paths_as_passed<S: AsRef<OsStr>>(args: &[S]) -> Vec<String> {
+    paths_to_send(args, Path::new(""))
+}
+
+/// Before an update installs: the updater restarts the app with the arguments of this copy, whose
+/// files were taken long ago. Remembers them for [`paths_at_start`].
+pub async fn remember_before_update<S: AsRef<OsStr>>(
+    pool: &SqlitePool,
+    args: &[S],
+) -> Result<(), SettingsError> {
+    match paths_as_passed(args) {
+        paths if paths.is_empty() => forget_update(pool).await,
+        paths => settings::set(pool, SENT_BEFORE_UPDATE_SETTING, &paths).await,
+    }
+}
+
+/// The update did not install: the next start is one by the user.
+pub async fn forget_update(pool: &SqlitePool) -> Result<(), SettingsError> {
+    settings::delete(pool, SENT_BEFORE_UPDATE_SETTING).await?;
+    Ok(())
+}
+
+/// The files the user sent by starting the app; none when an update restarted it with the arguments
+/// of the copy before.
+pub async fn paths_at_start<S: AsRef<OsStr>>(
+    pool: &SqlitePool,
+    args: &[S],
+    directory: &Path,
+) -> Vec<String> {
+    let before = settings::get::<Vec<String>>(pool, SENT_BEFORE_UPDATE_SETTING)
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("cannot read the files sent before the update: {error}");
+            None
+        });
+    if let Some(before) = before {
+        if let Err(error) = forget_update(pool).await {
+            log::warn!("cannot forget the files sent before the update: {error}");
+        }
+        // The user can also have sent other files after an install that did not restart the app.
+        if before == paths_as_passed(args) {
+            log::info!("restarted by an update: its files were sent before");
+            return Vec::new();
+        }
+    }
+    paths_to_send(args, directory)
 }
 
 /// The paths the app was started with, until the window takes them. Tauri state.
@@ -326,6 +380,33 @@ mod tests {
         ] {
             assert!(paths_to_send(args, directory.path()).is_empty(), "{args:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_restart_by_an_update_does_not_send_the_files_again() {
+        let pool = crate::db::test_app_pool().await;
+        let directory = tempfile::tempdir().unwrap();
+        let start = |args: &'static [&'static str]| paths_at_start(&pool, args, directory.path());
+        let sent = &["app", "--send", "a.pdf"][..];
+
+        assert_eq!(start(sent).await.len(), 1);
+        remember_before_update(&pool, sent).await.unwrap();
+        assert!(start(sent).await.is_empty());
+        // Only once: the same file sent later is meant.
+        assert_eq!(start(sent).await.len(), 1);
+
+        // Another file, after an install that did not restart the app.
+        remember_before_update(&pool, sent).await.unwrap();
+        assert_eq!(start(&["app", "--send", "b.pdf"]).await.len(), 1);
+
+        // The update did not install.
+        remember_before_update(&pool, sent).await.unwrap();
+        forget_update(&pool).await.unwrap();
+        assert_eq!(start(sent).await.len(), 1);
+
+        // Started without files.
+        remember_before_update(&pool, &["app"]).await.unwrap();
+        assert_eq!(start(sent).await.len(), 1);
     }
 
     #[test]

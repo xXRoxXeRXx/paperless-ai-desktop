@@ -243,11 +243,17 @@ pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
 }
 
 /// The update is downloaded and installs next, which may end the app at once: declines a held sign-in
-/// and waits for the Instance to revoke its API Key.
+/// and waits for the Instance to revoke its API Key. The restarted app must not send the files this
+/// copy was started with a second time.
 #[tauri::command]
 pub async fn before_update_install(app: AppHandle) {
     let accounts = app.state::<Accounts>().inner().clone();
     accounts.decline_before_exit().await;
+    let args = std::env::args_os().collect::<Vec<_>>();
+    let app_pool = app.state::<AppDatabase>().0.clone();
+    if let Err(error) = sent_files::remember_before_update(&app_pool, &args).await {
+        log::warn!("update: cannot remember the files sent at start: {error}");
+    }
     // The install can still fail; then nothing is left to answer the question with.
     let _ = app.emit(OTHER_USER_DECLINED, ());
 }
@@ -255,6 +261,10 @@ pub async fn before_update_install(app: AppHandle) {
 /// The update did not install: resumes the Accounts `prepare_update` paused.
 #[tauri::command]
 pub async fn abandon_update(app: AppHandle) -> Result<(), String> {
+    let app_pool = app.state::<AppDatabase>().0.clone();
+    if let Err(error) = sent_files::forget_update(&app_pool).await {
+        log::warn!("update: cannot forget the files sent at start: {error}");
+    }
     let accounts = app.state::<Accounts>().inner().clone();
     accounts
         .abandon_update()

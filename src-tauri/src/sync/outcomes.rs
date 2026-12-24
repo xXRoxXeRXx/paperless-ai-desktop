@@ -12,7 +12,7 @@
 //! The queue runner calls [`poll_due`] on each run, so pausing Synchronization stops polling too.
 //! The tasks are stored on the rows, so a restart resumes polling for every one of them.
 
-use super::process::{failure_of, linked_document, record_activity, record_outcome};
+use super::process::{record_activity, record_outcome};
 use super::retry::Interruption;
 use super::Processed;
 use crate::db::{local_files, local_files::AwaitedUpload};
@@ -75,18 +75,14 @@ pub async fn poll_due(
                 still_waiting(pool, &upload, now, &mut polled).await?;
             }
             Ok(result) => {
-                let processed = if upload.sha256.as_deref() == Some(upload.task_sha256.as_str()) {
-                    record_outcome(
-                        pool,
-                        upload.id,
-                        &upload.task_sha256,
-                        result,
-                        upload.task_version_of,
-                    )
-                    .await?
-                } else {
-                    settle_changed(pool, &upload, result).await?
-                };
+                let processed = record_outcome(
+                    pool,
+                    upload.id,
+                    &upload.task_sha256,
+                    result,
+                    upload.task_version_of,
+                )
+                .await?;
                 log_outcome(&upload, &processed);
                 record_activity(
                     pool,
@@ -137,15 +133,17 @@ async fn still_waiting(
         upload.task_id,
         GIVE_UP_AFTER.as_secs() / 3600
     );
-    if upload.sha256.as_deref() != Some(upload.task_sha256.as_str()) {
+    let Some(mut tx) = local_files::lock_if_unchanged(pool, upload.id, &upload.task_sha256).await?
+    else {
         log::info!(
             "{}: changed since that upload, its new content goes back into the queue",
             upload.relative_path
         );
         return local_files::abandon_task_of_changed(pool, upload.id).await;
-    }
+    };
     let reason = FailureReason::code(FailureCode::NoOutcome);
-    local_files::mark_failed(pool, upload.id, &reason).await?;
+    local_files::mark_failed(&mut *tx, upload.id, &reason).await?;
+    tx.commit().await?;
     let processed = Processed::Failed { reason };
     record_activity(
         pool,
@@ -157,49 +155,6 @@ async fn still_waiting(
     .await?;
     polled.outcomes.push(processed);
     Ok(())
-}
-
-/// The outcome of an upload whose Local File changed meanwhile: what reached Paperless-ngx is
-/// recorded (so a new content becomes a Document Version of it), and the file goes back into the
-/// queue for its new content.
-async fn settle_changed(
-    pool: &SqlitePool,
-    upload: &AwaitedUpload,
-    result: crate::instance::UploadResult,
-) -> Result<Processed, sqlx::Error> {
-    let document_id = linked_document(&result, upload.task_version_of);
-    let (linked, uploaded, processed) = match result.status {
-        UploadStatus::Rejected | UploadStatus::Failed => (
-            None,
-            None,
-            Processed::Failed {
-                reason: failure_of(&result),
-            },
-        ),
-        UploadStatus::Duplicate if document_id.is_some() => (
-            document_id,
-            Some(upload.task_sha256.as_str()),
-            Processed::Duplicate {
-                document_id: document_id.unwrap_or_default(),
-                uploaded: true,
-                duplicate_copy: result.duplicate_copy,
-            },
-        ),
-        _ => (
-            document_id,
-            Some(upload.task_sha256.as_str()),
-            Processed::Synchronized { document_id },
-        ),
-    };
-    local_files::settle_outcome_of_changed(
-        pool,
-        upload.id,
-        linked,
-        uploaded,
-        result.duplicate_copy,
-    )
-    .await?;
-    Ok(processed)
 }
 
 fn log_outcome(upload: &AwaitedUpload, processed: &Processed) {

@@ -1668,6 +1668,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sent_file_sent_again_during_its_upload_is_uploaded_with_its_new_content() {
+        let refused = UploadResult {
+            status: crate::instance::UploadStatus::Rejected,
+            document_id: None,
+            document_ids: Vec::new(),
+            duplicate_copy: None,
+            reason: None,
+            failure_code: None,
+        };
+        for first_answer in [None, Some(refused)] {
+            let refused = first_answer.is_some();
+            let fake = FakeInstance::builtin().with_answer_delay(Duration::from_millis(300));
+            if let Some(answer) = first_answer {
+                fake.answer_next_upload(answer);
+            }
+            let fixture = Fixture::new(fake).await;
+            let elsewhere = tempfile::tempdir().unwrap();
+            fixture.send(elsewhere.path(), "scan.pdf", b"draft").await;
+
+            let context = fixture.context();
+            let (outcome, ()) = tokio::join!(run_until_idle(&context), async {
+                while fixture.fake.call_count(CallKind::Upload) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                fixture
+                    .send(elsewhere.path(), "scan.pdf", b"the final text")
+                    .await;
+            });
+            outcome.unwrap();
+
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+            let stored: Vec<_> = fixture
+                .fake
+                .documents()
+                .into_iter()
+                .filter_map(|document| document.sha256)
+                .collect();
+            assert!(stored.contains(&sha256_hex(b"the final text")));
+            assert_eq!(stored.contains(&sha256_hex(b"draft")), !refused);
+            let failed = crate::problems::list(&fixture.pool).await.unwrap();
+            assert!(failed.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn a_sent_file_that_changes_before_its_upload_is_sent_as_it_is_now() {
         let fixture = Fixture::new(FakeInstance::builtin()).await;
         let elsewhere = tempfile::tempdir().unwrap();

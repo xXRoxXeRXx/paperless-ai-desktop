@@ -8,6 +8,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardURLReadingFileURLsOnlyKey};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 type OnFiles = Box<dyn Fn(Vec<String>)>;
@@ -41,7 +42,8 @@ impl ServicesProvider {
     }
 }
 
-/// Calls `on_files` on the main thread with the paths of the files the user sends from the Finder.
+/// Calls `on_files` on the main thread with the paths of the files the user sends from the Finder,
+/// as macOS spells them (see [`as_on_disk`]).
 /// macOS delivers the files the app was started for once its launch has finished, so this belongs
 /// into the setup.
 pub fn register(on_files: impl Fn(Vec<String>) + 'static) {
@@ -54,7 +56,7 @@ pub fn register(on_files: impl Fn(Vec<String>) + 'static) {
     unsafe { NSApplication::sharedApplication(main_thread).setServicesProvider(Some(&provider)) };
 }
 
-/// The paths of the files on the pasteboard, spelled as on disk.
+/// The paths of the files on the pasteboard.
 fn paths_on(pasteboard: &NSPasteboard) -> Vec<String> {
     let classes = NSArray::<AnyClass>::from_slice(&[NSURL::class()]);
     let files_only = NSNumber::new_bool(true);
@@ -68,52 +70,67 @@ fn paths_on(pasteboard: &NSPasteboard) -> Vec<String> {
     urls.iter()
         .flat_map(|urls| urls.iter())
         .filter_map(|url| url.downcast::<NSURL>().ok()?.path())
-        .map(|path| as_on_disk(&path.to_string()))
+        .map(|path| path.to_string())
         .collect()
 }
 
-/// The path with every name spelled as on disk. A file URL splits an umlaut into two code points
-/// ("ü" becomes "u" and a diaeresis). macOS opens the file under either spelling, but the Document
-/// and the comparison with a Watched Folder need the real one.
-fn as_on_disk(path: &str) -> String {
+/// The paths with every name spelled as on disk (blocking: lists the directories, each one once). A
+/// file URL splits an umlaut into two code points ("ü" becomes "u" and a diaeresis). macOS opens the
+/// file under either spelling, but the Document and the comparison with a Watched Folder need the
+/// real one.
+pub fn as_on_disk(paths: &[String]) -> Vec<String> {
+    let mut directories = HashMap::new();
+    paths
+        .iter()
+        .map(|path| spell(path, &mut directories))
+        .collect()
+}
+
+/// The names in a directory that are not ASCII, by their composed form. Some file systems hold both
+/// spellings of a name.
+type Names = HashMap<String, Vec<String>>;
+
+fn spell(path: &str, directories: &mut HashMap<PathBuf, Names>) -> String {
     if path.is_ascii() {
         return path.to_owned();
     }
     let mut spelled = PathBuf::new();
     for name in Path::new(path) {
         let name = name.to_string_lossy();
-        let on_disk = if name.is_ascii() {
-            None
-        } else {
-            name_in(&spelled, &name)
-        };
-        spelled.push(on_disk.as_deref().unwrap_or(&name));
+        if name.is_ascii() {
+            spelled.push(&*name);
+            continue;
+        }
+        let names = directories
+            .entry(spelled.clone())
+            .or_insert_with(|| names_in(&spelled));
+        let on_disk = names.get(&composed(&name)).and_then(|spellings| {
+            // With both spellings there, the one asked for is meant.
+            let same = spellings.iter().find(|spelling| **spelling == *name);
+            same.or(spellings.last())
+        });
+        spelled.push(on_disk.map_or(&*name, String::as_str));
     }
     spelled.to_string_lossy().into_owned()
 }
 
-/// How `directory` spells `name`; `None` when it cannot be listed or has no such entry.
-fn name_in(directory: &Path, name: &str) -> Option<String> {
-    let composed = |name: &str| {
-        NSString::from_str(name)
-            .precomposedStringWithCanonicalMapping()
-            .to_string()
-    };
-    let wanted = composed(name);
-    let mut found = None;
-    for entry in std::fs::read_dir(directory).ok()?.flatten() {
-        let Ok(entry) = entry.file_name().into_string() else {
-            continue;
-        };
-        // Some file systems hold both spellings: then the one asked for is meant.
-        if entry == name {
-            return Some(entry);
-        }
-        if !entry.is_ascii() && composed(&entry) == wanted {
-            found = Some(entry);
+/// Empty when the directory cannot be listed.
+fn names_in(directory: &Path) -> Names {
+    let mut names = Names::new();
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        if let Ok(name) = entry.file_name().into_string() {
+            if !name.is_ascii() {
+                names.entry(composed(&name)).or_default().push(name);
+            }
         }
     }
-    found
+    names
+}
+
+fn composed(name: &str) -> String {
+    NSString::from_str(name)
+        .precomposedStringWithCanonicalMapping()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -165,6 +182,6 @@ mod tests {
             ]
         };
 
-        assert_eq!(*received.borrow(), paths);
+        assert_eq!(as_on_disk(&received.borrow()), paths);
     }
 }

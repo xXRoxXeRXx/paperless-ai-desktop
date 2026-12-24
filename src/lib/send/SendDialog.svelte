@@ -70,18 +70,32 @@
       </ul>
       <form id="send-form" onsubmit={submit}>
         <div class="-mx-1 max-h-[36vh] space-y-2 overflow-y-auto px-1 pb-1" role="radiogroup" aria-labelledby="send-question">
-          {#each controller.accounts as { id, account } (id)}
+          {#each controller.accounts as { id, account, state } (id)}
+            {@const available = state === "signedIn"}
             <label
-              class="flex cursor-pointer items-start gap-3 rounded-xl border bg-sheet px-4 py-3 transition-colors {controller.accountId ===
-              id
-                ? 'border-accent'
-                : 'border-border hover:border-border-strong'}"
+              class="flex items-start gap-3 rounded-xl border bg-sheet px-4 py-3 transition-colors {!available
+                ? 'cursor-not-allowed border-border'
+                : controller.accountId === id
+                  ? 'cursor-pointer border-accent'
+                  : 'cursor-pointer border-border hover:border-border-strong'}"
               data-testid="send-to"
             >
-              <input class="mt-1 shrink-0" type="radio" name="send-to" value={id} bind:group={controller.accountId} />
+              <input
+                class="mt-1 shrink-0"
+                type="radio"
+                name="send-to"
+                value={id}
+                disabled={!available}
+                bind:group={controller.accountId}
+              />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[0.9rem] font-semibold text-fg" title={account.name}>{account.name}</span>
+                <span class="block truncate text-[0.9rem] font-semibold {available ? 'text-fg' : 'text-muted'}" title={account.name}>{account.name}</span>
                 <span class="block truncate text-[0.8rem] text-muted" title={account.instanceUrl}>{account.instanceUrl}</span>
+                {#if !available}
+                  <span class="mt-1 block text-[0.8rem] text-fg">
+                    {$_(state === "signedOut" ? "account_unavailable_signed_out" : "account_unavailable_title")}
+                  </span>
+                {/if}
               </span>
             </label>
           {/each}

@@ -8,7 +8,7 @@ use super::time::now_ms;
 use crate::failure::{FailureCode, FailureReason};
 use crate::watched_folders::paths::FolderPath;
 use serde::Serialize;
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool, Transaction};
 use std::collections::HashMap;
 
 /// Where a Local File stands in Synchronization.
@@ -364,10 +364,27 @@ pub async fn next_retry_at(pool: &SqlitePool) -> Result<Option<i64>, sqlx::Error
     .await
 }
 
+/// Locks the database to record an outcome for the content with the hash `sha256`. `None` when that is
+/// not the row's current content any more: the file was found changed, or was sent again with new
+/// content, while the Instance worked on it. Marking the row then would lose the new content.
+pub async fn lock_if_unchanged(
+    pool: &SqlitePool,
+    id: i64,
+    sha256: &str,
+) -> Result<Option<Transaction<'static, Sqlite>>, sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let current: Option<Option<String>> =
+        sqlx::query_scalar("SELECT sha256 FROM local_files WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    Ok((current.flatten().as_deref() == Some(sha256)).then_some(tx))
+}
+
 /// The upload of `uploaded_sha256` reached the Instance. `linked_document_id` is `None` when the
 /// Instance named no Document (a Built-in Archive `queued` answer without an id).
 pub async fn mark_synchronized(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     id: i64,
     linked_document_id: Option<i64>,
     uploaded_sha256: &str,
@@ -382,7 +399,7 @@ pub async fn mark_synchronized(
     .bind(uploaded_sha256)
     .bind(now_ms())
     .bind(id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -390,13 +407,16 @@ pub async fn mark_synchronized(
 /// A Local File went back to `pending` (e.g. only its mtime changed) but its content is the one
 /// this client last uploaded: it is synchronized again, with its Linked Document kept. Rows that
 /// are not pending or failed stay as they are.
-pub async fn settle_unchanged(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+pub async fn settle_unchanged(
+    executor: impl SqliteExecutor<'_>,
+    id: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE local_files SET state = 'synchronized', failure_reason = NULL, failure_code = NULL, attempts = 0,          next_attempt_at = NULL, updated_at = ? WHERE id = ? AND state IN ('pending', 'failed')",
     )
     .bind(now_ms())
     .bind(id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -405,7 +425,7 @@ pub async fn settle_unchanged(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Er
 /// Instance answered `duplicate` to an upload, and `None` when the checksum lookup found it.
 /// `duplicate_copy` is the Duplicate Copy Paperless-ngx kept, if any.
 pub async fn mark_duplicate(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     id: i64,
     document_id: i64,
     uploaded_sha256: Option<&str>,
@@ -422,14 +442,14 @@ pub async fn mark_duplicate(
     .bind(duplicate_copy)
     .bind(now_ms())
     .bind(id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
 
 /// A Failed Synchronization with `reason`. It is not retried until the user asks.
 pub async fn mark_failed(
-    pool: &SqlitePool,
+    executor: impl SqliteExecutor<'_>,
     id: i64,
     reason: &FailureReason,
 ) -> Result<(), sqlx::Error> {
@@ -443,7 +463,7 @@ pub async fn mark_failed(
     .bind(reason.detail.as_deref())
     .bind(now_ms())
     .bind(id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -557,7 +577,7 @@ pub async fn schedule_poll(
     Ok(())
 }
 
-/// The outcome of an awaited upload arrived but the Local File changed since it was uploaded: the
+/// The outcome of an upload arrived but the Local File changed since it was uploaded: the
 /// Linked Document and the uploaded content (both `None` when the upload failed) are recorded, and
 /// the file goes back into the queue (`pending`) for its new content.
 pub async fn settle_outcome_of_changed(

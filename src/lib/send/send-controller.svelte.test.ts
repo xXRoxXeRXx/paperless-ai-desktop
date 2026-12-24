@@ -33,11 +33,8 @@ const files = async (fake: FakeDesktopAdapter, id: number) =>
   (await fake.forAccount(id).listActivity()).map((entry) => entry.relativePath);
 
 describe("SendController", () => {
-  it("sends to the only signed-in Account at once and opens it", async () => {
-    const { fake, app, send } = await start([
-      { account: company, signedIn: false },
-      { account: anna, signedIn: true },
-    ]);
+  it("sends to the only Account at once and opens it", async () => {
+    const { fake, app, send } = await start([{ account: anna, signedIn: true }]);
     app.openPage("settings");
     fake.sendFromFileManager([SCAN, LETTER]);
     await settled(send, "done");
@@ -94,7 +91,6 @@ describe("SendController", () => {
     send.close();
     expect(send.view?.kind).toBe("sending");
     fake.sendFromFileManager([LETTER]);
-    await vi.waitFor(() => expect(send.paths).toEqual([LETTER]));
     release();
     await sending;
     expect(send.view?.kind).toBe("done");
@@ -139,6 +135,80 @@ describe("SendController", () => {
     expect(await files(fake, 1)).toEqual(["scan.pdf"]);
   });
 
+  it("asks also when only one of several Accounts is signed in", async () => {
+    const { fake, send } = await start([
+      { account: anna, signedIn: false },
+      { account: company, signedIn: true },
+    ]);
+    fake.sendFromFileManager([SCAN]);
+    await settled(send, "choose");
+    expect(send.accountId).toBe(2);
+    expect(await files(fake, 2)).toEqual([]);
+    // The signed-out one cannot be chosen.
+    send.accountId = 1;
+    await send.confirm();
+    expect(send.view?.kind).toBe("choose");
+    await send.confirm();
+    expect(await files(fake, 2)).toEqual(["scan.pdf"]);
+  });
+
+  it("does not mix files that arrive meanwhile into a failed batch", async () => {
+    for (const cancel of [false, true]) {
+      const { fake, send } = await start([
+        { account: anna, signedIn: true },
+        { account: company, signedIn: true },
+      ]);
+      fake.sendFromFileManager([SCAN]);
+      await settled(send, "choose");
+      send.accountId = 2;
+      fake.failNext("sendFiles");
+      await send.confirm();
+      expect(send.view?.kind).toBe("failed");
+      fake.sendFromFileManager([LETTER]);
+      await send.check();
+      expect(send.view?.kind).toBe("failed");
+      expect(send.paths).toEqual([SCAN]);
+      if (!cancel) {
+        await send.retry();
+        expect(send.view?.kind).toBe("done");
+      }
+      expect(await files(fake, 2)).toEqual(cancel ? [] : ["scan.pdf"]);
+      send.close();
+      await settled(send, "choose");
+      expect(send.paths).toEqual([LETTER]);
+    }
+  });
+
+  it("keeps the files that were not sent on screen until the user closes them", async () => {
+    const { fake, send } = await start([{ account: anna, signedIn: true }]);
+    const release = fake.holdNext("sendFiles");
+    fake.sendFromFileManager(["C:\\setup.exe"]);
+    await settled(send, "sending");
+    // The same file again while it is being sent, and another one afterwards.
+    fake.sendFromFileManager(["C:\\setup.exe"]);
+    release();
+    await settled(send, "done");
+    fake.sendFromFileManager([SCAN]);
+    await send.check();
+    expect(send.view).toMatchObject({ report: { queued: 0, refused: [{ path: "C:\\setup.exe" }] } });
+    expect(await files(fake, 1)).toEqual([]);
+    send.close();
+    await vi.waitFor(() => expect(send.view).toMatchObject({ kind: "done", report: { queued: 1 } }));
+    expect(send.view).toMatchObject({ report: { refused: [{ path: "C:\\setup.exe" }] } });
+    expect(await files(fake, 1)).toEqual(["scan.pdf"]);
+  });
+
+  it("goes on with files that arrived while others were sent to the only Account", async () => {
+    const { fake, send } = await start([{ account: anna, signedIn: true }]);
+    const release = fake.holdNext("sendFiles");
+    fake.sendFromFileManager([SCAN]);
+    await settled(send, "sending");
+    fake.sendFromFileManager([LETTER]);
+    release();
+    await vi.waitFor(async () => expect((await files(fake, 1)).sort()).toEqual(["letter.pdf", "scan.pdf"]));
+    await settled(send, "done");
+  });
+
   it("says what holds the files up", async () => {
     const { fake, send } = await start([{ account: anna, signedIn: true }]);
     await fake.forAccount(1).pauseSync();
@@ -170,6 +240,19 @@ describe("SendDialog", () => {
     await vi.waitFor(() => expect(screen.getByTestId("send-queued")).toHaveTextContent("1 file is on its way"));
     expect(screen.getByTestId("send-account")).toHaveTextContent("Company");
     expect(await files(fake, 2)).toEqual(["scan.pdf"]);
+  });
+
+  it("shows a signed-out Account, but does not let the user choose it", async () => {
+    await locale.set("en");
+    const { fake, send } = await start([
+      { account: anna, signedIn: false },
+      { account: company, signedIn: true },
+    ]);
+    fake.sendFromFileManager([SCAN]);
+    await settled(send, "choose");
+    render(SendDialog, { controller: send });
+    expect(screen.getByRole("radio", { name: /Private.*You are signed out of this account\./ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /Company/ })).toBeChecked();
   });
 
   it("names each file that was not sent, with the reason", async () => {

@@ -68,6 +68,13 @@ pub fn run() {
                 stored.language,
             )));
             app.manage(commands::AppDatabase(app_pool.clone()));
+            // The window asks for them once it has loaded.
+            app.state::<sent_files::FilesToSend>()
+                .add(tauri::async_runtime::block_on(sent_files::paths_at_start(
+                    &app_pool,
+                    &std::env::args_os().collect::<Vec<_>>(),
+                    &std::env::current_dir().unwrap_or_default(),
+                )));
             let handle = app.handle().clone();
             let accounts = tauri::async_runtime::block_on(Accounts::load(accounts::Shared {
                 data_dir,
@@ -78,19 +85,17 @@ pub fn run() {
                 events: std::sync::Arc::new(move |id, event| on_account_event(&handle, id, event)),
             }))?;
             app.manage(accounts.clone());
-            // The window asks for them once it has loaded.
-            app.state::<sent_files::FilesToSend>()
-                .add(sent_files::paths_to_send(
-                    &std::env::args_os().collect::<Vec<_>>(),
-                    &std::env::current_dir().unwrap_or_default(),
-                ));
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
                 finder_service::register(move |files| {
                     log::info!("{} files sent from the Finder", files.len());
                     tray::show_main_window(&handle);
-                    hand_to_window(&handle, files);
+                    // Reads directories, which can take a while on a network share.
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        hand_to_window(&handle, finder_service::as_on_disk(&files));
+                    });
                 });
             }
             // The tray reads the Accounts and the locale managed above.

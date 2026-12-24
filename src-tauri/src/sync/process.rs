@@ -18,6 +18,8 @@
 //!   one; the old Linked Document stays (ADR-0003). The Local File stays linked to the Document a
 //!   version was added to, although Paperless-ngx names the new version row in its outcome.
 //! - Uploads, Duplicates, Document Versions and Failed Synchronizations go into the Activity log.
+//! - A Local File that changes, or a Sent File that is sent again with new content, while its upload
+//!   runs stays pending: what reached the Instance is recorded, and the new content follows.
 //! - Crash safety without Idempotency-Key (Paperless-ngx): before an upload is sent, the row is
 //!   marked "upload started" with the SHA-256 (`upload_started_sha256`); any answer clears it. A
 //!   row still marked after a crash or a dropped connection has no task to wait for, so it goes
@@ -175,7 +177,12 @@ async fn carry_out(
 ) -> Result<Processed, sqlx::Error> {
     match action {
         Action::Skip => {
-            local_files::settle_unchanged(pool, file.id).await?;
+            let Some(mut tx) = local_files::lock_if_unchanged(pool, file.id, &hash.sha256).await?
+            else {
+                return Ok(Processed::FileChanged);
+            };
+            local_files::settle_unchanged(&mut *tx, file.id).await?;
+            tx.commit().await?;
             Ok(Processed::Skipped)
         }
         Action::MarkDuplicate(document_id) => {
@@ -190,7 +197,12 @@ async fn carry_out(
                 );
             }
             let uploaded = interrupted_upload.then_some(hash.sha256.as_str());
-            local_files::mark_duplicate(pool, file.id, document_id, uploaded, None).await?;
+            let Some(mut tx) = local_files::lock_if_unchanged(pool, file.id, &hash.sha256).await?
+            else {
+                return Ok(Processed::FileChanged);
+            };
+            local_files::mark_duplicate(&mut *tx, file.id, document_id, uploaded, None).await?;
+            tx.commit().await?;
             Ok(Processed::Duplicate {
                 document_id,
                 uploaded: false,
@@ -230,7 +242,7 @@ async fn upload_new(
     };
     match client.upload(&upload).await {
         Ok(result) => record_upload(pool, id, &hash.sha256, result, None).await,
-        Err(error) => record_error(pool, id, error).await,
+        Err(error) => record_error(pool, id, &hash.sha256, error).await,
     }
 }
 
@@ -258,7 +270,7 @@ async fn upload_version(
         Err(InstanceError::NotFound | InstanceError::NotSupported(_)) => {
             upload_new(pool, client, folder_path, file, hash).await
         }
-        Err(error) => record_error(pool, id, error).await,
+        Err(error) => record_error(pool, id, &hash.sha256, error).await,
     }
 }
 
@@ -292,15 +304,14 @@ async fn record_upload(
     record_outcome(pool, id, sha256, result, version_of).await
 }
 
-/// The Document an answer links the Local File to, for every answer (also the outcome of a file
-/// that changed meanwhile):
+/// The Document an answer links the Local File to:
 /// - A Document Version (`version_of`): always the Document it was uploaded to. When stored,
 ///   Paperless-ngx names the new version row instead. When Paperless-ngx answers a Duplicate
 ///   (`PAPERLESS_CONSUMER_DELETE_DUPLICATES`), the file keeps its Linked Document too, so later
 ///   changes stay versions of it (ADR-0004).
 /// - Else the Document the answer names. A file split at separator pages becomes several
 ///   Documents: the first one is linked.
-pub(crate) fn linked_document(result: &UploadResult, version_of: Option<i64>) -> Option<i64> {
+fn linked_document(result: &UploadResult, version_of: Option<i64>) -> Option<i64> {
     version_of
         .or(result.document_id)
         .or_else(|| result.document_ids.first().copied())
@@ -316,46 +327,76 @@ pub(crate) async fn record_outcome(
     version_of: Option<i64>,
 ) -> Result<Processed, sqlx::Error> {
     let document_id = linked_document(&result, version_of);
-    match result.status {
-        UploadStatus::Stored | UploadStatus::Queued => {
-            local_files::mark_synchronized(pool, id, document_id, sha256).await?;
-            Ok(Processed::Synchronized { document_id })
+    let processed = match (result.status.clone(), document_id) {
+        (UploadStatus::Duplicate, Some(document_id)) => {
+            if let Some(named) = result.document_id.filter(|named| *named != document_id) {
+                log::info!(
+                    "Document Version is a Duplicate of Document {named}; kept linked to Document {document_id}"
+                );
+            }
+            Processed::Duplicate {
+                document_id,
+                uploaded: true,
+                duplicate_copy: result.duplicate_copy,
+            }
         }
-        UploadStatus::Duplicate => match document_id {
-            Some(document_id) => {
-                if let Some(named) = result.document_id.filter(|named| *named != document_id) {
-                    log::info!(
-                        "Document Version is a Duplicate of Document {named}; kept linked to Document {document_id}"
-                    );
-                }
-                local_files::mark_duplicate(
-                    pool,
-                    id,
-                    document_id,
-                    Some(sha256),
-                    result.duplicate_copy,
-                )
-                .await?;
-                Ok(Processed::Duplicate {
-                    document_id,
-                    uploaded: true,
-                    duplicate_copy: result.duplicate_copy,
-                })
-            }
-            // A Duplicate without a Document to link: the content is on the Instance all the same.
-            None => {
-                local_files::mark_synchronized(pool, id, None, sha256).await?;
-                Ok(Processed::Synchronized { document_id: None })
-            }
+        // Also a Duplicate without a Document to link: the content is on the Instance all the same.
+        (UploadStatus::Stored | UploadStatus::Queued | UploadStatus::Duplicate, document_id) => {
+            Processed::Synchronized { document_id }
+        }
+        (UploadStatus::Rejected | UploadStatus::Failed, _) => Processed::Failed {
+            reason: failure_of(&result),
         },
-        UploadStatus::Rejected | UploadStatus::Failed => {
-            let reason = failure_of(&result);
-            local_files::mark_failed(pool, id, &reason).await?;
-            Ok(Processed::Failed { reason })
-        }
         // Handled by `record_upload`; the poller passes only final outcomes.
-        UploadStatus::Pending { task_id } => Ok(Processed::AwaitingOutcome { task_id }),
+        (UploadStatus::Pending { task_id }, _) => {
+            return Ok(Processed::AwaitingOutcome { task_id })
+        }
+    };
+    record_final(pool, id, sha256, &processed).await?;
+    Ok(processed)
+}
+
+/// Stores the final outcome of an upload of `sha256`. When the Local File changed meanwhile, only
+/// what reached the Instance is recorded (so the new content can become a Document Version of it),
+/// and the file goes back into the queue for its new content.
+async fn record_final(
+    pool: &SqlitePool,
+    id: i64,
+    sha256: &str,
+    processed: &Processed,
+) -> Result<(), sqlx::Error> {
+    let (document_id, uploaded, duplicate_copy) = match processed {
+        Processed::Synchronized { document_id } => (*document_id, Some(sha256), None),
+        Processed::Duplicate {
+            document_id,
+            duplicate_copy,
+            ..
+        } => (Some(*document_id), Some(sha256), *duplicate_copy),
+        _ => (None, None, None),
+    };
+    let Some(mut tx) = local_files::lock_if_unchanged(pool, id, sha256).await? else {
+        return local_files::settle_outcome_of_changed(
+            pool,
+            id,
+            document_id,
+            uploaded,
+            duplicate_copy,
+        )
+        .await;
+    };
+    match processed {
+        Processed::Synchronized { document_id } => {
+            local_files::mark_synchronized(&mut *tx, id, *document_id, sha256).await?;
+        }
+        Processed::Duplicate { document_id, .. } => {
+            local_files::mark_duplicate(&mut *tx, id, *document_id, uploaded, duplicate_copy)
+                .await?;
+        }
+        Processed::Failed { reason } => local_files::mark_failed(&mut *tx, id, reason).await?,
+        // Not final.
+        _ => {}
     }
+    tx.commit().await
 }
 
 /// Errors that may pass, and 401, leave the row alone; every other error is a Failed
@@ -363,6 +404,7 @@ pub(crate) async fn record_outcome(
 async fn record_error(
     pool: &SqlitePool,
     id: i64,
+    sha256: &str,
     error: InstanceError,
 ) -> Result<Processed, sqlx::Error> {
     if error.is_transient()
@@ -373,14 +415,16 @@ async fn record_error(
     {
         return Ok(Processed::Interrupted(error));
     }
-    let reason = FailureReason::of_error(&error);
-    local_files::mark_failed(pool, id, &reason).await?;
-    Ok(Processed::Failed { reason })
+    let processed = Processed::Failed {
+        reason: FailureReason::of_error(&error),
+    };
+    record_final(pool, id, sha256, &processed).await?;
+    Ok(processed)
 }
 
 /// Why a rejected or failed answer failed: the Instance's message when it sent one, else the code
 /// it came with, else rejected or could not store.
-pub(crate) fn failure_of(result: &UploadResult) -> FailureReason {
+fn failure_of(result: &UploadResult) -> FailureReason {
     if let Some(message) = result.reason.as_deref().filter(|m| !m.trim().is_empty()) {
         return FailureReason::instance(message);
     }

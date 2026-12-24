@@ -12,7 +12,7 @@ export type SendControllerPorts = Pick<AppPort, "takeFilesToSend" | "onFilesToSe
 export type SendView =
   /** No Account is signed in: nothing can be sent. */
   | { kind: "noAccount" }
-  /** Several Accounts are signed in: which one? */
+  /** There are several Accounts: which one? */
   | { kind: "choose" }
   | { kind: "sending"; session: AccountSession }
   /** The files could not be queued; they are still there for another try. */
@@ -29,13 +29,16 @@ const HELD_UP: ReadonlySet<SyncStatus> = new Set([
 ]);
 
 /**
- * Files the user sends from the file manager: with one signed-in Account they go to it at once, with
- * several the user chooses. The dialog then says what became of them.
+ * Files the user sends from the file manager: with a single Account they go to it at once, with
+ * several the user chooses, also when only one of them is signed in: the files may be meant for
+ * another one. The dialog then says what became of them.
  */
 export class SendController {
   view = $state.raw<SendView | null>(null);
-  /** The files that are not sent yet. */
+  /** The files the dialog is about, until they are sent. */
   paths = $state.raw<string[]>([]);
+  /** Files that arrived while the dialog was about others that must not be mixed with them. */
+  #arrived: string[] = [];
   /** The chosen Account. */
   accountId = $state<number | null>(null);
 
@@ -50,9 +53,13 @@ export class SendController {
     this.#app = app;
   }
 
-  /** The Accounts files can be sent to. */
+  /** Every Account, for the question; files can be sent only to those that are signed in. */
   get accounts(): AccountSession[] {
-    return this.#app.sessions.filter((session) => session.state === "signedIn");
+    return this.#app.sessions;
+  }
+
+  get #signedIn(): AccountSession[] {
+    return this.accounts.filter((session) => session.state === "signedIn");
   }
 
   /** The state that holds the files up in the queue; `null` while they are uploaded right away. */
@@ -77,16 +84,22 @@ export class SendController {
       return;
     }
     if (paths.length === 0) return;
-    this.paths = [...new Set([...this.paths, ...paths])];
-    // Files that arrive while others are being sent follow once those are done.
-    if (this.view?.kind !== "sending") await this.#begin();
+    this.#arrived = [...new Set([...this.#arrived, ...paths])];
+    const { view } = this;
+    // They wait while others are sent or need another try, and until the user has read which files
+    // were not sent: that is shown nowhere else.
+    if (view?.kind === "sending" || view?.kind === "failed") return;
+    if (view?.kind === "done" && view.report.refused.length > 0) return;
+    // Nothing is decided yet: one question for all.
+    this.#arrived = [...new Set([...this.paths, ...this.#arrived])];
+    await this.#next();
   }
 
   async #begin(): Promise<void> {
-    const { accounts } = this;
+    const accounts = this.#signedIn;
     if (accounts.length === 0) {
       this.view = { kind: "noAccount" };
-    } else if (accounts.length === 1) {
+    } else if (this.accounts.length === 1) {
       await this.#send(accounts[0]);
     } else {
       // The choice stays when more files arrive while the question is open.
@@ -101,7 +114,7 @@ export class SendController {
   /** The user chose the Account. */
   async confirm(): Promise<void> {
     if (this.view?.kind !== "choose") return;
-    const session = this.accounts.find(({ id }) => id === this.accountId);
+    const session = this.#signedIn.find(({ id }) => id === this.accountId);
     // Signed out while the question was open: asks again.
     await (session ? this.#send(session) : this.#begin());
   }
@@ -112,43 +125,40 @@ export class SendController {
 
   /**
    * Closes the dialog. Files the user did not send after all are dropped; those that arrived while
-   * others were being sent get their question now.
+   * the dialog was about others get their turn now.
    */
   close(): void {
     if (this.view?.kind === "sending") return;
-    const next = this.view?.kind === "done" ? this.paths : [];
     this.view = null;
-    this.paths = next;
+    this.paths = [];
     this.accountId = null;
-    if (next.length > 0) void this.#begin();
+    void this.#next();
   }
 
   async #send(session: AccountSession): Promise<void> {
-    const { paths } = this;
-    this.paths = [];
     this.view = { kind: "sending", session };
-    const total: SendReport = { queued: 0, alreadySynchronized: 0, refused: [] };
-    for (let next = paths; next.length > 0; ) {
-      let report: SendReport;
-      try {
-        report = await this.#adapter.forAccount(session.id).sendFiles(next);
-      } catch {
-        this.paths = [...next, ...this.paths];
-        this.view = { kind: "failed", session };
-        return;
-      }
-      total.queued += report.queued;
-      total.alreadySynchronized += report.alreadySynchronized;
-      total.refused.push(...report.refused);
-      // With a choice of Accounts, files that arrived meanwhile get a question of their own (`close`).
-      if (this.accounts.length > 1) break;
-      next = this.paths;
-      this.paths = [];
+    let report: SendReport;
+    try {
+      report = await this.#adapter.forAccount(session.id).sendFiles(this.paths);
+    } catch {
+      this.view = { kind: "failed", session };
+      return;
     }
-    this.view = { kind: "done", session, report: total };
+    this.paths = [];
+    this.view = { kind: "done", session, report };
     this.#app.openAccount(session.id);
     // Sending may have put Failed Synchronizations back into the queue.
     void session.problems.load();
     void session.folders.load();
+    // With several Accounts the question for the next files waits until this result was read.
+    if (this.#app.sessions.length === 1 && report.refused.length === 0) await this.#next();
+  }
+
+  /** Goes on with the files that arrived meanwhile, if any. */
+  async #next(): Promise<void> {
+    if (this.#arrived.length === 0) return;
+    this.paths = this.#arrived;
+    this.#arrived = [];
+    await this.#begin();
   }
 }
