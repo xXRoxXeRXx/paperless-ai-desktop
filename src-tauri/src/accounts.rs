@@ -67,17 +67,18 @@ pub struct Shared {
     pub events: EventSink,
 }
 
+/// Why an Account could not be added, signed in or removed.
 #[derive(Debug, thiserror::Error)]
-enum SignInError {
+pub enum ChangeError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error(transparent)]
     Credentials(#[from] CredentialError),
 }
 
-impl From<sqlx::Error> for SignInError {
+impl From<sqlx::Error> for ChangeError {
     fn from(error: sqlx::Error) -> Self {
-        SignInError::Database(error.into())
+        ChangeError::Database(error.into())
     }
 }
 
@@ -378,7 +379,7 @@ pub struct Accounts {
     /// The id of the current Account: the one signed in last, or at start the first one that is
     /// signed in.
     current: Arc<Mutex<Option<i64>>>,
-    /// Held while an Account is added, signed in or signed out, so two sign-ins do not add it twice,
+    /// Held while an Account is added, signed in, signed out or removed, so two sign-ins do not add it twice,
     /// and while the keyring is read, so an older answer does not undo such a change.
     changing: Arc<tokio::sync::Mutex<()>>,
     /// The sign-in that waits for the user's answer; at most one.
@@ -387,10 +388,14 @@ pub struct Accounts {
 
 impl Accounts {
     /// Starts every Account of the Account list. One whose database cannot be opened is logged and
-    /// kept as unavailable; the others start normally.
+    /// kept as unavailable; the others start normally. Databases that a removal left behind are
+    /// deleted.
     pub async fn load(shared: Shared) -> Result<Self, sqlx::Error> {
         let mut entries = Vec::new();
-        for account in accounts::list(&shared.app_pool).await? {
+        let listed = accounts::list(&shared.app_pool).await?;
+        let ids: Vec<i64> = listed.iter().map(|account| account.id).collect();
+        db::delete_unlisted_accounts(&shared.data_dir, &ids);
+        for account in listed {
             entries.push(start(account, &shared).await);
         }
         let accounts = Self {
@@ -503,8 +508,8 @@ impl Accounts {
                     account::revoke(client).await;
                 }
                 return match error {
-                    SignInError::Database(_) => SignInOutcome::failed(SignInFailure::Other),
-                    SignInError::Credentials(error) => SignInOutcome::Failed {
+                    ChangeError::Database(_) => SignInOutcome::failed(SignInFailure::Other),
+                    ChangeError::Credentials(error) => SignInOutcome::Failed {
                         reason: SignInFailure::KeyringUnavailable,
                         message: Some(error.to_string()),
                     },
@@ -514,7 +519,7 @@ impl Accounts {
         if let Some(replaced) = opened.replaced {
             // The user may have pasted the same key again, or it was left over from a lost Account
             // list and another Account uses it by now: then it stays valid.
-            if !self.is_in_use(&replaced).await {
+            if !self.is_in_use(&replaced, None).await {
                 spawn(async move { instance_session::revoke(&replaced).await });
             }
         }
@@ -632,7 +637,7 @@ impl Accounts {
         else {
             return None;
         };
-        if self.is_in_use(&credentials).await {
+        if self.is_in_use(&credentials, None).await {
             return None;
         }
         self.shared.connector.paperless_ai(&credentials)
@@ -663,18 +668,68 @@ impl Accounts {
         let Some(entry) = self.entry(id) else {
             return Ok(());
         };
-        let result = match entry.runtime {
+        let result = self.remove_credentials(&entry).await;
+        self.refresh().await;
+        result
+    }
+
+    /// Removes the Account `id`: signs it out as [`Self::sign_out`] does, then forgets it with its
+    /// Watched Folders and its Synchronization history. Local Files and Documents stay.
+    ///
+    /// The credentials go first and the database file last. When the credentials or the entry in the
+    /// Account list cannot be removed, the Account stays and can be removed again. A file that cannot
+    /// be deleted, or is not because the app ends here, goes at the next start
+    /// ([`db::delete_unlisted_accounts`]).
+    pub async fn remove(&self, id: i64) -> Result<(), ChangeError> {
+        let _changing = self.changing.lock().await;
+        let Some(entry) = self.entry(id) else {
+            return Ok(());
+        };
+        let result = self.forget(&entry).await;
+        self.refresh().await;
+        result?;
+        if let Some(runtime) = entry.runtime {
+            runtime.stop().await;
+        }
+        let database = db::account_database_path(&self.shared.data_dir, id);
+        if let Err(error) = db::delete_files(&database) {
+            log::warn!("Account {id}: its database is deleted at the next start: {error}");
+        }
+        log::info!("Account {id} removed");
+        Ok(())
+    }
+
+    /// Removes the credentials of `entry` and its place in the Account list.
+    async fn forget(&self, entry: &Entry) -> Result<(), ChangeError> {
+        let id = entry.account.id;
+        self.remove_credentials(entry).await?;
+        accounts::delete(&self.shared.app_pool, id).await?;
+        // From here on no command finds the Account.
+        lock(&self.entries).retain(|other| other.account.id != id);
+        Ok(())
+    }
+
+    /// Stops the running Synchronization of `entry`, revokes its API Key where possible and removes
+    /// its credentials. A key that another Account uses, too, stays valid: the user can paste the same
+    /// one for two addresses of an Instance. The caller holds `changing`.
+    async fn remove_credentials(&self, entry: &Entry) -> Result<(), CredentialError> {
+        let id = entry.account.id;
+        let stored = on_keyring(&self.shared.credentials, move |store| store.load(id)).await;
+        let revoke = match stored {
+            Ok(Some(stored)) => !self.is_in_use(&stored, Some(id)).await,
+            _ => false,
+        };
+        let result = match &entry.runtime {
             Some(runtime) => {
-                let sign_out = runtime.session.sign_out();
+                let sign_out = runtime.session.sign_out(revoke);
                 runtime.engine.change_credentials(sign_out).await
             }
-            None => instance_session::sign_out(&self.shared.credentials, id).await,
+            None => instance_session::sign_out(&self.shared.credentials, id, revoke).await,
         };
         if result.is_ok() {
             // Also when the keyring cannot be read any more.
             self.update_entry(id, |entry| entry.signed_in = false);
         }
-        self.refresh().await;
         result
     }
 
@@ -682,6 +737,27 @@ impl Accounts {
     pub fn wake(&self) {
         for runtime in self.runtimes() {
             runtime.engine.wake();
+        }
+    }
+
+    /// Whether every signed-in Account is paused; `None` when there is none that could be.
+    pub fn all_paused(&self) -> Option<bool> {
+        let runtimes = self.signed_in_runtimes();
+        (!runtimes.is_empty()).then(|| runtimes.iter().all(|runtime| runtime.engine.is_paused()))
+    }
+
+    /// Pauses every signed-in Account, or resumes them if all are paused.
+    pub async fn toggle_pause_all(&self) {
+        let resume = self.all_paused() == Some(true);
+        for runtime in self.signed_in_runtimes() {
+            let result = if resume {
+                runtime.engine.resume().await
+            } else {
+                runtime.engine.pause().await
+            };
+            if let Err(error) = result {
+                log::warn!("Account {}: pause/resume failed: {error}", runtime.id);
+            }
         }
     }
 
@@ -717,7 +793,7 @@ impl Accounts {
 
     /// The Account of a sign-in, with `credentials` saved: the existing one, or a new entry in the
     /// Account list with an empty database. It becomes the current Account.
-    async fn open_for_sign_in(&self, credentials: &StoredAccount) -> Result<Opened, SignInError> {
+    async fn open_for_sign_in(&self, credentials: &StoredAccount) -> Result<Opened, ChangeError> {
         let display_name = credentials.display_name.as_deref().unwrap_or_default();
         let _changing = self.changing.lock().await;
         let known = lock(&self.entries)
@@ -745,7 +821,7 @@ impl Accounts {
                             .change_credentials(async {
                                 let replaced = self.replace_credentials(id, credentials).await?;
                                 runtime.start_due.store(false, Ordering::SeqCst);
-                                Ok::<_, SignInError>(replaced)
+                                Ok::<_, ChangeError>(replaced)
                             })
                             .await?
                     }
@@ -791,7 +867,7 @@ impl Accounts {
         &self,
         credentials: &StoredAccount,
         display_name: &str,
-    ) -> Result<(Account, Option<StoredAccount>), SignInError> {
+    ) -> Result<(Account, Option<StoredAccount>), ChangeError> {
         let mut tx = self.shared.app_pool.begin().await?;
         let account = accounts::insert(&mut tx, credentials.identity(), display_name).await?;
         db::delete_files(&db::account_database_path(
@@ -821,7 +897,7 @@ impl Accounts {
         &self,
         id: i64,
         credentials: &StoredAccount,
-    ) -> Result<Option<StoredAccount>, SignInError> {
+    ) -> Result<Option<StoredAccount>, ChangeError> {
         let credentials = credentials.clone();
         let replaced = on_keyring(&self.shared.credentials, move |store| {
             let replaced = store.load(id).ok().flatten();
@@ -831,11 +907,13 @@ impl Accounts {
         Ok(replaced)
     }
 
-    /// Whether the keyring holds the API Key or API Token of `credentials` for any Account.
-    async fn is_in_use(&self, credentials: &StoredAccount) -> bool {
+    /// Whether the keyring holds the API Key or API Token of `credentials` for any Account other than
+    /// `except`.
+    async fn is_in_use(&self, credentials: &StoredAccount, except: Option<i64>) -> bool {
         let ids: Vec<i64> = lock(&self.entries)
             .iter()
             .map(|entry| entry.account.id)
+            .filter(|id| Some(*id) != except)
             .collect();
         let credential = credentials.credential.clone();
         on_keyring(&self.shared.credentials, move |store| {
@@ -904,6 +982,14 @@ impl Accounts {
             .iter()
             .find(|entry| entry.account.id == id)
             .cloned()
+    }
+
+    fn signed_in_runtimes(&self) -> Vec<AccountRuntime> {
+        lock(&self.entries)
+            .iter()
+            .filter(|entry| entry.signed_in)
+            .filter_map(|entry| entry.runtime.clone())
+            .collect()
     }
 
     fn runtimes(&self) -> Vec<AccountRuntime> {
@@ -995,11 +1081,12 @@ mod tests {
         SignInRefresh::PaperlessAi { client, issued_key }
     }
 
-    /// A store whose keyring can be made unavailable for reading and saving.
+    /// A store whose keyring can be made unavailable for reading and saving, or refuse to delete.
     #[derive(Default)]
     pub(super) struct LockableStore {
         store: MemoryStore,
         pub(super) locked: AtomicBool,
+        keeps_entries: AtomicBool,
     }
 
     impl LockableStore {
@@ -1023,6 +1110,9 @@ mod tests {
         }
 
         fn delete(&self, id: i64) -> Result<(), CredentialError> {
+            if self.keeps_entries.load(Ordering::SeqCst) {
+                return Err(CredentialError::Keyring("refused".into()));
+            }
             self.store.delete(id)
         }
     }
@@ -1285,8 +1375,12 @@ mod tests {
         quit(accounts).await;
         // The Account list is lost, so ids start at 1 again.
         db::delete_files(&db::app_database_path(app.path())).unwrap();
+        let database = db::account_database_path(app.path(), 1);
+        let left_over = std::fs::read(&database).unwrap();
 
         let accounts = app.start().await;
+        // As if the start could not delete it.
+        std::fs::write(&database, left_over).unwrap();
         assert_eq!(accounts.status().await, AccountStatus::SignedOut);
         app.sign_in(&accounts, "2").await;
         let runtime = accounts.current().unwrap();
@@ -1793,6 +1887,194 @@ mod tests {
             "signed out, but still an Account"
         );
         assert!(accounts.get(3).is_none());
+        quit(accounts).await;
+    }
+
+    /// The files of the Account databases.
+    fn database_files(app: &App) -> Vec<String> {
+        let mut files: Vec<_> = std::fs::read_dir(app.path().join("accounts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[tokio::test]
+    async fn removing_an_account_revokes_its_key_and_forgets_all_of_it() {
+        let server = revoking_server().await;
+        let app = App::new();
+        let accounts = app.start().await;
+        let fake = FakeInstance::builtin();
+        for (user_id, key) in [("1", "pai_1"), ("2", "pai_2")] {
+            accounts
+                .complete_sign_in(at(&server, user_id, key), signed_in_with(&fake, true))
+                .await;
+        }
+        let removed = accounts.get(2).unwrap();
+        accounts.remove(2).await.unwrap();
+
+        assert_eq!(revoked_keys(&server).await, ["pai_2"]);
+        assert!(app.store.raw(2).is_none());
+        assert!(accounts.get(2).is_none());
+        assert!(removed.pool.is_closed());
+        assert!(accounts.is_current(1), "the tray shows one that is left");
+        assert!(!database_files(&app)
+            .iter()
+            .any(|file| file.starts_with("2.")));
+        assert!(app.store.raw(1).is_some());
+        accounts.remove(2).await.expect("already gone");
+        quit(accounts).await;
+
+        let accounts = app.start().await;
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
+        let outcome = app.sign_in(&accounts, "2").await;
+        assert!(
+            matches!(&outcome, SignInOutcome::SignedIn { account, added: true } if account.id == 3),
+            "a new Account, not {outcome:?}"
+        );
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn a_key_two_accounts_share_is_revoked_only_with_the_last_of_them() {
+        for remove in [true, false] {
+            let server = revoking_server().await;
+            let app = App::new();
+            let accounts = app.start().await;
+            let fake = FakeInstance::builtin();
+            // The same user and key at two addresses of one Instance.
+            let lan = at(&server, "1", "pai_shared");
+            let public = StoredAccount {
+                instance_url: server.uri().replace("127.0.0.1", "localhost"),
+                ..lan.clone()
+            };
+            for credentials in [lan, public] {
+                accounts
+                    .complete_sign_in(credentials, signed_in_with(&fake, false))
+                    .await;
+            }
+            let end = |id| {
+                let accounts = accounts.clone();
+                async move {
+                    match remove {
+                        true => accounts.remove(id).await.unwrap(),
+                        false => accounts.sign_out(id).await.unwrap(),
+                    }
+                }
+            };
+            end(2).await;
+            assert!(app.store.raw(2).is_none());
+            assert!(revoked_keys(&server).await.is_empty(), "still in use");
+            end(1).await;
+            assert_eq!(revoked_keys(&server).await, ["pai_shared"]);
+            quit(accounts).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tray_pauses_every_signed_in_account_and_resumes_only_when_all_are_paused() {
+        let app = App::new();
+        let accounts = app.start().await;
+        assert_eq!(accounts.all_paused(), None);
+        for user_id in ["1", "2", "3"] {
+            app.sign_in(&accounts, user_id).await;
+        }
+        accounts.sign_out(3).await.unwrap();
+        let paused = || [1, 2, 3].map(|id| accounts.get(id).unwrap().engine.is_paused());
+
+        accounts.get(1).unwrap().engine.pause().await.unwrap();
+        assert_eq!(accounts.all_paused(), Some(false));
+        accounts.toggle_pause_all().await;
+        assert_eq!(paused(), [true, true, false], "signed out: left alone");
+        assert_eq!(accounts.all_paused(), Some(true));
+        accounts.toggle_pause_all().await;
+        assert_eq!(paused(), [false; 3]);
+        quit(accounts).await;
+    }
+
+    /// Nothing answers at [`URL`].
+    #[tokio::test]
+    async fn accounts_can_be_removed_offline_signed_out_or_with_a_broken_database() {
+        let app = App::new();
+        let accounts = app.start().await;
+        for user_id in ["1", "2", "3"] {
+            app.sign_in(&accounts, user_id).await;
+        }
+        accounts.sign_out(2).await.unwrap();
+        quit(accounts).await;
+        let broken = db::account_database_path(app.path(), 3);
+        db::delete_files(&broken).unwrap();
+        std::fs::write(&broken, vec![b'x'; 8192]).unwrap();
+
+        let accounts = app.start().await;
+        assert!(accounts.get(3).is_none(), "cannot be opened");
+        for id in [1, 2, 3] {
+            accounts.remove(id).await.unwrap();
+            assert!(app.store.raw(id).is_none());
+        }
+        assert!(accounts.list().await.is_empty());
+        assert_eq!(accounts.status().await, AccountStatus::SignedOut);
+        quit(accounts).await;
+        // Whatever still had a file open lets go of it with the app.
+        let accounts = app.start().await;
+        assert!(database_files(&app).is_empty());
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn a_removal_waits_for_running_uploads_before_it_takes_the_credentials() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        let upload = accounts.get(1).unwrap().engine.track_file();
+        let removing = tokio::spawn({
+            let accounts = accounts.clone();
+            async move { accounts.remove(1).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(app.store.raw(1).is_some());
+        drop(upload);
+        removing.await.unwrap().unwrap();
+        assert!(app.store.raw(1).is_none());
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn an_account_whose_credentials_cannot_be_removed_stays() {
+        let app = App::new();
+        let store = Arc::new(LockableStore::default());
+        let accounts = app.start_with(store.clone()).await;
+        app.sign_in(&accounts, "1").await;
+        store.keeps_entries.store(true, Ordering::SeqCst);
+        assert!(accounts.remove(1).await.is_err());
+        store.keeps_entries.store(false, Ordering::SeqCst);
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
+        let pool = accounts.get(1).unwrap().pool;
+        assert!(folders::get_folders(&pool).await.is_ok(), "still works");
+
+        accounts.remove(1).await.unwrap();
+        assert!(accounts.list().await.is_empty());
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn the_next_start_finishes_a_removal_that_was_cut_short() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        app.sign_in(&accounts, "2").await;
+        accounts::delete(&accounts.shared.app_pool, 1)
+            .await
+            .unwrap();
+        quit(accounts).await;
+        assert!(db::account_database_path(app.path(), 1).exists());
+
+        let accounts = app.start().await;
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
+        assert!(database_files(&app)
+            .iter()
+            .all(|file| file.starts_with("2.")));
         quit(accounts).await;
     }
 

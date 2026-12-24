@@ -1,5 +1,5 @@
 //! The system tray: an icon that shows the state of Synchronization and a menu with a state line,
-//! Open, Pause/Resume and Quit. Closing the main window hides it; Quit in the menu exits. The
+//! Open, Pause all/Resume all and Quit. Closing the main window hides it; Quit in the menu exits. The
 //! texts follow the Rust locale (German or English per the Language setting).
 //!
 //! Ported from Lymic's `app/tray.rs` (menu built once, items kept in state and updated in place;
@@ -48,21 +48,11 @@ impl TrayIconKind {
     }
 }
 
-/// What the "Pause"/"Resume" item does.
+/// What the "Pause all"/"Resume all" item does, for every signed-in Account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayToggle {
     Pause,
     Resume,
-}
-
-impl TrayToggle {
-    pub fn for_status(status: SyncStatus) -> Self {
-        if status == SyncStatus::Paused {
-            Self::Resume
-        } else {
-            Self::Pause
-        }
-    }
 }
 
 /// What the tray shows for one state: everything [`apply`] needs.
@@ -74,7 +64,7 @@ pub struct TrayView {
     pub tooltip: String,
     pub toggle: TrayToggle,
     pub toggle_label: String,
-    /// Only an open Account can be paused or resumed.
+    /// Only a signed-in Account can be paused or resumed.
     pub toggle_enabled: bool,
     pub open_label: String,
     pub quit_label: String,
@@ -102,6 +92,8 @@ pub struct TrayInput {
     pub failed: i64,
     /// `(done, total)` of the running Synchronization, from the last progress event.
     pub progress: Option<(u64, u64)>,
+    /// Whether every signed-in Account is paused; `None` when there is none ([`Accounts::all_paused`]).
+    pub all_paused: Option<bool>,
 }
 
 impl TrayInput {
@@ -110,6 +102,7 @@ impl TrayInput {
     fn show(&mut self, current: TrayInput) {
         if current.id.is_some() && current.id == self.id {
             self.set_status(current.status);
+            self.all_paused = current.all_paused;
         } else {
             *self = current;
         }
@@ -156,8 +149,8 @@ const EN: Texts = Texts {
     account_unavailable: "The data of this account cannot be opened",
     failed_one: "1 file could not be synchronized",
     failed_other: "{count} files could not be synchronized",
-    pause: "Pause",
-    resume: "Resume",
+    pause: "Pause all",
+    resume: "Resume all",
     open: "Open Paperless-AI Desktop",
     quit: "Quit",
 };
@@ -174,8 +167,8 @@ const DE: Texts = Texts {
     account_unavailable: "Die Daten dieses Kontos können nicht geöffnet werden",
     failed_one: "1 Datei konnte nicht synchronisiert werden",
     failed_other: "{count} Dateien konnten nicht synchronisiert werden",
-    pause: "Pausieren",
-    resume: "Fortsetzen",
+    pause: "Alle pausieren",
+    resume: "Alle fortsetzen",
     open: "Paperless-AI Desktop öffnen",
     quit: "Beenden",
 };
@@ -221,7 +214,10 @@ pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
         ),
         SyncStatus::Synchronized => (TrayIconKind::Idle, texts.synchronized.to_owned()),
     };
-    let toggle = TrayToggle::for_status(input.status);
+    let toggle = match input.all_paused {
+        Some(true) => TrayToggle::Resume,
+        _ => TrayToggle::Pause,
+    };
     TrayView {
         icon,
         tooltip: format!("{} – {status_line}", crate::PRODUCT_NAME),
@@ -232,7 +228,7 @@ pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
             TrayToggle::Resume => texts.resume,
         }
         .to_owned(),
-        toggle_enabled: input.account == TrayAccount::Open,
+        toggle_enabled: input.all_paused.is_some(),
         open_label: texts.open.to_owned(),
         quit_label: texts.quit.to_owned(),
     }
@@ -318,11 +314,20 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// The overall state of Account `id` changed. Also re-counts the Failed Synchronizations, since a run that ends
-/// may have added some.
+/// The overall state of Account `id` changed. Of any Account this can change what "Pause all" does;
+/// the rest shows only the current one. For that one it also re-counts the Failed Synchronizations,
+/// since a run that ends may have added some.
 pub fn on_status(app: &AppHandle, id: i64, status: SyncStatus) {
-    update_account(app, id, |input| input.set_status(status));
-    refresh_failed(app);
+    let accounts = app.state::<Accounts>();
+    update(app, |input| {
+        input.all_paused = accounts.all_paused();
+        if input.id == Some(id) {
+            input.set_status(status);
+        }
+    });
+    if accounts.is_current(id) {
+        refresh_failed(app);
+    }
 }
 
 /// Progress of the running Synchronization of Account `id`.
@@ -346,6 +351,7 @@ fn current_input(app: &AppHandle) -> TrayInput {
             id: Some(current.id),
             account: TrayAccount::Open,
             status: current.engine.status(),
+            all_paused: accounts.all_paused(),
             ..TrayInput::default()
         };
     }
@@ -423,19 +429,12 @@ fn apply(app: &AppHandle) {
     }
 }
 
-/// Pause or Resume, depending on the current state; the same as the main window's button.
+/// "Pause all" or "Resume all", depending on the current state.
 async fn toggle_pause(app: &AppHandle) {
-    let Some(account) = app.state::<Accounts>().current() else {
-        return;
-    };
-    let engine = account.engine;
-    let result = match TrayToggle::for_status(engine.status()) {
-        TrayToggle::Pause => engine.pause().await,
-        TrayToggle::Resume => engine.resume().await,
-    };
-    if let Err(error) = result {
-        log::warn!("tray: pause/resume failed: {error}");
-    }
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts.toggle_pause_all().await;
+    // Resuming an Account whose state is not "Paused" sends no event.
+    show_current(app);
 }
 
 /// Closing the main window hides it; the app keeps running in the tray.
@@ -462,6 +461,7 @@ mod tests {
     fn input(status: SyncStatus) -> TrayInput {
         TrayInput {
             status,
+            all_paused: Some(status == SyncStatus::Paused),
             ..TrayInput::default()
         }
     }
@@ -482,6 +482,7 @@ mod tests {
 
         shown.show(current(1, SyncStatus::Paused));
         assert_eq!((shown.status, shown.failed), (SyncStatus::Paused, 2));
+        assert_eq!(shown.all_paused, Some(true));
         assert_eq!(shown.progress, None);
 
         shown.show(current(2, SyncStatus::Synchronized));
@@ -609,10 +610,11 @@ mod tests {
     }
 
     #[test]
-    fn only_an_open_account_can_be_paused() {
+    fn only_a_signed_in_account_can_be_paused() {
         let shown = |account| {
             let input = TrayInput {
                 account,
+                all_paused: (account == TrayAccount::Open).then_some(false),
                 ..TrayInput::default()
             };
             let view = view(&input, Locale::En);
@@ -627,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_is_resume_only_while_paused() {
+    fn toggle_is_resume_only_while_all_accounts_are_paused() {
         for status in [
             SyncStatus::Synchronized,
             SyncStatus::Synchronizing,
@@ -636,11 +638,20 @@ mod tests {
         ] {
             let shown = view(&input(status), Locale::En);
             assert_eq!(shown.toggle, TrayToggle::Pause);
-            assert_eq!(shown.toggle_label, "Pause");
+            assert_eq!(shown.toggle_label, "Pause all");
         }
         let paused = view(&input(SyncStatus::Paused), Locale::De);
         assert_eq!(paused.toggle, TrayToggle::Resume);
-        assert_eq!(paused.toggle_label, "Fortsetzen");
+        assert_eq!(paused.toggle_label, "Alle fortsetzen");
+
+        let another_runs = TrayInput {
+            all_paused: Some(false),
+            ..input(SyncStatus::Paused)
+        };
+        assert_eq!(
+            view(&another_runs, Locale::De).toggle_label,
+            "Alle pausieren"
+        );
     }
 
     #[test]

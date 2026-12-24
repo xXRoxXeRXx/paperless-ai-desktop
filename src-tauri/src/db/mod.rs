@@ -15,6 +15,7 @@ pub use time::{now_ms, to_ms};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -90,6 +91,43 @@ pub fn delete_files(path: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Deletes the files of every Account database whose id is not in `known`: a removal that was cut
+/// short left them behind. Other files stay. What cannot be deleted is logged and tried again at the
+/// next start.
+pub fn delete_unlisted_accounts(app_data_dir: &Path, known: &[i64]) {
+    let folder = app_data_dir.join(ACCOUNTS_FOLDER);
+    let files = match std::fs::read_dir(&folder) {
+        Ok(files) => files,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            log::warn!("cannot look for left over Account databases: {error}");
+            return;
+        }
+    };
+    let unlisted: BTreeSet<i64> = files
+        .flatten()
+        .filter_map(|file| account_id_of(file.file_name().to_str()?))
+        .filter(|id| !known.contains(id))
+        .collect();
+    for id in unlisted {
+        match delete_files(&account_database_path(app_data_dir, id)) {
+            Ok(()) => log::info!("Account {id}: left over database deleted"),
+            Err(error) => log::warn!("Account {id}: cannot delete the left over database: {error}"),
+        }
+    }
+}
+
+/// The Account a file in [`ACCOUNTS_FOLDER`] belongs to; `None` when it is not a file of ours.
+fn account_id_of(file_name: &str) -> Option<i64> {
+    let database = file_name
+        .strip_suffix("-wal")
+        .or_else(|| file_name.strip_suffix("-shm"))
+        .unwrap_or(file_name);
+    let id: i64 = database.strip_suffix(".db")?.parse().ok()?;
+    // Not `+1.db` or `01.db`.
+    (database == format!("{id}.db")).then_some(id)
 }
 
 /// A private in-memory Account database.
@@ -192,5 +230,25 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left, ["2.db"]);
+    }
+
+    #[test]
+    fn deletes_only_the_databases_of_unlisted_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        delete_unlisted_accounts(dir.path(), &[]);
+        let accounts = dir.path().join("accounts");
+        std::fs::create_dir(&accounts).unwrap();
+        let kept = ["01.db", "1.db", "1.db-wal", "2.db.bak", "notes.txt"];
+        // Of Account 3 only a side file is left.
+        for name in kept.into_iter().chain(["2.db", "2.db-shm", "3.db-wal"]) {
+            std::fs::write(accounts.join(name), "x").unwrap();
+        }
+        delete_unlisted_accounts(dir.path(), &[1]);
+        let mut left: Vec<_> = std::fs::read_dir(&accounts)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, kept);
     }
 }

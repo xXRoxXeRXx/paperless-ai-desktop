@@ -5,6 +5,7 @@
   import { _ } from "svelte-i18n";
   import SwitchRow from "../settings/SwitchRow.svelte";
   import type { AccountSession } from "./account-session.svelte";
+  import RemoveAccountButton from "./RemoveAccountButton.svelte";
   import SignOutButton from "./SignOutButton.svelte";
 
   let { session, onSignInAgain }: { session: AccountSession; onSignInAgain?: () => void } = $props();
@@ -22,7 +23,7 @@
   const value = "min-w-0 text-[0.88rem] text-fg";
 </script>
 
-<!-- The Account page: who is signed in where, the Account's own settings, and signing out. -->
+<!-- The Account page: who is signed in where, the Account's own settings, signing out and removing it. -->
 <section aria-label={$_("nav_account")} data-testid="account-details">
   <div class="rounded-xl border border-border bg-sheet shadow-card">
     <dl class="divide-y divide-border">
@@ -105,5 +106,9 @@
         <SignOutButton {session} />
       {/if}
     </div>
+  </div>
+  <div class="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-sheet px-4 py-3 shadow-card">
+    <p class="hint min-w-0 flex-1 basis-64">{$_("remove_account_hint")}</p>
+    <RemoveAccountButton {session} />
   </div>
 </section>

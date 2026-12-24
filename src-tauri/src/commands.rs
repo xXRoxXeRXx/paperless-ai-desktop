@@ -27,7 +27,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub struct AppDatabase(pub SqlitePool);
 
 /// The frontend event that tells the window to ask for the Accounts again: credentials the keyring
-/// did not give out at start can be read now, or an Account was signed out.
+/// did not give out at start can be read now, or an Account was signed out or removed.
 pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
 
 /// The Account a command names. An unknown id is an error, never a fallback to another Account.
@@ -407,6 +407,18 @@ pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
     let result = accounts.sign_out(account_id).await;
     crate::tray::show_current(&app);
     // Reading the keyring may have found another Account signed in.
+    let _ = app.emit(ACCOUNTS_CHANGED, ());
+    result.map_err(|error| error.to_string())
+}
+
+/// Removes an Account: signs it out as [`sign_out`] does, then forgets it with its Watched Folders
+/// and its Synchronization history. Local Files and Documents stay.
+#[tauri::command]
+pub async fn remove_account(app: AppHandle, account_id: i64) -> Result<(), String> {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let result = accounts.remove(account_id).await;
+    crate::tray::show_current(&app);
+    // Also after an error: the Account may be signed out by then.
     let _ = app.emit(ACCOUNTS_CHANGED, ());
     result.map_err(|error| error.to_string())
 }

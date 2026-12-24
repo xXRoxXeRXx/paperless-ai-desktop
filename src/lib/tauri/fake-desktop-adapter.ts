@@ -197,6 +197,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   acceptOtherUser: true,
   declineOtherUser: true,
   signOut: true,
+  removeAccount: true,
   renameAccount: true,
   onAccountsChanged: true,
   openRepository: true,
@@ -457,6 +458,22 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     if (!entry?.state.signedIn) return;
     entry.credentialsChanged(false);
     if (entry === this.#current) this.#current = this.#firstSignedIn() ?? entry;
+    this.#accountsChanged();
+  }
+
+  /** The highest id of a removed Account: ids are never reused. */
+  #lastRemovedId = 0;
+
+  /** Like the backend: nothing of the Account is left. */
+  async removeAccount(accountId: number): Promise<void> {
+    await this.delay();
+    const index = this.#accounts.findIndex((candidate) => candidate.state.account?.id === accountId);
+    if (index < 0) return;
+    const [removed] = this.#accounts.splice(index, 1);
+    this.#lastRemovedId = Math.max(this.#lastRemovedId, accountId);
+    // Always one, as in the constructor.
+    if (this.#accounts.length === 0) this.#accounts.push(new FakeAccount(this.#host));
+    if (removed === this.#current) this.#current = this.#firstSignedIn() ?? this.#accounts[0];
     this.#accountsChanged();
   }
 
@@ -827,7 +844,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     displayName: string,
   ): { entry: FakeAccount; added: boolean } {
     const known = this.#find(kind, instanceUrl, userId);
-    const id = known?.state.account?.id ?? Math.max(0, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
+    const id = known?.state.account?.id ?? Math.max(this.#lastRemovedId, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
     // The Account Name stays when the user signs in again.
     const name = known?.state.account?.name ?? displayName;
     const entry = this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName, name });

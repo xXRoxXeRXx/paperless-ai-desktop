@@ -3,6 +3,7 @@
   import LogIn from "lucide-svelte/icons/log-in";
   import { _ } from "svelte-i18n";
   import type { AccountSession } from "./account-session.svelte";
+  import RemoveAccountButton from "./RemoveAccountButton.svelte";
   import SignOutButton from "./SignOutButton.svelte";
 
   let { session, onSignInAgain }: { session: AccountSession; onSignInAgain?: () => void } = $props();
@@ -17,15 +18,18 @@
       <p class="mt-1">{$_("account_unavailable_text")}</p>
     </div>
   </div>
-  <div class="mt-5">
+  {#if !session.signedIn}
+    <p class="mt-5 text-[0.86rem] text-fg" role="status">{$_("account_unavailable_signed_out")}</p>
+  {/if}
+  <div class="{session.signedIn ? 'mt-5' : 'mt-3'} flex flex-wrap gap-3">
     {#if session.signedIn}
       <SignOutButton {session} />
     {:else}
-      <p class="mb-3 text-[0.86rem] text-fg" role="status">{$_("account_unavailable_signed_out")}</p>
       <button class="btn btn-secondary" type="button" onclick={onSignInAgain}>
         <LogIn class="size-4" aria-hidden="true" />
         {$_("status_sign_in_again")}
       </button>
     {/if}
+    <RemoveAccountButton {session} />
   </div>
 </div>

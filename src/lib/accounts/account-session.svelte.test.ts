@@ -89,6 +89,33 @@ describe("AccountSession", () => {
     expect(session.state).toBe("signedOut");
   });
 
+  it("removes its Account only after the question, and says so when that fails", async () => {
+    const fake = new FakeDesktopAdapter({ account: anna });
+    const onRemoved = vi.fn();
+    const session = new AccountSession(fake, { account: anna, state: "signedIn", signedIn: true }, onRemoved);
+    const remove = vi.spyOn(fake, "removeAccount");
+    await session.confirmRemove();
+    session.askRemove();
+    session.cancelRemove();
+    await session.confirmRemove();
+    expect(remove).not.toHaveBeenCalled();
+
+    session.askRemove();
+    remove.mockRejectedValueOnce("the system keyring is not available");
+    await session.confirmRemove();
+    expect([session.removeFailed, session.confirmingRemoval, session.removing]).toEqual([true, false, false]);
+    expect(onRemoved).not.toHaveBeenCalled();
+
+    session.askRemove();
+    const removing = session.confirmRemove();
+    session.cancelRemove();
+    expect([session.confirmingRemoval, session.removing], "too late to cancel").toEqual([true, true]);
+    await removing;
+    expect(session.removeFailed).toBe(false);
+    expect(onRemoved).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenLastCalledWith(1);
+  });
+
   it("forgets the problems of a removed Watched Folder and of excluded files", async () => {
     const { fake, session } = setup({
       failedSynchronizations: DEMO_FAILED_SYNCHRONIZATIONS,

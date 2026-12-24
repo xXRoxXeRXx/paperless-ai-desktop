@@ -15,7 +15,11 @@
   import { UpdateController } from "#lib/update/update-controller.svelte.ts";
 
   const app = new AppController(desktopAdapter);
-  const signIn = new SignInController(desktopAdapter, (outcome) => app.signedIn(outcome));
+  const signIn = new SignInController(desktopAdapter, (outcome) => {
+    // The form comes back by itself once the last Account is removed.
+    clearSignIn();
+    app.signedIn(outcome);
+  });
   const connect = new ConnectController(desktopAdapter, (instance) => signIn.setInstance(instance));
   const logs = new LogsController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
@@ -29,10 +33,14 @@
     app.openSignIn(session?.id);
   }
 
-  function cancelSignIn() {
-    // Nothing the user typed stays in the form.
+  /** Nothing the user typed stays in the form. */
+  function clearSignIn() {
     connect.open();
     signIn.reset();
+  }
+
+  function cancelSignIn() {
+    clearSignIn();
     app.cancelSignIn();
   }
 

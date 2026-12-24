@@ -1,10 +1,10 @@
 <script lang="ts">
   import CircleCheck from "lucide-svelte/icons/circle-check";
   import { _ } from "svelte-i18n";
+  import AccountActionFailed from "../accounts/AccountActionFailed.svelte";
   import AccountDetails from "../accounts/AccountDetails.svelte";
   import type { AccountSession } from "../accounts/account-session.svelte";
   import AccountUnavailable from "../accounts/AccountUnavailable.svelte";
-  import SignOutFailed from "../accounts/SignOutFailed.svelte";
   import ActivitySection from "../activity/ActivitySection.svelte";
   import SyncView from "../sync/SyncView.svelte";
   import { ACCOUNT_PAGES, type AccountPage } from "./navigation";
@@ -70,7 +70,12 @@
           <button class="btn btn-ghost -my-1.5" type="button" onclick={onDismiss}>{$_("account_already_added_dismiss")}</button>
         </div>
       {/if}
-      {#if session.signOutFailed}<SignOutFailed class="mb-5" />{/if}
+      {#if session.signOutFailed}
+        <AccountActionFailed class="mb-5" message="sign_out_failed" testid="sign-out-failed" />
+      {/if}
+      {#if session.removeFailed}
+        <AccountActionFailed class="mb-5" message="remove_account_failed" testid="account-remove-failed" />
+      {/if}
       {#if session.state === "unavailable"}
         <AccountUnavailable {session} {onSignInAgain} />
       {:else if page === "sync"}

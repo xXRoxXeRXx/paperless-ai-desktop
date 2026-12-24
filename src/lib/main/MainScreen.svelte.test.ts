@@ -193,6 +193,10 @@ describe("MainScreen", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(de.account_unavailable_title);
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Private");
     expect(screen.queryByTestId("account-page-sync")).not.toBeInTheDocument();
+    fake.failNext("removeAccount");
+    await fireEvent.click(screen.getByTestId("account-remove"));
+    await fireEvent.click(screen.getByTestId("account-remove-confirm"));
+    expect(await screen.findByTestId("account-remove-failed")).toHaveTextContent(de.remove_account_failed);
     fake.failNext("signOut");
     await fireEvent.click(screen.getByRole("button", { name: de.main_sign_out }));
     expect(await screen.findByTestId("sign-out-failed")).toHaveTextContent(de.sign_out_failed);

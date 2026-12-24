@@ -536,6 +536,8 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue(undefined);
     await adapter.signOut(4);
     expect(tauri.invoke).toHaveBeenCalledWith("sign_out", { accountId: 4 });
+    await adapter.removeAccount(4);
+    expect(tauri.invoke).toHaveBeenCalledWith("remove_account", { accountId: 4 });
     tauri.invoke.mockResolvedValue("Paperless-AI Desktop (pc)");
     await expect(adapter.getDefaultDeviceName()).resolves.toBe("Paperless-AI Desktop (pc)");
     expect(tauri.invoke).toHaveBeenCalledWith("default_device_name");

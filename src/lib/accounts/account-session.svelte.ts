@@ -6,7 +6,7 @@ import { SyncStatusController, type StatusView } from "../sync/sync-status-contr
 import type { Account, AccountEntry, AccountPort, AccountPorts, AccountState } from "../tauri/desktop-adapter";
 
 /** The desktop adapter ports AccountSession uses. */
-export type AccountSessionPorts = Pick<AccountPort, "signOut"> & {
+export type AccountSessionPorts = Pick<AccountPort, "signOut" | "removeAccount"> & {
   forAccount(accountId: number): AccountPorts;
 };
 
@@ -32,6 +32,11 @@ export class AccountSession {
   signOutFailed = $state(false);
   /** Signing out of Paperless-ngx waits for this question: its API Token stays valid there. */
   confirmingSignOut = $state(false);
+  /** The question whether to remove the Account is open, also while the removal runs. */
+  confirmingRemoval = $state(false);
+  removing = $state(false);
+  /** The last removal did not work: the Account is still there. */
+  removeFailed = $state(false);
 
   readonly folders: WatchedFoldersController;
   readonly instance: InstanceController;
@@ -40,11 +45,14 @@ export class AccountSession {
   readonly activity: ActivityController;
 
   readonly #adapter: AccountSessionPorts;
+  readonly #onRemoved: () => void;
   /** Stops following the Account; `null` while it is not followed. */
   #unfollow: (() => void) | null = null;
 
-  constructor(adapter: AccountSessionPorts, entry: AccountEntry) {
+  /** `onRemoved` is called once the backend has forgotten the Account. */
+  constructor(adapter: AccountSessionPorts, entry: AccountEntry, onRemoved: () => void = () => {}) {
     this.#adapter = adapter;
+    this.#onRemoved = onRemoved;
     this.id = entry.account.id;
     const ports = adapter.forAccount(this.id);
     this.folders = new WatchedFoldersController(ports, () => void this.problems.load());
@@ -116,7 +124,7 @@ export class AccountSession {
   async signOut(): Promise<void> {
     if (this.signingOut) return;
     this.signingOut = true;
-    this.signOutFailed = false;
+    this.clearFailures();
     try {
       await this.#adapter.signOut(this.id);
       this.signedIn = false;
@@ -125,6 +133,37 @@ export class AccountSession {
       this.signOutFailed = true;
     } finally {
       this.signingOut = false;
+    }
+  }
+
+  /** What failed before is out of date. */
+  clearFailures(): void {
+    this.signOutFailed = false;
+    this.removeFailed = false;
+  }
+
+  /** "Remove account" was pressed: asks first. */
+  askRemove(): void {
+    this.confirmingRemoval = true;
+  }
+
+  cancelRemove(): void {
+    if (!this.removing) this.confirmingRemoval = false;
+  }
+
+  /** The user confirmed the Account Removal. `removeFailed` says when it did not work. */
+  async confirmRemove(): Promise<void> {
+    if (!this.confirmingRemoval || this.removing) return;
+    this.removing = true;
+    this.clearFailures();
+    try {
+      await this.#adapter.removeAccount(this.id);
+      this.#onRemoved();
+    } catch {
+      this.removeFailed = true;
+    } finally {
+      this.removing = false;
+      this.confirmingRemoval = false;
     }
   }
 }

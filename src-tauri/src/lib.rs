@@ -90,6 +90,7 @@ pub fn run() {
             commands::accept_other_user,
             commands::decline_other_user,
             commands::sign_out,
+            commands::remove_account,
             commands::rename_account,
             commands::list_watched_folders,
             commands::add_watched_folder,
@@ -127,7 +128,7 @@ pub fn run() {
 }
 
 /// Shows an Account's event in the tray and tells the window. The window hears about every Account;
-/// the tray shows only the current one so far.
+/// the tray shows only the current one so far, but pauses and resumes all.
 fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
     // Not managed yet while the Accounts load: the tray and the window read the state themselves.
     let Some(accounts) = app.try_state::<Accounts>() else {
@@ -143,7 +144,7 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
                 }
             });
         }
-        AccountEvent::Status(status) if accounts.is_current(id) => {
+        AccountEvent::Status(status) => {
             tray::on_status(app, id, *status);
         }
         AccountEvent::Progress(progress) if accounts.is_current(id) => {

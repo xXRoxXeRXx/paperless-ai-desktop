@@ -136,8 +136,8 @@ impl InstanceSession {
     }
 
     /// Signs this Account out (see [`sign_out`]) and drops its cached Paperless-ngx client.
-    pub async fn sign_out(&self) -> Result<(), CredentialError> {
-        let result = sign_out(&self.credentials, self.account.id).await;
+    pub async fn sign_out(&self, revoke: bool) -> Result<(), CredentialError> {
+        let result = sign_out(&self.credentials, self.account.id, revoke).await;
         self.clear_ngx_cache();
         result
     }
@@ -238,13 +238,19 @@ pub async fn stored_account(
     Ok(stored.filter(|stored| stored.identity() == account.identity()))
 }
 
-/// Signs the Account `id` out: revokes the API Key on a Paperless-AI Instance when reachable and
-/// removes the credentials from the store. Local state stays.
-pub async fn sign_out(credentials: &SharedCredentialStore, id: i64) -> Result<(), CredentialError> {
+/// Signs the Account `id` out: revokes the API Key on a Paperless-AI Instance when reachable, unless
+/// `revoke` is off because another Account uses it, and removes the credentials from the store.
+/// Local state stays.
+pub async fn sign_out(
+    credentials: &SharedCredentialStore,
+    id: i64,
+    revoke: bool,
+) -> Result<(), CredentialError> {
     let client = on_keyring(credentials, move |store| store.load(id))
         .await
         .ok()
         .flatten()
+        .filter(|_| revoke)
         .and_then(|stored| revoking_client(&stored));
     let client = client
         .as_ref()
@@ -409,7 +415,7 @@ mod tests {
             store.clone(),
         );
 
-        session.sign_out().await.unwrap();
+        session.sign_out(true).await.unwrap();
 
         assert!(store.load(1).unwrap().is_none());
         assert_eq!(folders::get_folders(&pool).await.unwrap().len(), 1);
@@ -449,7 +455,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &third));
 
         // Sign-out clears the cache.
-        session.sign_out().await.unwrap();
+        session.sign_out(true).await.unwrap();
         store.save(1, &ngx_two).unwrap();
         let fourth = session.sync_client().await.expect("rebuilt after sign-out");
         assert!(!Arc::ptr_eq(&third, &fourth));

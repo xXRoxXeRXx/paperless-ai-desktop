@@ -38,7 +38,7 @@ export class AppController {
   #selectedId = $state<number | null>(null);
   /** The Account the user signs in to again; `null` while they add one. */
   #signingInTo: number | null = null;
-  /** Counts reads and sign-ins: a list read before a later one is out of date. */
+  /** Counts reads, sign-ins and removals: a list read before a later one is out of date. */
   #generation = 0;
   /** The latest read has not answered yet. */
   #reading = false;
@@ -123,9 +123,8 @@ export class AppController {
     const known = this.sessions.find((session) => session.id === account.id);
     if (known) {
       known.update(entry);
-      // The sign-out that failed before is out of date now.
-      known.signOutFailed = false;
-    } else this.sessions = [...this.sessions, new AccountSession(this.#adapter, entry)];
+      known.clearFailures();
+    } else this.sessions = [...this.sessions, this.#newSession(entry)];
     this.loaded = true;
     this.signingIn = false;
     this.openAccount(account.id);
@@ -134,6 +133,31 @@ export class AppController {
     if (added && kind === "signedIn") this.#startSetup(account.id);
     // The read this made out of date may have been due to a change of another Account.
     if (this.#reading) void this.load();
+  }
+
+  #newSession(entry: AccountEntry): AccountSession {
+    return new AccountSession(this.#adapter, entry, () => this.#removed(entry.account.id));
+  }
+
+  /** The Account `id` was removed: its tab goes. The backend's event may have said so before. */
+  #removed(id: number): void {
+    this.#generation += 1;
+    this.#setSessions(this.sessions.filter((session) => session.id !== id));
+    if (this.#reading) void this.load();
+  }
+
+  /** Shows `next`. When the open Account is not in it any more, its neighbour opens. */
+  #setSessions(next: AccountSession[]): void {
+    const open = this.selected;
+    if (open && !next.includes(open)) {
+      const index = this.sessions.indexOf(open);
+      const after = this.sessions.slice(index + 1).find((session) => next.includes(session));
+      const before = this.sessions.slice(0, index).findLast((session) => next.includes(session));
+      this.#selectedId = (after ?? before)?.id ?? null;
+      this.alreadyAdded = false;
+    }
+    for (const session of this.sessions) if (!next.includes(session)) session.stop();
+    this.sessions = next;
   }
 
   #startSetup(id: number): void {
@@ -145,14 +169,14 @@ export class AppController {
 
   /** An Account that is shown already keeps its session, and with it what its screens show. */
   #show(entries: AccountEntry[]): void {
-    const before = new Map(this.sessions.map((session) => [session.id, session]));
-    this.sessions = entries.map((entry) => {
-      const session = before.get(entry.account.id);
-      if (!session) return new AccountSession(this.#adapter, entry);
-      before.delete(entry.account.id);
-      session.update(entry);
-      return session;
-    });
-    for (const gone of before.values()) gone.stop();
+    const known = new Map(this.sessions.map((session) => [session.id, session]));
+    this.#setSessions(
+      entries.map((entry) => {
+        const session = known.get(entry.account.id);
+        if (!session) return this.#newSession(entry);
+        session.update(entry);
+        return session;
+      }),
+    );
   }
 }

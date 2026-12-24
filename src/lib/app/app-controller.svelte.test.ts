@@ -181,6 +181,45 @@ describe("AppController", () => {
     await vi.waitFor(() => expect(app.sessions.map((session) => session.state)).toEqual(["signedOut", "signedIn"]));
   });
 
+  // The backend's event can say it before the command answers, and the other way round.
+  for (const watching of [true, false]) {
+    it(`opens the neighbour of a removed Account (${watching ? "with" : "without"} the event)`, async () => {
+      const cara: Account = { ...anna, id: 3, userId: "3", displayName: "Cara", name: "Club" };
+      const fake = new FakeDesktopAdapter({ accounts: [anna, bob, cara].map((account) => ({ account, signedIn: true })) });
+      const app = new AppController(fake);
+      if (watching) onTestFinished(app.watchChanges());
+      await app.load();
+      const remove = async (id: number) => {
+        const session = app.sessions.find((candidate) => candidate.id === id)!;
+        session.askRemove();
+        await session.confirmRemove();
+        await vi.waitFor(() => expect(app.sessions.some((candidate) => candidate.id === id)).toBe(false));
+      };
+      app.openAccount(2);
+      await remove(2);
+      expect(app.selected?.id, "the next one").toBe(3);
+      await remove(3);
+      expect(app.selected?.id, "the last tab has only one before it").toBe(1);
+      await remove(1);
+      expect(app.selected).toBeNull();
+      expect(app.view).toBe("connect");
+      expect(app.canCancelSignIn).toBe(false);
+    });
+  }
+
+  it("does not let a list read before a removal bring the Account back", async () => {
+    const fake = both();
+    const app = new AppController(fake);
+    await app.load();
+    const release = fake.holdNext("listAccounts");
+    const loading = app.load();
+    app.sessions[0].askRemove();
+    await app.sessions[0].confirmRemove();
+    release();
+    await loading;
+    expect(app.sessions.map((session) => session.id)).toEqual([2]);
+  });
+
   it("follows a keyring that is unlocked later", async () => {
     const fake = both();
     const app = new AppController(fake);

@@ -121,4 +121,27 @@ describe("app shell", () => {
     expect(screen.queryByRole("button", { name: en.status_sign_in_again })).toBeNull();
     expect(screen.queryByTestId("account-already-added")).toBeNull();
   });
+
+  it("opens the neighbour of a removed Account, and an empty connect screen after the last one", async () => {
+    render(Page);
+    for (const name of ["Anna", "Bob at home"]) {
+      await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent(name));
+      await fireEvent.click(screen.getByTestId("account-page-details"));
+      if (name === "Bob at home") {
+        // The sign-in just before must not leave its address in the connect screen.
+        await fireEvent.click(screen.getByTestId("account-sign-out"));
+        await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
+        await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+        await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_bob" } });
+        await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+        await fireEvent.click(await screen.findByTestId("account-page-details"));
+      }
+      await fireEvent.click(screen.getByTestId("account-remove"));
+      await fireEvent.click(screen.getByTestId("account-remove-confirm"));
+    }
+    const address = await screen.findByLabelText(en.connect_url_label);
+    expect(address).toHaveValue("");
+    expect(address).not.toHaveAttribute("readonly");
+    expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
+  });
 });

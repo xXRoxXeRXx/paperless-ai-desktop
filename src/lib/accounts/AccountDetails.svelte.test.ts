@@ -108,6 +108,33 @@ describe("AccountDetails", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
+  it("asks before it removes the Account and says what stays", async () => {
+    await locale.set("en");
+    const { fake } = renderWith();
+    await fireEvent.click(screen.getByTestId("account-remove"));
+    const dialog = screen.getByRole("alertdialog", { name: "Remove the account “Private”?" });
+    expect(dialog).toHaveTextContent(en.remove_account_text);
+    expect(dialog).toHaveTextContent("the documents in Paperless-AI stay");
+    expect(dialog).not.toHaveTextContent(en.sign_out_ngx_text);
+    await fireEvent.click(within(dialog).getByRole("button", { name: en.remove_account_cancel }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(await fake.listAccounts()).toHaveLength(1);
+
+    await fireEvent.click(screen.getByTestId("account-remove"));
+    const release = fake.holdNext("removeAccount");
+    await fireEvent.click(screen.getByTestId("account-remove-confirm"));
+    expect(screen.getByTestId("account-remove-confirm")).toBeDisabled();
+    release();
+    await waitFor(async () => expect(await fake.listAccounts()).toEqual([]));
+  });
+
+  it("says that the API Token stays valid, also for an Account that is signed out", async () => {
+    await locale.set("de");
+    renderWith(NGX_INFO, NGX, "signedOut");
+    await fireEvent.click(screen.getByTestId("account-remove"));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(de.sign_out_ngx_text);
+  });
+
   it("disables sign out while it runs", async () => {
     await locale.set("en");
     const { fake } = renderWith();

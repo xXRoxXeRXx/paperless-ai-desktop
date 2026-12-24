@@ -346,11 +346,17 @@ export interface AccountPort {
    * it from the keyring.
    */
   signOut(accountId: number): Promise<void>;
+  /**
+   * Signs the Account `accountId` out and forgets it with its Watched Folders and its
+   * Synchronization history. Local Files and Documents stay.
+   */
+  removeAccount(accountId: number): Promise<void>;
   /** Changes the Account Name and answers the Account; an empty name becomes the display name. */
   renameAccount(accountId: number, name: string): Promise<Account>;
   /**
    * Calls `handler` when `listAccounts` may answer something else: the keyring was locked at start
-   * and can be read now, which a sign-out of any Account can bring about, too. Resolves to a function that stops it.
+   * and can be read now, or an Account was signed out or removed. Resolves to a function that
+   * stops it.
    */
   onAccountsChanged(handler: () => void): Promise<() => void>;
 }
@@ -486,6 +492,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   signOut(accountId: number): Promise<void> {
     return invoke<void>("sign_out", { accountId });
+  }
+
+  removeAccount(accountId: number): Promise<void> {
+    return invoke<void>("remove_account", { accountId });
   }
 
   renameAccount(accountId: number, name: string): Promise<Account> {

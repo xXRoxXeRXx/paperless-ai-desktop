@@ -100,7 +100,7 @@ pub async fn set_name(
     .await
 }
 
-/// Removes an Account whose sign-in could not be completed from the Account list.
+/// Removes an Account from the Account list.
 pub async fn delete(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(id)

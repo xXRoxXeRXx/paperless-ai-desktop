@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** The open dialogs; the last one lies on top. */
+  const open: HTMLDialogElement[] = [];
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
 
@@ -43,12 +48,17 @@
   let dialog = $state<HTMLDialogElement | null>(null);
 
   $effect(() => {
-    dialog?.showModal();
-    dialog?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    const element = dialog;
+    if (!element) return;
+    element.showModal();
+    element.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    open.push(element);
+    return () => void open.splice(open.indexOf(element), 1);
   });
 
   function keydown(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
+    // Only the dialog on top answers. Once it did, it may be closed before the next one hears of it.
+    if (event.key !== "Escape" || event.defaultPrevented || open.at(-1) !== dialog) return;
     // Also while busy: the browser would close the dialog by itself.
     event.preventDefault();
     if (!busy) onCancel();

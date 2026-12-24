@@ -155,6 +155,16 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     await expect(fake.listWatchedFolders()).resolves.toHaveLength(DEMO_WATCHED_FOLDERS.length);
   });
 
+  it("forgets a removed Account; the same user is a new one afterwards", async () => {
+    const fake = demo();
+    for (const id of [1, 2, 3, 4]) await fake.removeAccount(id);
+    await expect(fake.listAccounts()).resolves.toEqual([]);
+    await expect(fake.forAccount(1).listWatchedFolders()).rejects.toMatch("no usable Account");
+    const again = await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_anna" });
+    expect(again).toMatchObject({ kind: "signedIn", added: true, account: { id: 5, name: "Anna" } });
+    await expect(fake.forAccount(5).listWatchedFolders()).resolves.toEqual([]);
+  });
+
   it("adds a new Account with nothing in it", async () => {
     const fake = demo();
     const added = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
