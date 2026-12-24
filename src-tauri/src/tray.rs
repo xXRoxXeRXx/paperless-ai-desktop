@@ -95,6 +95,12 @@ impl TrayAccount {
         }
     }
 
+    /// A paused Account still reports the uploads that were running; they do not count any more.
+    fn set_progress(&mut self, done: u64, total: u64) {
+        let counts = self.status == SyncStatus::Synchronizing && total > 0;
+        self.progress = counts.then_some((done, total));
+    }
+
     /// What needs the user's attention, if anything. As in the main window, Failed Synchronizations
     /// count only while nothing runs and the Account is not paused.
     fn problem(&self, texts: &Texts) -> Option<String> {
@@ -400,8 +406,9 @@ pub fn on_status(app: &AppHandle, id: i64, status: SyncStatus) {
 
 /// Progress of the running Synchronization of Account `id`.
 pub fn on_progress(app: &AppHandle, id: i64, progress: &SyncProgress) {
-    let value = (progress.total > 0).then_some((progress.done, progress.total));
-    update_account(app, id, |account| account.progress = value);
+    update_account(app, id, |account| {
+        account.set_progress(progress.done, progress.total);
+    });
 }
 
 /// The Accounts changed (added, renamed, signed in or out, removed): shows them as they are now.
@@ -737,6 +744,18 @@ mod tests {
         assert_eq!(line(&[Some((2, 10)), None]), "Synchronizing 3 of 10");
         assert_eq!(line(&[Some((10, 10))]), "Synchronizing 10 of 10");
         assert_eq!(line(&[Some((0, 0))]), "Synchronizing…");
+    }
+
+    #[test]
+    fn the_last_progress_of_a_paused_account_is_not_added_up() {
+        let mut paused = account(1, SyncStatus::Synchronizing);
+        paused.set_progress(2, 10);
+        paused.set_status(SyncStatus::Paused);
+        // Its running upload finishes after the pause.
+        paused.set_progress(3, 3);
+        let mut running = account(2, SyncStatus::Synchronizing);
+        running.set_progress(2, 10);
+        assert_eq!(combined(vec![paused, running]).1, "Synchronizing 3 of 10");
     }
 
     #[test]
