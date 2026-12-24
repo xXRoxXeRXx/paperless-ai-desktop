@@ -15,12 +15,14 @@
 //! - [`Capabilities`] follow the API version: Document Versions and SHA-256 from API 10, MD5 on
 //!   API 9; never Libraries. Before the first request they follow the version given to
 //!   [`NgxInstanceClient::with_api_version`] (the one stored at the last connect), else API 9.
+//! - A password sign-in fetches the API Token first: [`token`].
 //! - The signed-in user comes from `GET /api/ui_settings/` → `user` (id, username, first and last
 //!   name): `/api/profile/` names no user id.
 
 pub mod detect;
 mod documents;
 mod tasks;
+pub mod token;
 
 use super::http::build_http_client;
 use super::transport::{self, Refusal};

@@ -60,7 +60,7 @@ The address entered on the connect screen picks the Instance:
 | Host contains | Answer |
 |---|---|
 | `ngx2` | Paperless-ngx 2.16.3 (API 9) |
-| `ngxold` | Paperless-ngx 2.15.3, too old once a token is entered |
+| `ngxold` | Paperless-ngx 2.15.3, too old once you sign in |
 | any other `ngx` | Paperless-ngx 3.5.1 (API 10) |
 | `badhost` | Paperless-ngx that refuses the host name |
 | `switched` | Paperless-AI that switches to Companion Mode after sign-in |
@@ -73,6 +73,7 @@ The address entered on the connect screen picks the Instance:
 Sign-in:
 
 - Password: `anna` / `correct horse`, or `bob` / `correct horse` with the code `123456`. The code `000000` lets the sign-in expire.
+- On a Paperless-ngx address the same names, password and code sign in as other users (`Anna Muster`, `bob`); there is no ticket, so nothing expires.
 - API Key: `pai_demo_anna`, `pai_demo_bob`, or the global key `legacy-demo-key`.
 - API Token: `ngx_demo_anna`, `ngx_demo_bob`.
 

@@ -12,13 +12,11 @@ export interface OtherUser {
 }
 
 /**
- * `password`: username, password and device name. `code`: the two-factor code. `apiKey`: a
- * pasted personal API Key, for Instances with password sign-in switched off.
+ * The form the sign-in shows. `password`: username and password, for Paperless-AI also the device
+ * name. `code`: the two-factor code. `apiKey`: a pasted personal API Key (Paperless-AI).
+ * `apiToken`: a pasted API Token (Paperless-ngx), for users without a password (single sign-on).
  */
-export type SignInStep = "password" | "code" | "apiKey";
-
-/** The form the sign-in shows: a Paperless-ngx Instance takes an API Token, Paperless-AI a step. */
-export type SignInForm = SignInStep | "apiToken";
+export type SignInStep = "password" | "code" | "apiKey" | "apiToken";
 
 /** The device name the Instance accepts at most. */
 export const DEVICE_NAME_MAX_LENGTH = 60;
@@ -67,6 +65,7 @@ export type SignInControllerPorts = Pick<
   | "signInWithCode"
   | "signInWithApiKey"
   | "signInWithApiToken"
+  | "signInWithNgxPassword"
   | "acceptOtherUser"
   | "declineOtherUser"
   | "onOtherUserDeclined"
@@ -74,7 +73,8 @@ export type SignInControllerPorts = Pick<
 
 /**
  * The sign-in form's logic: the password step, the two-factor code step, and what happens on
- * each answer. The password is kept only until the request is answered.
+ * each answer. The password is kept only until the sign-in ends: Paperless-ngx wants it again
+ * together with the two-factor code.
  */
 export class SignInController {
   step = $state<SignInStep>("password");
@@ -125,13 +125,13 @@ export class SignInController {
     }
   }
 
-  /** Which fields the form shows and which request `submit` sends. */
-  get form(): SignInForm {
-    return this.#instance?.instanceKind === "paperlessNgx" ? "apiToken" : this.step;
+  /** The form signs in to a Paperless-ngx Instance. */
+  get isNgx(): boolean {
+    return this.#instance?.instanceKind === "paperlessNgx";
   }
 
   get canSubmit(): boolean {
-    switch (this.form) {
+    switch (this.step) {
       case "apiToken":
         return this.canSubmitApiToken;
       case "password":
@@ -164,9 +164,16 @@ export class SignInController {
     return this.step === "password" && this.failure?.reason === "passwordLoginDisabled";
   }
 
+  /** The password did not work out at Paperless-ngx: offer the API Token instead. */
+  get offersApiToken(): boolean {
+    const reason = this.failure?.reason;
+    return this.isNgx && this.step !== "apiToken" && (reason === "wrongCredentials" || reason === "other");
+  }
+
   get message(): SignInMessage | null {
     const failure = this.failure;
     if (!failure) return null;
+    if (this.isNgx && failure.reason === "wrongCredentials") return { key: "signin_error_wrong_credentials_ngx" };
     if (failure.message && SERVER_TEXT.has(failure.reason)) return { text: failure.message };
     const value = MESSAGE_VALUES[failure.reason];
     if (value) return { key: FAILURE_KEYS[failure.reason], values: { [value]: failure.message ?? "?" } };
@@ -184,16 +191,22 @@ export class SignInController {
   setInstance(instance: ConnectedInstance | null): void {
     if ((instance?.url ?? null) !== (this.#instance?.url ?? null)) this.cancel();
     this.#instance = instance;
+    // A pasted credential of the other kind of Instance does not fit this one.
+    if (instance && this.step === (this.isNgx ? "apiKey" : "apiToken")) this.backToPassword();
   }
 
   /** Sends what the current form holds: API Token, password, API Key or two-factor code. */
   async submit(): Promise<void> {
     const url = this.#instance?.url ?? null;
-    switch (this.form) {
+    switch (this.step) {
       case "apiToken":
         if (url) await this.#submitApiToken(url);
         return;
       case "code":
+        if (this.isNgx) {
+          if (url) await this.#submitNgxPassword(url, this.code);
+          return;
+        }
         // The code goes to the address of the password step, kept with its ticket.
         await this.#submitCode();
         return;
@@ -201,8 +214,25 @@ export class SignInController {
         if (url) await this.#submitApiKey(url);
         return;
       case "password":
-        if (url) await this.#submitPassword(url);
+        if (!url) return;
+        if (this.isNgx) await this.#submitNgxPassword(url);
+        else await this.#submitPassword(url);
     }
+  }
+
+  /** Sends username and password to the Paperless-ngx Instance at `url`, in the code step with `code`. */
+  async #submitNgxPassword(url: string, code?: string): Promise<void> {
+    if (!this.canSubmit) return;
+    const outcome = await this.#run(() =>
+      this.#adapter.signInWithNgxPassword({
+        url,
+        accountId: this.#accountId,
+        username: this.username,
+        password: this.password,
+        code,
+      }),
+    );
+    if (outcome) this.#apply(outcome);
   }
 
   /** Sends username and password to the Instance at `url` (the checked, normalised address). */
@@ -283,12 +313,18 @@ export class SignInController {
     this.step = "apiKey";
   }
 
-  /** Switches from the API Key back to username and password. */
+  /** Switches to pasting an API Token. */
+  useApiToken(): void {
+    this.backToPassword();
+    this.step = "apiToken";
+  }
+
+  /** Switches from the API Key or API Token back to username and password. */
   usePassword(): void {
     this.backToPassword();
   }
 
-  /** Leaves the code or API Key step; the user enters the password again. */
+  /** Leaves the code, API Key or API Token step; the user enters the password again. */
   backToPassword(): void {
     this.#request += 1;
     this.busy = false;
@@ -361,8 +397,16 @@ export class SignInController {
         this.code = "";
         this.step = "code";
         return;
+      case "codeRequired":
+        this.code = "";
+        this.step = "code";
+        return;
       case "failed":
-        if (outcome.reason === "ticketExpired") {
+        // Paperless-ngx takes a code only once, and it may have taken this one before a later
+        // step failed: the next attempt needs a new one.
+        if (this.isNgx) this.code = "";
+        // In the code step, `wrongCredentials` means Paperless-ngx no longer takes the password.
+        if (outcome.reason === "ticketExpired" || (outcome.reason === "wrongCredentials" && this.step === "code")) {
           this.backToPassword();
         } else if (outcome.reason === "wrongCode") {
           this.code = "";

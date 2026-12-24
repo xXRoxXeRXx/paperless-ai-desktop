@@ -23,6 +23,7 @@
 
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
+  let apiTokenInput = $state<HTMLInputElement | null>(null);
 
   /** The Account the user signs in to again; its address cannot be changed. */
   const account = $derived(controller.account);
@@ -30,8 +31,9 @@
   const alertClass = { success: "alert-success", info: "alert-warn", danger: "alert-danger" } as const;
 
   $effect(() => {
-    if (signIn.form === "code") codeInput?.focus();
-    else if (signIn.form === "apiKey") apiKeyInput?.focus();
+    if (signIn.step === "code") codeInput?.focus();
+    else if (signIn.step === "apiKey") apiKeyInput?.focus();
+    else if (signIn.step === "apiToken") apiTokenInput?.focus();
   });
 
   function submitAddress(event: SubmitEvent) {
@@ -138,7 +140,7 @@
 
     <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn} novalidate>
       <fieldset class="space-y-4" disabled={!controller.canSignIn} data-testid="sign-in-form">
-        {#if signIn.form === "apiToken"}
+        {#if signIn.step === "apiToken"}
           <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_token_heading")}</legend>
           <p class="mb-4 text-[0.9rem] leading-relaxed text-muted" id="api-token-hint">{$_("signin_api_token_hint")}</p>
           <div>
@@ -151,10 +153,11 @@
               autocapitalize="off"
               spellcheck="false"
               aria-describedby="api-token-hint"
+              bind:this={apiTokenInput}
               bind:value={signIn.apiToken}
             />
           </div>
-        {:else if signIn.form === "password"}
+        {:else if signIn.step === "password"}
           <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
           <div>
             <label class="label" for="username">{$_("signin_username")}</label>
@@ -162,24 +165,35 @@
           </div>
           <div>
             <label class="label" for="password">{$_("signin_password")}</label>
-            <input id="password" class="input" type="password" autocomplete="current-password" bind:value={signIn.password} />
-          </div>
-          <div>
-            <label class="label" for="device-name">{$_("signin_device_name")}</label>
             <input
-              id="device-name"
+              id="password"
               class="input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              maxlength={DEVICE_NAME_MAX_LENGTH}
-              aria-describedby="device-name-hint"
-              value={signIn.deviceName}
-              oninput={(event) => signIn.setDeviceName(event.currentTarget.value)}
+              type="password"
+              autocomplete="current-password"
+              aria-describedby={signIn.isNgx ? "password-hint" : undefined}
+              bind:value={signIn.password}
             />
-            <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
+            {#if signIn.isNgx}<p class="hint" id="password-hint">{$_("signin_password_ngx_hint")}</p>{/if}
           </div>
-        {:else if signIn.form === "apiKey"}
+          <!-- Paperless-ngx has one API Token per user, not one per device. -->
+          {#if !signIn.isNgx}
+            <div>
+              <label class="label" for="device-name">{$_("signin_device_name")}</label>
+              <input
+                id="device-name"
+                class="input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength={DEVICE_NAME_MAX_LENGTH}
+                aria-describedby="device-name-hint"
+                value={signIn.deviceName}
+                oninput={(event) => signIn.setDeviceName(event.currentTarget.value)}
+              />
+              <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
+            </div>
+          {/if}
+        {:else if signIn.step === "apiKey"}
           <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_key_heading")}</legend>
           <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_key_hint")}</p>
           <div>
@@ -224,22 +238,17 @@
                   <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={() => signIn.useApiKey()}>
                     {$_("signin_use_api_key")}
                   </button>
+                {:else if signIn.offersApiToken}
+                  <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={() => signIn.useApiToken()}>
+                    {$_("signin_use_api_token")}
+                  </button>
                 {/if}
               </div>
             </div>
           {/if}
         </div>
 
-        {#if signIn.form === "apiToken"}
-          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
-            {#if signIn.busy}
-              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-              {$_("signin_signing_in")}
-            {:else}
-              {$_("signin_submit")}
-            {/if}
-          </button>
-        {:else if signIn.form === "password"}
+        {#if signIn.step === "password"}
           <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
             {#if signIn.busy}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
@@ -252,9 +261,13 @@
             <p class="hint text-center">{$_("signin_check_first")}</p>
           {/if}
           <p class="text-center">
-            <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
+            {#if signIn.isNgx}
+              <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiToken()}>{$_("signin_use_api_token")}</button>
+            {:else}
+              <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
+            {/if}
           </p>
-        {:else if signIn.form === "apiKey"}
+        {:else if signIn.step === "apiKey" || signIn.step === "apiToken"}
           <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
             {#if signIn.busy}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />

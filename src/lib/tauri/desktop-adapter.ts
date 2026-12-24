@@ -90,6 +90,8 @@ export type SignInOutcome =
    */
   | { kind: "otherUser"; displayName: string; existing: Account | null }
   | { kind: "twoFactor"; ticket: string }
+  /** Paperless-ngx wants the two-factor code: send it with the username and password again. */
+  | { kind: "codeRequired" }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
 interface SignInTarget {
@@ -120,6 +122,13 @@ export interface ApiKeySignIn extends SignInTarget {
 export interface ApiTokenSignIn extends SignInTarget {
   /** The API Auth Token from My Profile in Paperless-ngx. */
   apiToken: string;
+}
+
+export interface NgxPasswordSignIn extends SignInTarget {
+  username: string;
+  password: string;
+  /** The two-factor code, after `codeRequired`. */
+  code?: string;
 }
 
 /** Number of Local Files per state (Rust `StateCounts`). */
@@ -347,9 +356,14 @@ export interface AccountPort {
   signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome>;
   /**
    * Signs in to a Paperless-ngx Instance with an API Token, after checking it with an
-   * authenticated request. No password sign-in exists for Paperless-ngx.
+   * authenticated request.
    */
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome>;
+  /**
+   * Signs in to a Paperless-ngx Instance with username and password, which fetch the user's API
+   * Token. Only the token is saved. Answers `codeRequired` when the two-factor code is missing.
+   */
+  signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome>;
   /** After `otherUser`: adds that user as a new Account, or signs in to the one they already have. */
   acceptOtherUser(): Promise<SignInOutcome>;
   /** After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort). */
@@ -553,6 +567,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("sign_in_with_api_token", { ...request });
+  }
+
+  signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("sign_in_with_ngx_password", { ...request });
   }
 
   acceptOtherUser(): Promise<SignInOutcome> {

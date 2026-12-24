@@ -549,13 +549,47 @@ pub async fn sign_in_with_api_token(
         Ok(url) => url,
         Err(outcome) => return outcome,
     };
-    let Ok(client) = NgxInstanceClient::new(&url, &api_token) else {
+    complete_api_token_sign_in(&app, account_id, &url, &api_token).await
+}
+
+/// Signs in to a Paperless-ngx Instance with username and password: fetches the user's API Token
+/// and goes on as with a pasted one. Answers `codeRequired` when `code` is needed; the call is then
+/// repeated with it. Nothing keeps the password.
+#[tauri::command]
+pub async fn sign_in_with_ngx_password(
+    app: AppHandle,
+    account_id: Option<i64>,
+    url: String,
+    username: String,
+    password: String,
+    code: Option<String>,
+) -> SignInOutcome {
+    let url = match allowed_url(&url).await {
+        Ok(url) => url,
+        Err(outcome) => return outcome,
+    };
+    match account::fetch_ngx_api_token(&url, &username, &password, code.as_deref()).await {
+        Ok(api_token) => account::without_token_refusal(
+            complete_api_token_sign_in(&app, account_id, &url, &api_token).await,
+        ),
+        Err(outcome) => outcome,
+    }
+}
+
+/// Checks `api_token` at the allowed address `url` and saves the Account.
+async fn complete_api_token_sign_in(
+    app: &AppHandle,
+    account_id: Option<i64>,
+    url: &str,
+    api_token: &str,
+) -> SignInOutcome {
+    let Ok(client) = NgxInstanceClient::new(url, api_token) else {
         return SignInOutcome::failed(SignInFailure::InvalidToken);
     };
-    match account::sign_in_with_api_token(&client, &url, &api_token).await {
+    match account::sign_in_with_api_token(&client, url, api_token).await {
         Ok((account, server)) => {
             complete_sign_in(
-                &app,
+                app,
                 account_id,
                 account,
                 SignInRefresh::PaperlessNgx(&server),

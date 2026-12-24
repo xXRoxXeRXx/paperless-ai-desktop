@@ -30,6 +30,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 - Uploads (`post_document/`) answer only a task id; the outcome comes from `GET /api/tasks/?task_id=`. The task format differs between API 9 (`SUCCESS`, `related_document`) and API 10 (lowercase, `result_data`). This difference broke upstream PR #1087. Test against recorded fixtures.
 - Checksums are MD5 on 2.x and SHA-256 on 3.x. The `checksum__iexact` filter matches only a Document's first upload.
 - Paperless-ngx ≥ 3.0 keeps duplicates by default (a Duplicate Copy, flagged in `duplicate_documents`) unless `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`.
+- `POST /api/token/` trades username and password for the user's one API Token. Every refusal is a 400 told apart by its text (`MFA code is required`, `Invalid MFA code`); there is no ticket, so the code goes with the password again.
 - There is no `Idempotency-Key` and no API to revoke a token. Since 3.5, a host outside `PAPERLESS_ALLOWED_HOSTS` answers 400.
 
 Companion Mode is only detected: the connect check refuses it, and the start check (`SyncStatus::CompanionMode`) stops Synchronization for a stored Paperless-AI Account whose session now reports it.

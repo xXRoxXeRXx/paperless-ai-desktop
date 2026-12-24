@@ -1,13 +1,13 @@
 //! Signing in to an Instance: the device name the API Key is issued for, the password and
-//! two-factor steps, and saving the issued API Key in the credential store. A Paperless-ngx
-//! Instance signs in only with an API Token the user pasted.
+//! two-factor steps, and saving the issued API Key in the credential store. For a Paperless-ngx
+//! Instance they fetch the user's API Token, which the user can also paste.
 //!
 //! The password passes through here once and is never stored: only the API Key the Instance
-//! issues (or the API Token the user pasted) is saved.
+//! issues (or the API Token) is saved.
 
 use crate::credentials::{on_keyring, CredentialError, SharedCredentialStore, StoredAccount};
 use crate::db::accounts::Account;
-use crate::instance::ngx::{NgxServer, NgxUser};
+use crate::instance::ngx::{token, NgxServer, NgxUser};
 use crate::instance::{
     InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient, SessionUser, SignInResult,
 };
@@ -174,6 +174,9 @@ pub enum SignInOutcome {
     },
     /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
+    /// Paperless-ngx wants the two-factor code. It issues no ticket: send the code together with the
+    /// username and password again.
+    CodeRequired,
     /// The step failed. `message` is the Instance's own text, when it sent one.
     Failed {
         reason: SignInFailure,
@@ -253,7 +256,7 @@ fn log_step(instance_url: &str, step: Result<&StoredAccount, &SignInOutcome>) {
                 .map(|text| format!(" ({text})"))
                 .unwrap_or_default()
         ),
-        Err(SignInOutcome::TwoFactor { .. }) => {
+        Err(SignInOutcome::TwoFactor { .. } | SignInOutcome::CodeRequired) => {
             log::info!("sign-in to {instance_url}: two-factor code required");
         }
         // Only `Accounts` answers these.
@@ -299,7 +302,55 @@ async fn check_api_key(
     }
 }
 
-/// Signs in to a Paperless-ngx Instance with an API Token the user pasted. `client` must send
+/// Fetches the user's API Token from a Paperless-ngx Instance with the username and password, and the
+/// two-factor `code` once [`SignInOutcome::CodeRequired`] asked for it. The password is used for this
+/// one request only; [`sign_in_with_api_token`] signs in with the token.
+pub async fn fetch_ngx_api_token(
+    instance_url: &str,
+    username: &str,
+    password: &str,
+    code: Option<&str>,
+) -> SignInStep<String> {
+    let code = code.map(str::trim).filter(|code| !code.is_empty());
+    token::fetch_api_token(instance_url, username.trim(), password, code)
+        .await
+        .map_err(|error| {
+            let outcome = ngx_password_failure(error);
+            log_step(instance_url, Err(&outcome));
+            outcome
+        })
+}
+
+/// The outcome of a sign-in with a token from [`fetch_ngx_api_token`]. When that token is refused
+/// (e.g. a proxy drops the `Authorization` header), "invalid token" would name something the user
+/// never entered, so it becomes [`SignInFailure::Other`].
+pub fn without_token_refusal(outcome: SignInOutcome) -> SignInOutcome {
+    match outcome {
+        SignInOutcome::Failed {
+            reason: SignInFailure::InvalidToken,
+            ..
+        } => SignInOutcome::failed(SignInFailure::Other),
+        outcome => outcome,
+    }
+}
+
+fn ngx_password_failure(error: InstanceError) -> SignInOutcome {
+    match error.code() {
+        Some(token::CODE_REQUIRED) => SignInOutcome::CodeRequired,
+        Some(token::WRONG_CODE) => SignInOutcome::failed(SignInFailure::WrongCode),
+        Some(token::WRONG_CREDENTIALS) => SignInOutcome::failed(SignInFailure::WrongCredentials),
+        _ => match error {
+            // Paperless-ngx answers neither here; a proxy in front of it may. No token was sent.
+            InstanceError::Unauthorized { .. } | InstanceError::Forbidden { .. } => {
+                SignInOutcome::failed(SignInFailure::Other)
+            }
+            error => ngx_failure(error),
+        },
+    }
+}
+
+/// Signs in to a Paperless-ngx Instance with an API Token the user pasted, or the one
+/// [`fetch_ngx_api_token`] answered. `client` must send
 /// `api_token`. The token is checked with authenticated requests (the API version, then the user
 /// it belongs to) before it is accepted. Answers the agreed server too, so the caller can store its
 /// version.
@@ -518,6 +569,51 @@ mod tests {
             sign_in_with_api_token(&fake, URL, "tok").await,
             Err(SignInOutcome::failed(SignInFailure::Unreachable))
         );
+    }
+
+    #[test]
+    fn a_refused_ngx_password_never_reads_as_a_refused_token() {
+        let unauthorized = |code: Option<&str>| {
+            ngx_password_failure(InstanceError::Unauthorized {
+                code: code.map(str::to_owned),
+                message: None,
+            })
+        };
+        assert_eq!(
+            unauthorized(Some(token::CODE_REQUIRED)),
+            SignInOutcome::CodeRequired
+        );
+        for (code, reason) in [
+            (Some(token::WRONG_CODE), SignInFailure::WrongCode),
+            (
+                Some(token::WRONG_CREDENTIALS),
+                SignInFailure::WrongCredentials,
+            ),
+            // A proxy in front of Paperless-ngx.
+            (None, SignInFailure::Other),
+        ] {
+            assert_eq!(unauthorized(code), SignInOutcome::failed(reason));
+        }
+        assert_eq!(
+            ngx_password_failure(InstanceError::RateLimited {
+                retry_after_secs: None
+            }),
+            SignInOutcome::failed(SignInFailure::RateLimited)
+        );
+        assert_eq!(
+            serde_json::to_value(SignInOutcome::CodeRequired).unwrap(),
+            serde_json::json!({ "kind": "codeRequired" })
+        );
+        // The fetched token is refused; other failures stay as they are.
+        for (reason, shown) in [
+            (SignInFailure::InvalidToken, SignInFailure::Other),
+            (SignInFailure::Unreachable, SignInFailure::Unreachable),
+        ] {
+            assert_eq!(
+                without_token_refusal(SignInOutcome::failed(reason)),
+                SignInOutcome::failed(shown)
+            );
+        }
     }
 
     fn password<'a>(username: &'a str, password: &'a str) -> Credentials<'a> {

@@ -39,9 +39,10 @@ function fill(controller: SignInController, username: string, password: string) 
 describe("SignInController with an API Token", () => {
   it("signs in to Paperless-ngx and forgets the token", async () => {
     const { controller, signedIn } = setup();
+    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    controller.useApiToken();
     expect(controller.canSubmitApiToken).toBe(false);
     controller.apiToken = "ngx_demo_anna";
-    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
     await controller.submit();
     expect(signedIn).toHaveBeenCalledWith(
       signedInAs({ id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx3.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" }),
@@ -51,8 +52,9 @@ describe("SignInController with an API Token", () => {
 
   it("names the refusal, with the version or host it found", async () => {
     const { controller, signedIn } = setup();
-    controller.apiToken = "wrong";
     controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    controller.useApiToken();
+    controller.apiToken = "wrong";
     await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_invalid_token" });
     // A refused token is cleared, as a refused API Key is.
@@ -72,6 +74,107 @@ describe("SignInController with an API Token", () => {
     });
     expect(signedIn).not.toHaveBeenCalled();
     expect(controller.apiToken).toBe("ngx_demo_anna");
+  });
+});
+
+describe("SignInController with a Paperless-ngx password", () => {
+  const NGX = "https://ngx3.example";
+
+  function atNgx(fake = new FakeDesktopAdapter()) {
+    const all = setup(fake);
+    all.controller.setInstance(checked(NGX, "paperlessNgx"));
+    return all;
+  }
+
+  it("starts with the password, signs in and forgets it", async () => {
+    const { fake, controller, signedIn } = atNgx();
+    expect(controller.step).toBe("password");
+    fill(controller, "anna", FAKE_PASSWORD);
+    await controller.submit();
+    expect(signedIn).toHaveBeenCalledWith(
+      signedInAs({ id: 1, kind: "paperlessNgx", instanceUrl: NGX, userId: "3", displayName: "Anna Muster", name: "Anna Muster" }),
+    );
+    expect(controller.password).toBe("");
+    expect(fake.deviceNames).toEqual([]);
+  });
+
+  it("sends the password again with the code and keeps it after a wrong one", async () => {
+    const { fake, controller, signedIn } = atNgx();
+    const send = vi.spyOn(fake, "signInWithNgxPassword");
+    fill(controller, "bob", FAKE_PASSWORD);
+    await controller.submit();
+    expect(controller.step).toBe("code");
+    controller.code = "111111";
+    await controller.submit();
+    expect(controller.message).toEqual({ key: "signin_error_wrong_code" });
+    expect(controller.code).toBe("");
+    expect(controller.step).toBe("code");
+    controller.code = "123456";
+    await controller.submit();
+    expect(send).toHaveBeenLastCalledWith({ url: NGX, accountId: undefined, username: "bob", password: FAKE_PASSWORD, code: "123456" });
+    expect(signedIn).toHaveBeenCalledOnce();
+    expect(controller.password).toBe("");
+  });
+
+  it("forgets the password when the user leaves the code step", async () => {
+    for (const leave of ["back", "address", "reset"]) {
+      const { controller } = atNgx();
+      fill(controller, "bob", FAKE_PASSWORD);
+      await controller.submit();
+      if (leave === "back") controller.backToPassword();
+      else if (leave === "address") controller.setInstance(null);
+      else controller.reset();
+      expect(controller.step).toBe("password");
+      expect(controller.password).toBe("");
+    }
+  });
+
+  it("offers the API Token after refused credentials and unexpected answers only", async () => {
+    const { fake, controller } = atNgx();
+    fill(controller, "anna", "wrong");
+    await controller.submit();
+    expect(controller.message).toEqual({ key: "signin_error_wrong_credentials_ngx" });
+    expect(controller.password).toBe("");
+    expect(controller.offersApiToken).toBe(true);
+
+    const send = vi.spyOn(fake, "signInWithNgxPassword");
+    for (const [reason, offered] of [["other", true], ["rateLimited", false], ["unreachable", false]] as const) {
+      send.mockResolvedValueOnce({ kind: "failed", reason, message: null });
+      fill(controller, "anna", FAKE_PASSWORD);
+      await controller.submit();
+      expect(controller.offersApiToken).toBe(offered);
+    }
+    controller.useApiToken();
+    expect(controller.step).toBe("apiToken");
+    expect(controller.password).toBe("");
+  });
+
+  it("asks for a new code after any failure in the code step and keeps the password", async () => {
+    const { fake, controller } = atNgx();
+    fill(controller, "bob", FAKE_PASSWORD);
+    await controller.submit();
+    const send = vi.spyOn(fake, "signInWithNgxPassword");
+    for (const reason of ["unreachable", "keyringUnavailable", "other"] as const) {
+      send.mockResolvedValueOnce({ kind: "failed", reason, message: null });
+      controller.code = "123456";
+      await controller.submit();
+      expect(controller.step).toBe("code");
+      expect(controller.code).toBe("");
+      expect(controller.password).toBe(FAKE_PASSWORD);
+      expect(controller.offersApiToken).toBe(reason === "other");
+    }
+  });
+
+  it("asks for the password again when it is refused in the code step", async () => {
+    const { fake, controller } = atNgx();
+    fill(controller, "bob", FAKE_PASSWORD);
+    await controller.submit();
+    vi.spyOn(fake, "signInWithNgxPassword").mockResolvedValueOnce({ kind: "failed", reason: "wrongCredentials", message: null });
+    controller.code = "123456";
+    await controller.submit();
+    expect(controller.step).toBe("password");
+    expect(controller.password).toBe("");
+    expect(controller.message).toEqual({ key: "signin_error_wrong_credentials_ngx" });
   });
 });
 
@@ -399,19 +502,22 @@ describe("SignInController", () => {
 });
 
 describe("SignInController and the checked Instance", () => {
-  it("shows the API Token for Paperless-ngx and the current step for Paperless-AI", () => {
+  it("goes back to the password when the pasted credential does not fit the Instance", () => {
     const controller = new SignInController(new FakeDesktopAdapter());
-    expect(controller.form).toBe("password");
+    expect(controller.step).toBe("password");
     controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
-    expect(controller.form).toBe("apiToken");
+    expect(controller.step).toBe("password");
+    controller.useApiToken();
     expect(controller.canSubmit).toBe(false);
     controller.apiToken = "ngx_demo_anna";
     expect(controller.canSubmit).toBe(true);
 
     controller.setInstance(checked(URL));
-    expect(controller.form).toBe("password");
+    expect(controller.step).toBe("password");
     controller.useApiKey();
-    expect(controller.form).toBe("apiKey");
+    expect(controller.step).toBe("apiKey");
+    controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    expect(controller.step).toBe("password");
   });
 
   it("sends nothing before an address was checked", async () => {
@@ -432,13 +538,13 @@ describe("SignInController and the checked Instance", () => {
     const { controller } = setup();
     fill(controller, "bob", FAKE_PASSWORD);
     await controller.submit();
-    expect(controller.form).toBe("code");
+    expect(controller.step).toBe("code");
 
     controller.setInstance(checked(URL));
-    expect(controller.form).toBe("code");
+    expect(controller.step).toBe("code");
 
     controller.setInstance(null);
-    expect(controller.form).toBe("password");
+    expect(controller.step).toBe("password");
     expect(controller.password).toBe("");
   });
 
@@ -455,10 +561,11 @@ describe("SignInController and the checked Instance", () => {
 
     controller.setInstance(checked("https://other.example"));
     expect(controller.message).toBeNull();
-    expect(controller.form).toBe("apiKey");
+    expect(controller.step).toBe("apiKey");
 
-    controller.apiToken = "wrong";
     controller.setInstance(checked("https://ngx3.example", "paperlessNgx"));
+    controller.useApiToken();
+    controller.apiToken = "wrong";
     await controller.submit();
     expect(controller.message).toEqual({ key: "signin_error_invalid_token" });
     controller.setInstance(null);

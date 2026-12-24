@@ -116,7 +116,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 **Acceptance Criteria:**
 - [ ] URL normalisation and the HTTP policy are unchanged (US-006 of v1).
 - [ ] The app first calls Paperless-AI's `GET /api/session`. When that does not answer like Paperless-AI, it checks for Paperless-ngx (`GET /api/` answering with Paperless-ngx's headers or its 401 body). New outcomes on the connect screen:
-  - "Connected: Paperless-ngx". The sign-in form then asks for an API Token;
+  - "Connected: Paperless-ngx". The sign-in form then asks for username and password, or an API Token;
   - Paperless-AI in Companion Mode: "This Paperless-AI uses Paperless-ngx as its archive. Connect to your Paperless-ngx address instead." No sign-in is offered.
 - [ ] The version check for Paperless-ngx happens after the token is entered (US-008), because the version headers need an authenticated request.
 - [ ] The fake adapter has demo addresses for Paperless-ngx 2.x, 3.x and too old, and for Companion Mode. They are listed in `docs/development.md`.
@@ -126,7 +126,11 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 **Description:** As a Paperless-ngx user, I want to paste my API Token, so the app can upload for me.
 
 **Acceptance Criteria:**
-- [ ] One field "API Token", with the hint: "In Paperless-ngx, open My Profile and copy or generate the API Auth Token." No password sign-in for Paperless-ngx.
+- [ ] One field "API Token", with the hint: "In Paperless-ngx, open My Profile and copy or generate the API Auth Token."
+- [ ] The form opens with username and password (added after v1 of this PRD); links lead to the API Token field and back. `POST /api/token/` trades them for the user's API Token, and the app goes on as with a pasted one. The hint says: "Your password is not saved. The app uses it to get your API token from Paperless-ngx." There is no device name: Paperless-ngx keeps one token per user.
+- [ ] Two-factor: Paperless-ngx answers 400 "MFA code is required". The app shows the code field and sends username, password and `code` again, because there is no ticket. The form keeps the password in memory until the sign-in succeeds or the user leaves it. The password is never stored or logged.
+- [ ] Refusals (all 400, told apart by `non_field_errors`): "Invalid MFA code" shows "wrong code"; any other text shows "wrong username or password" with a hint for single sign-on users and a button to the API Token field. An unexpected answer offers the button too. 429 (5 attempts a minute by default since 3.0) shows "too many attempts".
+- [ ] Still open: verify the password and two-factor sign-in against a real 2.x and 3.x server. The texts come from the Paperless-ngx source (2.16.0, 3.0.0, dev).
 - [ ] The app validates the token with an authenticated request (US-003). It shows: invalid token (401), version too old (below 2.16), host name not allowed (3.5+), or not reachable.
 - [ ] On success it stores the Account (kind `paperlessNgx`, URL, user id, display name, token) in the OS keyring and runs the binding check of v1 US-008.
 - [ ] The main window shows the user, the Instance URL and "Paperless-ngx <version>".
@@ -137,7 +141,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 **Acceptance Criteria:**
 - [ ] Sign out removes the keyring entry and stops Synchronization, keeping Watched Folders and `local_files` (v1 US-008). It makes no request to Paperless-ngx.
-- [ ] The confirmation says: "The API Token stays valid in Paperless-ngx. To revoke it, generate a new one in My Profile."
+- [ ] The confirmation says: "The API Token stays valid in Paperless-ngx. To revoke it, generate a new one in My Profile. This also signs out other apps that use the old token."
 - [ ] A 401 during Synchronization shows "Please sign in again", as in v1.
 - [ ] Verify in the browser.
 
@@ -229,7 +233,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 ## 6. Non-Goals
 
-- No password or two-factor sign-in for Paperless-ngx; API Token only.
+- No single sign-on in the app, and no two-factor recovery codes (`/api/token/` accepts only codes from an authenticator app). These users paste their API Token.
 - No support for Paperless-ngx below 2.16, and no Document Versions below 3.0.
 - No Libraries, owners or permissions for Paperless-ngx uploads: Paperless-ngx's defaults apply.
 - No Processing Status for a Paperless-ngx Instance.
@@ -239,7 +243,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 ## 7. Design Considerations
 
-- The connect screen stays one screen. After the address check, the sign-in form fits the kind: password and two-factor or API Key for Paperless-AI, API Token for Paperless-ngx.
+- The connect screen stays one screen. After the address check, the sign-in form fits the kind: password and two-factor or API Key for Paperless-AI, password and two-factor or API Token for Paperless-ngx.
 - The Companion Mode message (US-007, US-016) explains the way forward ("connect to your Paperless-ngx"); it is not an error.
 - Wording: "Paperless-ngx" is a product name and stays as it is in both languages. Glossary terms as in GLOSSARY.md.
 

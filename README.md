@@ -50,9 +50,9 @@ One of these servers (the "Instance"):
 | Server | Version | Sign-in | Document Versions |
 |---|---|---|---|
 | **Paperless-AI** with its Built-in Archive | **version 4.9.0 or newer** | User name and password (with two-factor code), or a personal API Key | Yes |
-| **Paperless-ngx** | **2.16 or newer** | API Token | From 3.0 |
+| **Paperless-ngx** | **2.16 or newer** | User name and password (with two-factor code), or your API Token | From 3.0 |
 
-- **Paperless-AI in Companion Mode** (its documents live in Paperless-ngx): connect the app to that **Paperless-ngx** instead, with an API Token. Paperless-AI still processes the documents, as it does with every upload to Paperless-ngx. If you enter the Paperless-AI address, the app tells you so.
+- **Paperless-AI in Companion Mode** (its documents live in Paperless-ngx): connect the app to that **Paperless-ngx** instead. Paperless-AI still processes the documents, as it does with every upload to Paperless-ngx. If you enter the Paperless-AI address, the app tells you so.
 - `https://` for the server address. Plain `http://` is accepted only for addresses in your home network (for example `192.168.x.x`, `nas.local`, `localhost`); the app then shows a "Not encrypted" note. If the name points outside your home network later, for example while you travel, the app sends nothing until you are back. The app connects to `http://` addresses directly, not through a proxy.
 - Paperless-ngx 3.5 and newer answer only to the host names in `PAPERLESS_ALLOWED_HOSTS`. If the app reports that Paperless-ngx refuses the address, add the host name you entered there.
 
@@ -120,7 +120,7 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 1. Enter the address of your server. The app finds out whether it is Paperless-AI or Paperless-ngx and checks the version.
 2. Sign in:
    - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key (Paperless-AI → Settings → API keys).
-   - **Paperless-ngx:** paste your API Token. In Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
+   - **Paperless-ngx:** with your user name and password (and the two-factor code, if you use one), or paste your API Token. If you use single sign-on, you need the token: in Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
 
    The app keeps only the API Key or API Token, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
 3. Add one or more Watched Folders. The first scan uploads what is not in the archive yet; after that, new and changed files are picked up within seconds.

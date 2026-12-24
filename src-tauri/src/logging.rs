@@ -184,7 +184,7 @@ mod tests {
     use crate::account::{self, Credentials, SignInOutcome};
     use crate::instance::{HttpInstanceClient, PaperlessAiClient, UploadStatus};
     use serde_json::json;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const API_KEY: &str = "pai_leakcheck_7f3e9a41";
@@ -312,6 +312,28 @@ mod tests {
             .unwrap();
         assert_eq!(uploaded.status, UploadStatus::Stored);
 
+        // Paperless-ngx: the password alone, then with the code, which answers the API Token.
+        let ngx = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/token/"))
+            .and(body_partial_json(json!({ "code": CODE })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "token": API_KEY })))
+            .mount(&ngx)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/token/"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({ "non_field_errors": ["MFA code is required"] })),
+            )
+            .mount(&ngx)
+            .await;
+        let ngx_url = ngx.uri();
+        let first = account::fetch_ngx_api_token(&ngx_url, " anna ", PASSWORD, None).await;
+        assert_eq!(first, Err(SignInOutcome::CodeRequired));
+        let token = account::fetch_ngx_api_token(&ngx_url, "anna", PASSWORD, Some(CODE)).await;
+        assert_eq!(token.as_deref(), Ok(API_KEY));
+
         // Every step is in the log ...
         let lines = capture::lines();
         for expected in [
@@ -319,6 +341,8 @@ mod tests {
             format!("signed in to {url} as user 3"),
             format!("sign-in to {url} failed: Forbidden (Account disabled)"),
             "POST /api/documents/upload -> 200".to_owned(),
+            format!("sign-in to {ngx_url}: two-factor code required"),
+            "POST /api/token/ -> 200".to_owned(),
         ] {
             assert!(
                 lines.iter().any(|line| line.contains(&expected)),

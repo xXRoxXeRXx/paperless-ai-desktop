@@ -529,6 +529,9 @@ describe("TauriDesktopAdapter", () => {
     await new TauriDesktopAdapter().signInWithApiToken({ url: "https://x", apiToken: "tok" });
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_token", { url: "https://x", apiToken: "tok" });
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
+    const password = { url: "https://x", username: "anna", password: "pw", code: "123456" };
+    await new TauriDesktopAdapter().signInWithNgxPassword(password);
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_ngx_password", password);
   });
 
   it("names the Account of a repeated sign-in and answers the question about another user", async () => {

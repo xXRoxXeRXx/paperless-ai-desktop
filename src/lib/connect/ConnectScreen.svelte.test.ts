@@ -67,7 +67,7 @@ describe("ConnectScreen", () => {
     expect(screen.getByTestId("not-encrypted")).toHaveTextContent(en.connect_not_encrypted);
   });
 
-  it("asks a Paperless-ngx Instance for an API token instead of a password", async () => {
+  it("asks for the Paperless-ngx password first and reaches the API token and back", async () => {
     setup();
     await checkAddress("ngx3.example");
 
@@ -75,16 +75,38 @@ describe("ConnectScreen", () => {
     expect(screen.getByText(`${en.connect_ngx_version_later} · https://ngx3.example`)).toBeInTheDocument();
     const form = screen.getByTestId("sign-in-form");
     expect(form).toBeEnabled();
-    expect(within(form).getByText(en.signin_api_token_hint)).toBeInTheDocument();
-    expect(within(form).getByLabelText(en.signin_api_token)).toBeInTheDocument();
-    expect(within(form).queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+    expect(within(form).getByLabelText(en.signin_password)).toHaveAccessibleDescription(en.signin_password_ngx_hint);
+    expect(within(form).queryByLabelText(en.signin_device_name)).not.toBeInTheDocument();
     expect(within(form).queryByText(en.signin_use_api_key)).not.toBeInTheDocument();
     expect(within(form).getAllByRole("button", { name: en.signin_submit })).toHaveLength(1);
+
+    await fireEvent.click(within(form).getByRole("button", { name: en.signin_use_api_token }));
+    expect(within(form).getByText(en.signin_api_token_hint)).toBeInTheDocument();
+    expect(within(form).getByLabelText(en.signin_api_token)).toHaveFocus();
+    expect(within(form).queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+    await fireEvent.click(within(form).getByRole("button", { name: en.signin_use_password }));
+    expect(within(form).getByLabelText(en.signin_password)).toBeInTheDocument();
+  });
+
+  it("signs in to Paperless-ngx with password and two-factor code", async () => {
+    const { signedIn } = setup();
+    await checkAddress("ngx3.example");
+    await enterCredentials("bob", "wrong");
+    const message = await screen.findByTestId("sign-in-message");
+    expect(message).toHaveTextContent(en.signin_error_wrong_credentials_ngx);
+    expect(within(message).getByRole("button", { name: en.signin_use_api_token })).toBeInTheDocument();
+
+    await enterCredentials("bob", FAKE_PASSWORD);
+    await fireEvent.input(await screen.findByLabelText(en.signin_code), { target: { value: "123456" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_code_submit }));
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
+    expect(signedIn.mock.calls[0][0]).toMatchObject({ account: { kind: "paperlessNgx", userId: "4" } });
   });
 
   it("signs in to Paperless-ngx with the API token and shows a refused token", async () => {
     const { signedIn } = setup();
     await checkAddress("ngx3.example");
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_use_api_token }));
     const submit = screen.getByRole("button", { name: en.signin_submit });
     expect(submit).toBeDisabled();
 
@@ -104,6 +126,7 @@ describe("ConnectScreen", () => {
     await fireEvent.input(screen.getByLabelText(de.connect_url_label), { target: { value: "ngxold.example" } });
     await fireEvent.click(screen.getByRole("button", { name: de.connect_check }));
     await screen.findByTestId("connect-message");
+    await fireEvent.click(screen.getByRole("button", { name: de.signin_use_api_token }));
     await fireEvent.input(screen.getByLabelText(de.signin_api_token), { target: { value: "ngx_demo_anna" } });
     await fireEvent.click(screen.getByRole("button", { name: de.signin_submit }));
     expect(await screen.findByTestId("sign-in-message")).toHaveTextContent(

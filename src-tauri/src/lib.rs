@@ -87,6 +87,7 @@ pub fn run() {
             commands::sign_in_with_code,
             commands::sign_in_with_api_key,
             commands::sign_in_with_api_token,
+            commands::sign_in_with_ngx_password,
             commands::accept_other_user,
             commands::decline_other_user,
             commands::sign_out,

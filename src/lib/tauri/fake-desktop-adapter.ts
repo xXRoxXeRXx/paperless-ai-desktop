@@ -17,6 +17,7 @@ import type {
   InstanceInfo,
   AvailableUpdate,
   UpdateDownloadEvent,
+  NgxPasswordSignIn,
   PasswordSignIn,
   Preferences,
   RevealOutcome,
@@ -63,6 +64,15 @@ export const DEMO_API_KEYS: Record<string, number> = { pai_demo_anna: 1, pai_dem
 export const DEMO_API_TOKENS: Record<string, { id: number; displayName: string }> = {
   ngx_demo_anna: { id: 3, displayName: "Anna Muster" },
   ngx_demo_bob: { id: 4, displayName: "bob" },
+};
+
+/**
+ * The demo Paperless-ngx users for the password sign-in, which answers their API Token: the same
+ * names, password and two-factor code as `DEMO_USERS`.
+ */
+export const DEMO_NGX_USERS: Record<string, { password: string; twoFactorCode?: string; apiToken: string }> = {
+  anna: { password: FAKE_PASSWORD, apiToken: "ngx_demo_anna" },
+  bob: { password: FAKE_PASSWORD, twoFactorCode: "123456", apiToken: "ngx_demo_bob" },
 };
 
 /** A key the fake treats as the global legacy key: valid, but it belongs to no user. */
@@ -195,6 +205,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   signInWithCode: true,
   signInWithApiKey: true,
   signInWithApiToken: true,
+  signInWithNgxPassword: true,
   acceptOtherUser: true,
   declineOtherUser: true,
   onOtherUserDeclined: true,
@@ -689,8 +700,26 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return this.signedIn(url, user, accountId);
   }
 
-  async signInWithApiToken({ url, accountId, apiToken }: ApiTokenSignIn): Promise<SignInOutcome> {
+  async signInWithNgxPassword({ url, accountId, username, password, code }: NgxPasswordSignIn): Promise<SignInOutcome> {
     await this.delay();
+    const host = hostOf(url);
+    if (host.includes("badhost")) return { kind: "failed", reason: "hostNotAllowed", message: host };
+    const user = DEMO_NGX_USERS[username.trim()];
+    // As Paperless-ngx: no ticket, so the password is checked again together with the code.
+    if (!user || user.password !== password) return { kind: "failed", reason: "wrongCredentials", message: null };
+    if (user.twoFactorCode && !code?.trim()) return { kind: "codeRequired" };
+    if (user.twoFactorCode && code?.trim() !== user.twoFactorCode) {
+      return { kind: "failed", reason: "wrongCode", message: null };
+    }
+    return this.#signInWithToken({ url, accountId, apiToken: user.apiToken });
+  }
+
+  async signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
+    await this.delay();
+    return this.#signInWithToken(request);
+  }
+
+  #signInWithToken({ url, accountId, apiToken }: ApiTokenSignIn): SignInOutcome {
     const instanceUrl = normaliseUrl(url);
     const host = new URL(instanceUrl).hostname;
     if (host.includes("badhost")) return { kind: "failed", reason: "hostNotAllowed", message: host };
