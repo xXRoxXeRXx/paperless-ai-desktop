@@ -283,6 +283,67 @@ mod tests {
     }
 
     #[test]
+    fn linux_entries_are_installed_and_translated() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let files = config["bundle"]["linux"]["deb"]["files"]
+            .as_object()
+            .unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |target: &str| {
+            std::fs::read_to_string(root.join(files[target].as_str().unwrap()))
+                .unwrap()
+                // A checkout on Windows can have them.
+                .replace("\r\n", "\n")
+        };
+        let command = format!(
+            "\nExec={} {} %F\n",
+            env!("CARGO_PKG_NAME"),
+            sent_files::SEND_ARGUMENT
+        );
+
+        // In the "Send To" menu, so the name of the app is enough.
+        let thunar = read("/usr/share/Thunar/sendto/paperless-ai-desktop.desktop");
+        assert!(thunar.contains(&command));
+        assert!(thunar.contains(&format!("\nName={PRODUCT_NAME}\n")));
+
+        let dolphin = read("/usr/share/kio/servicemenus/paperless-ai-desktop.desktop");
+        let nemo = read("/usr/share/nemo/actions/paperless-ai-desktop.nemo_action");
+        let nautilus = read("/usr/share/nautilus-python/extensions/paperless_ai_desktop.py");
+        assert!(dolphin.contains(&command));
+        assert!(nemo.contains(&command));
+        assert!(nautilus.contains(&format!(
+            "[\"{}\", \"{}\", *paths]",
+            env!("CARGO_PKG_NAME"),
+            sent_files::SEND_ARGUMENT
+        )));
+
+        // The same titles as in the Finder.
+        for entry in std::fs::read_dir(root.join("macos")).unwrap() {
+            let directory = entry.unwrap().path();
+            let language = directory.file_stem().unwrap().to_str().unwrap().to_owned();
+            let strings = std::fs::read_to_string(directory.join("ServicesMenu.strings")).unwrap();
+            let title = strings.trim().rsplit('"').nth(1).unwrap();
+            let locale = match language.as_str() {
+                "pt-BR" => "pt",
+                "zh-Hans" => "zh_CN",
+                other => other,
+            };
+            let key = match locale {
+                "en" => "Name".to_owned(),
+                other => format!("Name[{other}]"),
+            };
+            for file in [&dolphin, &nemo] {
+                assert!(file.contains(&format!("\n{key}={title}\n")), "{language}");
+            }
+            assert!(
+                nautilus.contains(&format!("\"{locale}\": \"{title}\"")),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
     fn updater_reads_github_releases_with_a_minisign_key() {
         use base64::Engine;
         let config: serde_json::Value =

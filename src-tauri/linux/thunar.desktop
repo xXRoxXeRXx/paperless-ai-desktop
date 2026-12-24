@@ -1,0 +1,7 @@
+# The entry in Thunar's "Send To" menu (#69). No `MimeType`: Thunar hides the entry with one for every
+# file. So folders have it too, and the app refuses them.
+[Desktop Entry]
+Type=Application
+Name=Paperless-AI Desktop
+Icon=paperless-ai-desktop
+Exec=paperless-ai-desktop --send %F

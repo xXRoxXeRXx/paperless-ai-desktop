@@ -35,6 +35,8 @@ A start with `--send <path>…` hands the files to the running copy, or keeps th
 
 On macOS the entry is a Service, declared in [Info.plist](../src-tauri/Info.plist) and answered by [finder_service.rs](../src-tauri/src/finder_service.rs). It needs no installer and no notarization, and it goes away with the app; a Quick Action would be a file of its own in `~/Library/Services` that stays behind. macOS passes the files as a call to the running app, not as `--send`. Only a bundled app has the entry, so test it with `npx tauri build --bundles app` and the app in `/Applications`. macOS caches Services: after a change run `/System/Library/CoreServices/pbs -update` and restart the Finder. `NSPortName` has to be the name of the app, so change it together with `productName`.
 
+On Linux the `.deb` installs one entry per file manager from [src-tauri/linux/](../src-tauri/linux/) (`bundle.linux.deb.files` in `tauri.conf.json`), each of which runs `paperless-ai-desktop --send` with the files. There is no "Open with" entry on purpose: a `.desktop` file with `MimeType=` becomes the default program for every type that has no other default, and even took PDF from another program in a test on Ubuntu 24.04. GNOME Files has no declarative entries, so its entry is a Python extension that needs `python3-nautilus`, a recommended package of the `.deb`. It is not a dependency, because the in-app update installs the `.deb` with `dpkg -i`: that ignores recommended packages, but fails on a missing dependency. The AppImage has no entry: it installs nothing, and a file written into the home directory would stay behind.
+
 The plugin does not find the running copy in these cases, and a second one starts:
 
 - Linux without a D-Bus session bus.
@@ -59,11 +61,11 @@ To add or change a string:
 3. A count that can exceed 999 is `{count, number}` or, in a plural, `#`, so it gets the separators of the language. Polish needs `one`, `few`, `many` and `other`; Chinese and Japanese only `other`.
 4. An apostrophe directly before a brace (`l'{name}`) switches the placeholder off. Rephrase.
 
-The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys. The title of the Finder entry is in `src-tauri/macos/<language>.lproj/ServicesMenu.strings`, because macOS reads it from the app bundle.
+The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys. The title of the Finder entry is in `src-tauri/macos/<language>.lproj/ServicesMenu.strings`, because macOS reads it from the app bundle. The same titles are in `src-tauri/linux/` for the Linux file managers.
 
 The system language is mapped to a UI language twice: `resolveLocale` in the frontend and `Locale::from_tag` in the backend. Both are tested with `language-tags.json`. Every `pt-*` is Portuguese (Brazil); Traditional Chinese falls back to English.
 
-To add a language, extend `index.ts`, the `Language` and `Locale` enums, the tray texts, the Finder entry (also in `tauri.conf.json`), `language-tags.json`, `terms.md` and the README. If Geist lacks its characters, name system fonts for it in `app.css`, as for Chinese and Japanese.
+To add a language, extend `index.ts`, the `Language` and `Locale` enums, the tray texts, the Finder entry (also in `tauri.conf.json`), the Linux entries, `language-tags.json`, `terms.md` and the README. If Geist lacks its characters, name system fonts for it in `app.css`, as for Chinese and Japanese.
 
 To see a language, start the browser with it as its language, or choose it in Settings. Check long texts at the minimum window size of 800 × 560.
 

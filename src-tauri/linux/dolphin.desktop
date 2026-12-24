@@ -1,0 +1,22 @@
+# The entry in Dolphin's context menu (#69). `application/octet-stream` is every file, but no folder.
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=application/octet-stream;
+X-KDE-Protocols=file
+X-KDE-Priority=TopLevel
+Actions=send;
+
+[Desktop Action send]
+Name=Send to Paperless-AI Desktop
+Name[de]=An Paperless-AI Desktop senden
+Name[es]=Enviar a Paperless-AI Desktop
+Name[fr]=Envoyer vers Paperless-AI Desktop
+Name[it]=Invia a Paperless-AI Desktop
+Name[ja]=Paperless-AI Desktop に送信
+Name[nl]=Naar Paperless-AI Desktop sturen
+Name[pl]=Wyślij do Paperless-AI Desktop
+Name[pt]=Enviar para o Paperless-AI Desktop
+Name[zh_CN]=发送到 Paperless-AI Desktop
+Icon=paperless-ai-desktop
+Exec=paperless-ai-desktop --send %F

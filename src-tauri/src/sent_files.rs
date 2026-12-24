@@ -27,8 +27,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-/// The argument before the paths. The installer writes it into the "Send to" entry
-/// (`windows/installer-hooks.nsh`).
+/// The argument before the paths. The entries of the file managers contain it: "Send to" on Windows
+/// (`windows/installer-hooks.nsh`) and those of the `.deb` (`linux/`).
 pub const SEND_ARGUMENT: &str = "--send";
 
 /// The frontend event that tells the window to take the [`FilesToSend`].

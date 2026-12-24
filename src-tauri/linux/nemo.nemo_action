@@ -1,0 +1,16 @@
+# The entry in Nemo's context menu (#69).
+[Nemo Action]
+Name=Send to Paperless-AI Desktop
+Name[de]=An Paperless-AI Desktop senden
+Name[es]=Enviar a Paperless-AI Desktop
+Name[fr]=Envoyer vers Paperless-AI Desktop
+Name[it]=Invia a Paperless-AI Desktop
+Name[ja]=Paperless-AI Desktop に送信
+Name[nl]=Naar Paperless-AI Desktop sturen
+Name[pl]=Wyślij do Paperless-AI Desktop
+Name[pt]=Enviar para o Paperless-AI Desktop
+Name[zh_CN]=发送到 Paperless-AI Desktop
+Icon-Name=paperless-ai-desktop
+Exec=paperless-ai-desktop --send %F
+Selection=notnone
+Extensions=nodirs;

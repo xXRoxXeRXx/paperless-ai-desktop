@@ -54,6 +54,17 @@
         "installerHooks": "./windows/installer-hooks.nsh"
       }
     },
+    "linux": {
+      "deb": {
+        "recommends": ["python3-nautilus"],
+        "files": {
+          "/usr/share/Thunar/sendto/paperless-ai-desktop.desktop": "./linux/thunar.desktop",
+          "/usr/share/kio/servicemenus/paperless-ai-desktop.desktop": "./linux/dolphin.desktop",
+          "/usr/share/nautilus-python/extensions/paperless_ai_desktop.py": "./linux/nautilus.py",
+          "/usr/share/nemo/actions/paperless-ai-desktop.nemo_action": "./linux/nemo.nemo_action"
+        }
+      }
+    },
     "macOS": {
       "files": {
         "Resources/de.lproj": "./macos/de.lproj",

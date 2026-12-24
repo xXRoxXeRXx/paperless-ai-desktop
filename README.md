@@ -33,7 +33,7 @@ Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXR
 ## Features
 
 - **Watched Folders**: Add one or more folders. The app uploads every supported file in them and picks up new and changed files within seconds. Exclusion Patterns leave out what you don't want in the archive.
-- **Send single files** (Windows and macOS): Right-click files in Explorer or the Finder and send them to your archive, without adding their folder. [More](#send-single-files)
+- **Send single files**: Right-click files in your file manager and send them to your archive, without adding their folder. [More](#send-single-files)
 - **One-way**: Files go from your computer to the archive, never back.
 - **Your files stay untouched**: The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
 - **No double uploads**: Before uploading, the app asks the archive whether it already holds the file. If it does, the file is recorded as a Duplicate and not uploaded. This also holds after crashes, network drops and restarts, with [one gap on Paperless-ngx](#duplicates-on-paperless-ngx).
@@ -118,7 +118,7 @@ chmod +x "Paperless-AI.Desktop_<version>_amd64.AppImage"
 "./Paperless-AI.Desktop_<version>_amd64.AppImage"
 ```
 
-The AppImage needs FUSE 2 (`sudo apt install libfuse2`, on Ubuntu 24.04 `libfuse2t64`). Only the AppImage updates itself; for the .deb, install the new version from the releases page.
+The AppImage needs FUSE 2 (`sudo apt install libfuse2`, on Ubuntu 24.04 `libfuse2t64`). Both update from within the app; for the .deb, your system asks for an administrator password.
 
 The tray icon needs a desktop with system tray support. On GNOME, install the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension.
 
@@ -138,12 +138,13 @@ On Paperless-ngx, a file counts as synchronized only once Paperless-ngx has repo
 
 ## Send single files
 
-On Windows and macOS you can send files that are in no Watched Folder:
+You can send files that are in no Watched Folder:
 
 1. Select one or more files and right-click them.
 2. Choose the entry of the app. It starts if it is not running.
    - **Windows:** **Send to → Paperless-AI Desktop** in Explorer. On Windows 11, choose **Show more options** first.
    - **macOS:** **Services → Send to Paperless-AI Desktop** in the Finder.
+   - **Linux** (.deb): **Send to Paperless-AI Desktop** in GNOME Files, Dolphin and Nemo, **Send To → Paperless-AI Desktop** in Thunar.
 3. With several Accounts, choose the one to send to.
 
 The app checks first whether the archive already holds a file, as it does for Watched Folders. It tells you which files it could not send and why; the others appear in the activity. If the Account is paused, offline or needs a new sign-in, the files wait and are uploaded once it continues. The app does not watch a sent file: if you change it, send it again. Folders cannot be sent; add them as Watched Folders.
@@ -152,7 +153,17 @@ The app checks first whether the archive already holds a file, as it does for Wa
 
 **The entry on macOS** belongs to the app: it appears once the app is in **Applications** and has been opened, and goes away when you delete the app. If it is missing or you don't want it, turn it on or off in **System Settings → Keyboard → Keyboard Shortcuts → Services**, under **Files and Folders**.
 
-There is no such entry on Linux yet.
+**The entry on Linux** comes with the .deb and goes away when you uninstall it. It does not make the app the default program for any file type. Tried with:
+
+| File manager | Ubuntu 24.04 | Debian 13 |
+|---|---|---|
+| GNOME Files (Nautilus) | 46 | 48 |
+| Dolphin | 23.08 | 25.04 |
+| Nemo | 6.0 | 6.4 |
+| Thunar | 4.18 | 4.20 |
+
+- GNOME Files needs the package `python3-nautilus`. `apt` installs it along with the app, but an update from within the app does not. If the entry is missing, run `sudo apt install python3-nautilus`, then `nautilus -q`, and open GNOME Files again.
+- The AppImage installs nothing, so it adds no entry. In a file manager that lets you define your own actions, use the command `"/path/to/the.AppImage" --send` followed by the placeholder for the selected files (often `%F`).
 
 ## Several Accounts
 
