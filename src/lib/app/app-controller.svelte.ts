@@ -121,8 +121,11 @@ export class AppController {
     this.#generation += 1;
     const entry: AccountEntry = { account, state: kind, signedIn: true };
     const known = this.sessions.find((session) => session.id === account.id);
-    if (known) known.update(entry);
-    else this.sessions = [...this.sessions, new AccountSession(this.#adapter, entry)];
+    if (known) {
+      known.update(entry);
+      // The sign-out that failed before is out of date now.
+      known.signOutFailed = false;
+    } else this.sessions = [...this.sessions, new AccountSession(this.#adapter, entry)];
     this.loaded = true;
     this.signingIn = false;
     this.openAccount(account.id);

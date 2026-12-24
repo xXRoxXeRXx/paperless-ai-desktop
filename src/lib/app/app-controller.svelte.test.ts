@@ -132,6 +132,19 @@ describe("AppController", () => {
     expect(session.account.displayName).toBe("Bob");
   });
 
+  it("takes back that a sign-out failed once the user signed in again", async () => {
+    const fake = both();
+    const app = new AppController(fake);
+    await app.load();
+    const session = app.sessions[1];
+    fake.failNext("signOut", "the system keyring is not available");
+    await session.signOut();
+    await app.load();
+    expect(session.signOutFailed, "reading the Accounts says nothing about it").toBe(true);
+    app.signedIn({ kind: "signedIn", account: bob, added: false });
+    expect(session.signOutFailed).toBe(false);
+  });
+
   it("does not let a list read before a sign-in undo it", async () => {
     const fake = both();
     const app = new AppController(fake);

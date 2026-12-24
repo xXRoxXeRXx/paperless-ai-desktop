@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
 import { describe, expect, it, vi } from "vitest";
 
@@ -94,10 +94,31 @@ describe("app shell", () => {
     await fireEvent.click(screen.getByTestId("account-page-details"));
     await fireEvent.click(screen.getByTestId("account-sign-out"));
     await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
-    expect(screen.getByLabelText(en.connect_url_label)).toHaveValue("https://paperless.example");
+    const address = screen.getByLabelText(en.connect_url_label);
+    expect(address).toHaveValue("https://paperless.example");
+    expect(address).toHaveAttribute("readonly");
+    await fireEvent.input(address, { target: { value: "https://other.example" } });
     expect(await screen.findByText(en.connect_connected_builtin)).toBeInTheDocument();
+    expect(screen.getByText(/· https:\/\/paperless\.example$/)).toBeInTheDocument();
     await fireEvent.click(screen.getByTestId("connect-cancel"));
     expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
     expect(screen.getAllByTestId("account-tab"), "the Account stays").toHaveLength(2);
+
+    const signInAgain = async (apiKey: string) => {
+      await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+      await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: apiKey } });
+      await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
+    };
+    await fireEvent.click(screen.getByRole("button", { name: en.status_sign_in_again }));
+    await screen.findByText(en.connect_connected_builtin);
+    await signInAgain("pai_demo_bob");
+    const question = await screen.findByRole("alertdialog");
+    expect(question).toHaveTextContent("“Bob at home”");
+    await fireEvent.click(within(question).getByRole("button", { name: en.other_user_cancel }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await signInAgain("pai_demo_anna");
+    expect(await screen.findByTestId("account-name")).toHaveTextContent("Anna");
+    expect(screen.queryByRole("button", { name: en.status_sign_in_again })).toBeNull();
+    expect(screen.queryByTestId("account-already-added")).toBeNull();
   });
 });

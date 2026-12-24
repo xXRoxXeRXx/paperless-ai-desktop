@@ -3,6 +3,8 @@
 
   // A dialog over the whole window, in the look of the web UI's Modal. Escape cancels unless
   // `busy`; the element marked `data-autofocus` (the safe answer) gets the focus when it opens.
+  // As a native modal dialog it lies over everything opened before it, and neither Tab nor a click
+  // reaches the page behind it.
   let {
     title,
     icon,
@@ -38,34 +40,38 @@
   } = $props();
 
   const titleId = $props.id();
-  let dialog = $state<HTMLElement | null>(null);
+  let dialog = $state<HTMLDialogElement | null>(null);
 
   $effect(() => {
+    dialog?.showModal();
     dialog?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   });
 
   function keydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && !busy) {
-      event.preventDefault();
-      onCancel();
-    }
+    if (event.key !== "Escape") return;
+    // Also while busy: the browser would close the dialog by itself.
+    event.preventDefault();
+    if (!busy) onCancel();
   }
 </script>
 
 <svelte:window onkeydown={keydown} />
 
-<div class="fixed inset-0 z-50 flex items-center justify-center p-6">
+<dialog
+  bind:this={dialog}
+  class="fixed inset-0 flex size-full max-h-none max-w-none items-center justify-center bg-transparent p-6 text-fg backdrop:bg-transparent"
+  {role}
+  aria-modal="true"
+  aria-labelledby={titleId}
+  aria-describedby={describedBy}
+  data-testid={testid}
+  oncancel={(event) => event.preventDefault()}
+>
   <div class="animate-backdrop absolute inset-0 bg-backdrop backdrop-blur-[3px]" aria-hidden="true" data-testid="modal-backdrop"></div>
   <div
-    bind:this={dialog}
     class="animate-pop relative flex max-h-full w-full flex-col rounded-3xl border border-border bg-surface shadow-pop"
     class:max-w-sm={size === "sm"}
     class:max-w-md={size === "md"}
-    {role}
-    aria-modal="true"
-    aria-labelledby={titleId}
-    aria-describedby={describedBy}
-    data-testid={testid}
   >
     <div class="min-h-0 overflow-y-auto px-6 pt-5 pb-4">
       {#if icon}
@@ -86,4 +92,4 @@
       {@render footer()}
     </div>
   </div>
-</div>
+</dialog>

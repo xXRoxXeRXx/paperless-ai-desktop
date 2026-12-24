@@ -1,4 +1,4 @@
-import type { AccountPort, InstanceCheck } from "../tauri/desktop-adapter";
+import type { Account, AccountPort, InstanceCheck } from "../tauri/desktop-adapter";
 
 export type ConnectedInstance = Extract<InstanceCheck, { kind: "connected" }>;
 
@@ -24,6 +24,8 @@ export class ConnectController {
   url = $state("");
   checking = $state(false);
   result = $state<InstanceCheck | null>(null);
+  /** The Account the user signs in to again: its address is fixed. `null` while they add one. */
+  account = $state.raw<Account | null>(null);
 
   readonly #adapter: ConnectControllerPorts;
   readonly #onInstanceChange: (instance: ConnectedInstance | null) => void;
@@ -57,6 +59,10 @@ export class ConnectController {
   }
 
   setUrl(value: string): void {
+    if (this.account === null) this.#changeUrl(value);
+  }
+
+  #changeUrl(value: string): void {
     if (value === this.url) return;
     this.url = value;
     this.#request += 1;
@@ -64,11 +70,12 @@ export class ConnectController {
     this.#setResult(null);
   }
 
-  /** Starts afresh for another sign-in. The address of a known Account is checked at once. */
-  open(url = ""): void {
-    this.setUrl("");
-    if (url === "") return;
-    this.setUrl(url);
+  /** Starts afresh, to add an Account or to sign in to `account` again. Its address is checked at once. */
+  open(account: Account | null = null): void {
+    this.account = account;
+    this.#changeUrl("");
+    if (!account) return;
+    this.#changeUrl(account.instanceUrl);
     void this.check();
   }
 

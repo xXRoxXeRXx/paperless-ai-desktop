@@ -178,6 +178,15 @@ pub enum SignInOutcome {
         account: AccountSummary,
         added: bool,
     },
+    /// The user signed in to an Account again, but as somebody else. Nothing is saved: the
+    /// credentials are held until the user decides ([`crate::accounts::Accounts::accept_other_user`],
+    /// [`crate::accounts::Accounts::decline_other_user`]).
+    OtherUser {
+        /// Who signed in.
+        display_name: String,
+        /// The Account this user already has in the client.
+        existing: Option<Box<AccountSummary>>,
+    },
     /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
     /// The step failed. `message` is the Instance's own text, when it sent one.
@@ -262,8 +271,12 @@ fn log_step(instance_url: &str, step: Result<&StoredAccount, &SignInOutcome>) {
         Err(SignInOutcome::TwoFactor { .. }) => {
             log::info!("sign-in to {instance_url}: two-factor code required");
         }
-        // Only `complete_sign_in` answers these.
-        Err(SignInOutcome::SignedIn { .. } | SignInOutcome::Unavailable { .. }) => {}
+        // Only `Accounts` answers these.
+        Err(
+            SignInOutcome::SignedIn { .. }
+            | SignInOutcome::Unavailable { .. }
+            | SignInOutcome::OtherUser { .. },
+        ) => {}
     }
 }
 

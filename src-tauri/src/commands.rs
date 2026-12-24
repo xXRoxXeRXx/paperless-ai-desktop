@@ -412,9 +412,14 @@ pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
 }
 
 /// Signs in with username and password. Answers `twoFactor` when a code is needed.
+///
+/// Here and in the other sign-in commands, `account_id` is the Account the user signs in to again;
+/// without it they add one. When somebody else than its user signs in, the answer is `otherUser`,
+/// and [`accept_other_user`] or [`decline_other_user`] has to follow.
 #[tauri::command]
 pub async fn sign_in(
     app: AppHandle,
+    account_id: Option<i64>,
     url: String,
     username: String,
     password: String,
@@ -424,13 +429,14 @@ pub async fn sign_in(
         username: &username,
         password: &password,
     };
-    run_sign_in(&app, &url, &device_name, credentials).await
+    run_sign_in(&app, account_id, &url, &device_name, credentials).await
 }
 
 /// The second sign-in step: the two-factor code with the ticket from [`sign_in`].
 #[tauri::command]
 pub async fn sign_in_with_code(
     app: AppHandle,
+    account_id: Option<i64>,
     url: String,
     ticket: String,
     code: String,
@@ -440,12 +446,17 @@ pub async fn sign_in_with_code(
         ticket: &ticket,
         code: &code,
     };
-    run_sign_in(&app, &url, &device_name, credentials).await
+    run_sign_in(&app, account_id, &url, &device_name, credentials).await
 }
 
 /// Signs in with an API Key the user pasted, after checking it with an authenticated request.
 #[tauri::command]
-pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) -> SignInOutcome {
+pub async fn sign_in_with_api_key(
+    app: AppHandle,
+    account_id: Option<i64>,
+    url: String,
+    api_key: String,
+) -> SignInOutcome {
     let url = match allowed_url(&url).await {
         Ok(url) => url,
         Err(outcome) => return outcome,
@@ -461,7 +472,7 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
         client: &client,
         issued_key: false,
     };
-    complete_sign_in(&app, account, refresh).await
+    complete_sign_in(&app, account_id, account, refresh).await
 }
 
 /// Signs in to a Paperless-ngx Instance with an API Token the user pasted, after checking it with
@@ -469,6 +480,7 @@ pub async fn sign_in_with_api_key(app: AppHandle, url: String, api_key: String) 
 #[tauri::command]
 pub async fn sign_in_with_api_token(
     app: AppHandle,
+    account_id: Option<i64>,
     url: String,
     api_token: String,
 ) -> SignInOutcome {
@@ -481,7 +493,13 @@ pub async fn sign_in_with_api_token(
     };
     match account::sign_in_with_api_token(&client, &url, &api_token).await {
         Ok((account, server)) => {
-            complete_sign_in(&app, account, SignInRefresh::PaperlessNgx(&server)).await
+            complete_sign_in(
+                &app,
+                account_id,
+                account,
+                SignInRefresh::PaperlessNgx(&server),
+            )
+            .await
         }
         Err(outcome) => outcome,
     }
@@ -491,13 +509,34 @@ pub async fn sign_in_with_api_token(
 /// it.
 async fn complete_sign_in(
     app: &AppHandle,
+    account_id: Option<i64>,
     account: StoredAccount,
     refresh: SignInRefresh<'_>,
 ) -> SignInOutcome {
     let accounts = app.state::<Accounts>().inner().clone();
-    let outcome = accounts.complete_sign_in(account, refresh).await;
+    let outcome = match account_id {
+        Some(id) => accounts.sign_in_again(id, account, refresh).await,
+        None => accounts.complete_sign_in(account, refresh).await,
+    };
     crate::tray::show_current(app);
     outcome
+}
+
+/// After `otherUser`: adds the user who signed in as a new Account, or signs in to the one they
+/// already have.
+#[tauri::command]
+pub async fn accept_other_user(app: AppHandle) -> SignInOutcome {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let outcome = accounts.accept_other_user().await;
+    crate::tray::show_current(&app);
+    outcome
+}
+
+/// After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort).
+#[tauri::command]
+pub async fn decline_other_user(app: AppHandle) {
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts.decline_other_user().await;
 }
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
@@ -512,6 +551,7 @@ async fn allowed_url(url: &str) -> Result<String, SignInOutcome> {
 
 async fn run_sign_in(
     app: &AppHandle,
+    account_id: Option<i64>,
     url: &str,
     device_name: &str,
     entered: Credentials<'_>,
@@ -531,7 +571,7 @@ async fn run_sign_in(
         client: &client,
         issued_key: true,
     };
-    complete_sign_in(app, account, refresh).await
+    complete_sign_in(app, account_id, account, refresh).await
 }
 
 #[cfg(test)]

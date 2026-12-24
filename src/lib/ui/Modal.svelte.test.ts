@@ -36,6 +36,14 @@ describe("Modal", () => {
     expect(screen.getByTestId("modal-backdrop")).toHaveClass("bg-backdrop");
   });
 
+  it("opens as a native modal, which keeps focus and clicks off the page behind it", () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    renderModal();
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(showModal.mock.contexts[0]).toBe(screen.getByRole("dialog"));
+    showModal.mockRestore();
+  });
+
   it("focuses the safe answer, not the first button", () => {
     renderModal();
     expect(screen.getByRole("button", { name: "Keep" })).toHaveFocus();

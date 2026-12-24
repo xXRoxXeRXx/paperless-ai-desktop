@@ -1,8 +1,14 @@
-import type { AccountPort, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import type { Account, AccountPort, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
 import type { ConnectedInstance } from "./connect-controller.svelte";
 
 /** A finished sign-in; `unavailable` when the Account's database cannot be opened. */
 export type SignedIn = Extract<SignInOutcome, { kind: "signedIn" | "unavailable" }>;
+
+/** Somebody else signed in to an Account; `existing` is the Account that user already has. */
+export interface OtherUser {
+  displayName: string;
+  existing: Account | null;
+}
 
 /**
  * `password`: username, password and device name. `code`: the two-factor code. `apiKey`: a
@@ -55,7 +61,13 @@ const MESSAGE_VALUES: Partial<Record<SignInFailure, string>> = {
 /** The desktop adapter ports SignInController uses. */
 export type SignInControllerPorts = Pick<
   AccountPort,
-  "getDefaultDeviceName" | "signIn" | "signInWithCode" | "signInWithApiKey" | "signInWithApiToken"
+  | "getDefaultDeviceName"
+  | "signIn"
+  | "signInWithCode"
+  | "signInWithApiKey"
+  | "signInWithApiToken"
+  | "acceptOtherUser"
+  | "declineOtherUser"
 >;
 
 /**
@@ -73,11 +85,15 @@ export class SignInController {
   apiToken = $state("");
   busy = $state(false);
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
+  /** The question whether to use the sign-in of another user than the Account's. */
+  otherUser = $state.raw<OtherUser | null>(null);
 
   readonly #adapter: SignInControllerPorts;
   readonly #onSignedIn: (status: SignedIn) => void;
   /** The checked Instance the form signs in to; `null` until an address was checked. */
   #instance = $state<ConnectedInstance | null>(null);
+  /** The Account the user signs in to again; without it they add one. */
+  #accountId: number | undefined;
   #ticket: string | null = null;
   #url: string | null = null;
   /** Bumped on every request and reset; an answer for an older request is ignored. */
@@ -186,6 +202,7 @@ export class SignInController {
     const outcome = await this.#run(() =>
       this.#adapter.signIn({
         url,
+        accountId: this.#accountId,
         username: this.username,
         password: this.password,
         deviceName: this.deviceName,
@@ -200,7 +217,13 @@ export class SignInController {
     const ticket = this.#ticket;
     const url = this.#url;
     const outcome = await this.#run(() =>
-      this.#adapter.signInWithCode({ url, ticket, code: this.code, deviceName: this.deviceName }),
+      this.#adapter.signInWithCode({
+        url,
+        accountId: this.#accountId,
+        ticket,
+        code: this.code,
+        deviceName: this.deviceName,
+      }),
     );
     if (outcome) this.#apply(outcome);
   }
@@ -208,15 +231,40 @@ export class SignInController {
   /** Signs in with the pasted API Key at `url`; the key is checked before it is saved. */
   async #submitApiKey(url: string): Promise<void> {
     if (!this.canSubmitApiKey) return;
-    const outcome = await this.#run(() => this.#adapter.signInWithApiKey({ url, apiKey: this.apiKey }));
+    const outcome = await this.#run(() =>
+      this.#adapter.signInWithApiKey({ url, accountId: this.#accountId, apiKey: this.apiKey }),
+    );
     if (outcome) this.#apply(outcome);
   }
 
   /** Signs in to the Paperless-ngx Instance at `url` with the pasted API Token. */
   async #submitApiToken(url: string): Promise<void> {
     if (!this.canSubmitApiToken) return;
-    const outcome = await this.#run(() => this.#adapter.signInWithApiToken({ url, apiToken: this.apiToken }));
+    const outcome = await this.#run(() =>
+      this.#adapter.signInWithApiToken({ url, accountId: this.#accountId, apiToken: this.apiToken }),
+    );
     if (outcome) this.#apply(outcome);
+  }
+
+  /** Adds the other user as a new Account, or signs in to the one they already have. */
+  async acceptOtherUser(): Promise<void> {
+    if (!this.otherUser || this.busy) return;
+    const outcome = await this.#run(() => this.#adapter.acceptOtherUser());
+    this.otherUser = null;
+    if (outcome) this.#apply(outcome);
+  }
+
+  /** Forgets the sign-in of the other user; the form is there for the Account's own user. */
+  async declineOtherUser(): Promise<void> {
+    if (!this.otherUser || this.busy) return;
+    this.busy = true;
+    try {
+      await this.#adapter.declineOtherUser();
+    } catch {
+      // Nothing was saved, so there is nothing to undo in the app.
+    }
+    this.busy = false;
+    this.otherUser = null;
   }
 
   /** Switches to pasting an API Key. */
@@ -243,8 +291,17 @@ export class SignInController {
     this.failure = null;
   }
 
-  /** Forgets everything the user typed, for the next sign-in. */
-  reset(): void {
+  /**
+   * Forgets everything the user typed, for the next sign-in: to the Account `accountId` again, or
+   * to add one. An open question about another user counts as declined.
+   */
+  reset(accountId?: number): void {
+    if (this.otherUser) {
+      this.otherUser = null;
+      // Nothing was saved, so there is nothing to undo in the app when this fails.
+      this.#adapter.declineOtherUser().catch(() => {});
+    }
+    this.#accountId = accountId;
     this.backToPassword();
     this.username = "";
   }
@@ -283,6 +340,11 @@ export class SignInController {
         // sign-in (after signing out); the username stays.
         this.backToPassword();
         this.#onSignedIn(outcome);
+        return;
+      case "otherUser":
+        this.backToPassword();
+        this.username = "";
+        this.otherUser = { displayName: outcome.displayName, existing: outcome.existing };
         return;
       case "twoFactor":
         this.#ticket = outcome.ticket;

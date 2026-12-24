@@ -84,33 +84,40 @@ export type SignInOutcome =
   /** `added`: the Account is new; otherwise its credentials were replaced. */
   | { kind: "signedIn"; account: Account; added: boolean }
   | { kind: "unavailable"; account: Account; added: boolean }
+  /**
+   * The user signed in to the Account `accountId` again, but as somebody else: nothing is changed
+   * until `acceptOtherUser` or `declineOtherUser`. `existing`: the Account that user already has.
+   */
+  | { kind: "otherUser"; displayName: string; existing: Account | null }
   | { kind: "twoFactor"; ticket: string }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
-export interface PasswordSignIn {
+interface SignInTarget {
   /** The normalised Instance address from `checkInstance`. */
   url: string;
+  /** The Account the user signs in to again; without it they add one. */
+  accountId?: number;
+}
+
+export interface PasswordSignIn extends SignInTarget {
   username: string;
   password: string;
   deviceName: string;
 }
 
-export interface CodeSignIn {
-  url: string;
+export interface CodeSignIn extends SignInTarget {
   /** The ticket from the `twoFactor` answer. */
   ticket: string;
   code: string;
   deviceName: string;
 }
 
-export interface ApiKeySignIn {
-  url: string;
+export interface ApiKeySignIn extends SignInTarget {
   /** A personal API Key, created in Paperless-AI under Settings → API keys. */
   apiKey: string;
 }
 
-export interface ApiTokenSignIn {
-  url: string;
+export interface ApiTokenSignIn extends SignInTarget {
   /** The API Auth Token from My Profile in Paperless-ngx. */
   apiToken: string;
 }
@@ -330,6 +337,10 @@ export interface AccountPort {
    * authenticated request. No password sign-in exists for Paperless-ngx.
    */
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome>;
+  /** After `otherUser`: adds that user as a new Account, or signs in to the one they already have. */
+  acceptOtherUser(): Promise<SignInOutcome>;
+  /** After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort). */
+  declineOtherUser(): Promise<void>;
   /**
    * Signs the Account `accountId` out: revokes its API Key (best effort, works offline) and removes
    * it from the keyring.
@@ -503,6 +514,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("sign_in_with_api_token", { ...request });
+  }
+
+  acceptOtherUser(): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("accept_other_user");
+  }
+
+  declineOtherUser(): Promise<void> {
+    return invoke<void>("decline_other_user");
   }
 
   openRepository(): Promise<void> {

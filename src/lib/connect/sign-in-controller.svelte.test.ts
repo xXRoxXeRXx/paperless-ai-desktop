@@ -75,6 +75,85 @@ describe("SignInController with an API Token", () => {
   });
 });
 
+describe("SignInController for an Account the user signs in to again", () => {
+  const account = (id: number, userId: string, name: string): Account => ({
+    id, kind: "paperlessAi", instanceUrl: URL, userId, displayName: name, name,
+  });
+
+  async function signInAgain(accounts: Account[], apiKey: string) {
+    const all = setup(new FakeDesktopAdapter({ accounts: accounts.map((entry) => ({ account: entry, signedIn: false })) }));
+    all.controller.reset(1);
+    all.controller.useApiKey();
+    all.controller.apiKey = apiKey;
+    await all.controller.submit();
+    const states = async () => (await all.fake.listAccounts()).map((entry) => entry.state);
+    return { ...all, states };
+  }
+
+  it("continues the Account of the same user", async () => {
+    const { controller, signedIn, states } = await signInAgain([account(1, "1", "Anna")], "pai_demo_anna");
+    expect(controller.otherUser).toBeNull();
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account: account(1, "1", "Anna"), added: false });
+    expect(await states()).toEqual(["signedIn"]);
+  });
+
+  it("asks before it adds another user", async () => {
+    const { controller, signedIn, states } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+    expect(controller.otherUser).toEqual({ displayName: "bob", existing: null });
+    expect(controller.apiKey).toBe("");
+    expect(signedIn).not.toHaveBeenCalled();
+    expect(await states()).toEqual(["signedOut"]);
+    await controller.acceptOtherUser();
+    expect(controller.otherUser).toBeNull();
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account: account(2, "2", "bob"), added: true });
+    expect(await states()).toEqual(["signedOut", "signedIn"]);
+  });
+
+  it("offers the Account the other user already has", async () => {
+    const both = [account(1, "1", "Anna"), account(2, "2", "bob")];
+    const { controller, signedIn, states } = await signInAgain(both, "pai_demo_bob");
+    expect(controller.otherUser?.existing).toEqual(both[1]);
+    await controller.acceptOtherUser();
+    expect(signedIn).toHaveBeenCalledWith({ kind: "signedIn", account: both[1], added: false });
+    expect(await states()).toEqual(["signedOut", "signedIn"]);
+  });
+
+  it("goes back to the form when the user declines, also when the backend fails", async () => {
+    for (const fails of [false, true]) {
+      const { fake, controller, signedIn, states } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+      const decline = vi.spyOn(fake, "declineOtherUser");
+      if (fails) decline.mockRejectedValue(new Error("gone"));
+      await controller.declineOtherUser();
+      expect(decline).toHaveBeenCalledOnce();
+      expect(controller.otherUser).toBeNull();
+      expect(controller.busy).toBe(false);
+      expect(signedIn).not.toHaveBeenCalled();
+      expect(await states()).toEqual(["signedOut"]);
+    }
+  });
+
+  it("declines the other user when the sign-in is left without an answer", async () => {
+    for (const fails of [false, true]) {
+      const { fake, controller } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+      const decline = vi.spyOn(fake, "declineOtherUser");
+      if (fails) decline.mockRejectedValue(new Error("gone"));
+      controller.reset(3);
+      expect(controller.otherUser).toBeNull();
+      controller.reset();
+      expect(decline).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("says why when the other user cannot be added", async () => {
+    const { fake, controller, signedIn } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+    fake.failNext("acceptOtherUser");
+    await controller.acceptOtherUser();
+    expect(controller.otherUser).toBeNull();
+    expect(controller.message).toEqual({ key: "signin_error_other" });
+    expect(signedIn).not.toHaveBeenCalled();
+  });
+});
+
 describe("SignInController", () => {
   it("prefills the device name and cuts typed names to 60 characters", async () => {
     const { controller } = setup(new FakeDesktopAdapter({ deviceName: "Paperless-AI Desktop (pc)" }));

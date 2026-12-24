@@ -511,6 +511,17 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", apiKey: "pai_k" });
   });
 
+  it("names the Account of a repeated sign-in and answers the question about another user", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ kind: "otherUser", displayName: "bob", existing: null });
+    await adapter.signInWithApiKey({ url: "https://x", accountId: 4, apiKey: "pai_k" });
+    expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_api_key", { url: "https://x", accountId: 4, apiKey: "pai_k" });
+    await adapter.acceptOtherUser();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("accept_other_user");
+    await adapter.declineOtherUser();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("decline_other_user");
+  });
+
   it("renames an Account", async () => {
     tauri.invoke.mockResolvedValue({ id: 4, name: "Private" });
     await expect(new TauriDesktopAdapter().renameAccount(4, "Private")).resolves.toMatchObject({ name: "Private" });

@@ -22,10 +22,10 @@
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
 
-  /** Opens the connect screen with an empty form, or with the address of the Account to sign in to again. */
+  /** Opens the connect screen with an empty form, or for the Account to sign in to again. */
   function openSignIn(session?: AccountSession) {
-    connect.open(session?.account.instanceUrl);
-    signIn.reset();
+    connect.open(session?.account);
+    signIn.reset(session?.id);
     app.openSignIn(session?.id);
   }
 

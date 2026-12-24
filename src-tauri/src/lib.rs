@@ -87,6 +87,8 @@ pub fn run() {
             commands::sign_in_with_code,
             commands::sign_in_with_api_key,
             commands::sign_in_with_api_token,
+            commands::accept_other_user,
+            commands::decline_other_user,
             commands::sign_out,
             commands::rename_account,
             commands::list_watched_folders,
@@ -112,8 +114,16 @@ pub fn run() {
             commands::get_preferences,
             commands::set_preferences
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Paperless-AI Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while running Paperless-AI Desktop")
+        .run(|app, event| {
+            // Quit in the tray menu and the restart after an update both end here.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(accounts) = app.try_state::<Accounts>() {
+                    tauri::async_runtime::block_on(accounts.decline_before_exit());
+                }
+            }
+        });
 }
 
 /// Shows an Account's event in the tray and tells the window. The window hears about every Account;

@@ -194,6 +194,8 @@ const APP_METHODS: Record<AppMethod, true> = {
   signInWithCode: true,
   signInWithApiKey: true,
   signInWithApiToken: true,
+  acceptOtherUser: true,
+  declineOtherUser: true,
   signOut: true,
   renameAccount: true,
   onAccountsChanged: true,
@@ -607,7 +609,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#current.setSyncStatus(status);
   }
 
-  async signIn({ url, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
+  async signIn({ url, accountId, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
     await this.delay();
     this.deviceNames.push(deviceName);
     if (this.state.passwordLoginDisabled || hostOf(url).includes("sso")) {
@@ -622,10 +624,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       this.#tickets.set(ticket, user);
       return { kind: "twoFactor", ticket };
     }
-    return this.signedIn(url, user);
+    return this.signedIn(url, user, accountId);
   }
 
-  async signInWithCode({ url, ticket, code, deviceName }: CodeSignIn): Promise<SignInOutcome> {
+  async signInWithCode({ url, accountId, ticket, code, deviceName }: CodeSignIn): Promise<SignInOutcome> {
     await this.delay();
     this.deviceNames.push(deviceName);
     const user = this.#tickets.get(ticket);
@@ -637,19 +639,19 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       return { kind: "failed", reason: "wrongCode", message: "Wrong code" };
     }
     this.#tickets.delete(ticket);
-    return this.signedIn(url, user);
+    return this.signedIn(url, user, accountId);
   }
 
-  async signInWithApiKey({ url, apiKey }: ApiKeySignIn): Promise<SignInOutcome> {
+  async signInWithApiKey({ url, accountId, apiKey }: ApiKeySignIn): Promise<SignInOutcome> {
     await this.delay();
     const key = apiKey.trim();
     if (key === LEGACY_API_KEY) return { kind: "failed", reason: "notPersonalKey", message: null };
     const user = this.state.users.find((candidate) => candidate.id === this.state.apiKeys[key]);
     if (!user) return { kind: "failed", reason: "invalidKey", message: null };
-    return this.signedIn(url, user);
+    return this.signedIn(url, user, accountId);
   }
 
-  async signInWithApiToken({ url, apiToken }: ApiTokenSignIn): Promise<SignInOutcome> {
+  async signInWithApiToken({ url, accountId, apiToken }: ApiTokenSignIn): Promise<SignInOutcome> {
     await this.delay();
     const instanceUrl = normaliseUrl(url);
     const host = new URL(instanceUrl).hostname;
@@ -660,11 +662,52 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     // As Paperless-ngx: the token is checked before the version headers are sent.
     if (!user) return { kind: "failed", reason: "invalidToken", message: null };
     if (server.apiVersion < 9) return { kind: "failed", reason: "ngxVersionTooOld", message: server.version };
-    const { entry, added } = this.#open("paperlessNgx", instanceUrl, user.id, user.displayName);
-    entry.state.instanceKind = "paperlessNgx";
-    entry.state.archiveMode = null;
-    entry.state.instanceVersion = server.version;
-    return outcomeFor(entry.state.account!, added);
+    return this.#complete(accountId, "paperlessNgx", instanceUrl, user.id, user.displayName, (entry) => {
+      entry.state.instanceKind = "paperlessNgx";
+      entry.state.archiveMode = null;
+      entry.state.instanceVersion = server.version;
+    });
+  }
+
+  async acceptOtherUser(): Promise<SignInOutcome> {
+    await this.delay();
+    const held = this.#held;
+    this.#held = null;
+    return held?.() ?? { kind: "failed", reason: "other", message: null };
+  }
+
+  async declineOtherUser(): Promise<void> {
+    await this.delay();
+    this.#held = null;
+  }
+
+  /** The sign-in of another user than the one expected, until the user decides. */
+  #held: (() => SignInOutcome) | null = null;
+
+  /** Like the backend: a sign-in to the Account `accountId` as somebody else changes nothing yet. */
+  #complete(
+    accountId: number | undefined,
+    kind: InstanceKind,
+    instanceUrl: string,
+    userId: number,
+    displayName: string,
+    apply: (entry: FakeAccount) => void,
+  ): SignInOutcome {
+    const finish = () => {
+      const { entry, added } = this.#open(kind, instanceUrl, userId, displayName);
+      apply(entry);
+      return outcomeFor(entry.state.account!, added);
+    };
+    this.#held = null;
+    const existing = this.#find(kind, instanceUrl, userId)?.state.account ?? null;
+    if (accountId === undefined || existing?.id === accountId) return finish();
+    this.#held = finish;
+    return { kind: "otherUser", displayName, existing: existing && { ...existing } };
+  }
+
+  #find(kind: InstanceKind, instanceUrl: string, userId: number): FakeAccount | undefined {
+    return this.#accounts.find(({ state: { account } }) =>
+      account?.kind === kind && account.instanceUrl === instanceUrl && account.userId === String(userId));
   }
 
   async openRepository(): Promise<void> {
@@ -692,6 +735,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       this.#resumeAfterUpdate.push(entry);
       await entry.pauseSync();
     }
+    this.#held = null;
   }
 
   /** Plays a download of 3 chunks of 1 MB, then installs. */
@@ -747,9 +791,15 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#tickets.clear();
   }
 
-  private signedIn(url: string, user: FakeUser): SignInOutcome {
+  private signedIn(url: string, user: FakeUser, accountId?: number): SignInOutcome {
     const instanceUrl = normaliseUrl(url);
-    const { entry, added } = this.#open("paperlessAi", instanceUrl, user.id, user.displayName ?? user.username);
+    const displayName = user.displayName ?? user.username;
+    return this.#complete(accountId, "paperlessAi", instanceUrl, user.id, displayName, (entry) =>
+      this.#readInstance(entry, instanceUrl));
+  }
+
+  /** What a Paperless-AI Instance says about itself after a sign-in. */
+  #readInstance(entry: FakeAccount, instanceUrl: string): void {
     const check = this.state.instances[instanceUrl] ?? demoCheck(instanceUrl);
     if (check.kind === "connected" && check.instanceKind === "paperlessAi") {
       entry.state.instanceKind = "paperlessAi";
@@ -764,7 +814,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       // `http://away.local`: the computer moves to a network where the name is not local.
       if (!check.encrypted && hostOf(instanceUrl).includes("away")) entry.setSyncStatus("httpRefused");
     }
-    return outcomeFor(entry.state.account!, added);
   }
 
   /**
@@ -777,8 +826,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     userId: number,
     displayName: string,
   ): { entry: FakeAccount; added: boolean } {
-    const known = this.#accounts.find(({ state: { account } }) =>
-      account?.kind === kind && account.instanceUrl === instanceUrl && account.userId === String(userId));
+    const known = this.#find(kind, instanceUrl, userId);
     const id = known?.state.account?.id ?? Math.max(0, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
     // The Account Name stays when the user signs in again.
     const name = known?.state.account?.name ?? displayName;

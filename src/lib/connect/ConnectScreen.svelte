@@ -7,6 +7,7 @@
   import LockOpen from "lucide-svelte/icons/lock-open";
   import { _ } from "svelte-i18n";
   import type { ConnectController } from "./connect-controller.svelte";
+  import OtherUserDialog from "./OtherUserDialog.svelte";
   import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
 
   let {
@@ -22,6 +23,9 @@
 
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
+
+  /** The Account the user signs in to again; its address cannot be changed. */
+  const account = $derived(controller.account);
 
   const alertClass = { success: "alert-success", info: "alert-warn", danger: "alert-danger" } as const;
 
@@ -48,8 +52,14 @@
   <div class="relative w-full max-w-[380px]">
     <header class="mb-8">
       <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
-      <h1 class="mt-1 text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg">{$_("connect_title")}</h1>
-      <p class="mt-2 text-[15px] text-muted">{$_("home_tagline")}</p>
+      <h1 class="mt-1 text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg">
+        {$_(account ? "connect_again_title" : "connect_title")}
+      </h1>
+      <p class="mt-2 text-[15px] break-words text-muted">
+        {account
+          ? $_("connect_again_hint", { values: { name: account.name, user: account.displayName } })
+          : $_("home_tagline")}
+      </p>
     </header>
 
     <!-- Nothing here may discard a running sign-in: the backend would finish it unseen. -->
@@ -59,8 +69,9 @@
         <div class="flex gap-2">
           <input
             id="instance-url"
-            class="input"
+            class="input read-only:bg-surface-2 read-only:text-muted"
             type="text"
+            readonly={account !== null}
             inputmode="url"
             autocomplete="url"
             autocapitalize="off"
@@ -80,7 +91,9 @@
             {/if}
           </button>
         </div>
-        <p class="hint" id="instance-url-hint">{$_("connect_url_hint")}</p>
+        <p class="hint" id="instance-url-hint">
+          {$_(account ? "connect_url_fixed_hint" : "connect_url_hint")}
+        </p>
       </div>
 
       <div aria-live="polite">
@@ -278,3 +291,13 @@
     {/if}
   </div>
 </main>
+
+{#if signIn.otherUser && account}
+  <OtherUserDialog
+    {account}
+    otherUser={signIn.otherUser}
+    busy={signIn.busy}
+    onAccept={() => void signIn.acceptOtherUser()}
+    onDecline={() => void signIn.declineOtherUser()}
+  />
+{/if}

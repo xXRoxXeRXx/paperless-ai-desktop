@@ -15,6 +15,8 @@ use crate::background::BackgroundWork;
 use crate::credentials::{on_keyring, CredentialError, StoredAccount};
 use crate::db::{self, accounts, accounts::Account, DbError};
 use crate::hashing::Hasher;
+use crate::instance::ngx::NgxServer;
+use crate::instance::PaperlessAiClient;
 use crate::instance_session::{
     self, InstanceConnector, InstanceSession, SharedCredentialStore, SignInRefresh,
 };
@@ -355,6 +357,19 @@ struct Opened {
     replaced: Option<StoredAccount>,
 }
 
+/// A sign-in the Instance accepted for another user than the one expected. It is only in memory
+/// until the user decides what to do with it.
+struct HeldSignIn {
+    credentials: StoredAccount,
+    refresh: HeldRefresh,
+}
+
+/// [`SignInRefresh`] without a borrowed client.
+enum HeldRefresh {
+    PaperlessAi { issued_key: bool },
+    PaperlessNgx(NgxServer),
+}
+
 /// Every Account, shared as Tauri state. Cheap to clone.
 #[derive(Clone)]
 pub struct Accounts {
@@ -366,6 +381,8 @@ pub struct Accounts {
     /// Held while an Account is added, signed in or signed out, so two sign-ins do not add it twice,
     /// and while the keyring is read, so an older answer does not undo such a change.
     changing: Arc<tokio::sync::Mutex<()>>,
+    /// The sign-in that waits for the user's answer; at most one.
+    held: Arc<Mutex<Option<HeldSignIn>>>,
 }
 
 impl Accounts {
@@ -381,6 +398,7 @@ impl Accounts {
             entries: Arc::new(Mutex::new(entries)),
             current: Arc::default(),
             changing: Arc::default(),
+            held: Arc::default(),
         };
         accounts.refresh().await;
         Ok(accounts)
@@ -465,12 +483,14 @@ impl Accounts {
     /// earlier stay, and an API Key issued for this sign-in is revoked.
     ///
     /// Credentials the keyring held for this Account before are replaced. Nobody could sign out of
-    /// them any more, so they are revoked in the background.
+    /// them any more, so they are revoked in the background. A sign-in still held for the user's
+    /// answer is declined.
     pub async fn complete_sign_in(
         &self,
         credentials: StoredAccount,
         refresh: SignInRefresh<'_>,
     ) -> SignInOutcome {
+        self.decline_other_user().await;
         let opened = match self.open_for_sign_in(&credentials).await {
             Ok(opened) => opened,
             Err(error) => {
@@ -507,6 +527,115 @@ impl Accounts {
             }
             None => SignInOutcome::Unavailable { account, added },
         }
+    }
+
+    /// Completes a sign-in that was meant for the Account `id`. When the Instance accepted another
+    /// user, nothing is changed: the sign-in is held until [`Self::accept_other_user`] or
+    /// [`Self::decline_other_user`].
+    pub async fn sign_in_again(
+        &self,
+        id: i64,
+        credentials: StoredAccount,
+        refresh: SignInRefresh<'_>,
+    ) -> SignInOutcome {
+        // The window went away before it answered the last question.
+        self.decline_other_user().await;
+        let expected = self
+            .entry(id)
+            .is_some_and(|entry| entry.account.identity() == credentials.identity());
+        if expected {
+            return self.complete_sign_in(credentials, refresh).await;
+        }
+        log::info!("Account {id}: another user signed in; nothing is changed");
+        let existing = lock(&self.entries)
+            .iter()
+            .find(|entry| entry.account.identity() == credentials.identity())
+            .map(|entry| Box::new(AccountSummary::from(&entry.account)));
+        let display_name = credentials.display_name.clone().unwrap_or_default();
+        let refresh = match refresh {
+            SignInRefresh::PaperlessAi { issued_key, .. } => {
+                HeldRefresh::PaperlessAi { issued_key }
+            }
+            SignInRefresh::PaperlessNgx(server) => HeldRefresh::PaperlessNgx(server.clone()),
+        };
+        *lock(&self.held) = Some(HeldSignIn {
+            credentials,
+            refresh,
+        });
+        SignInOutcome::OtherUser {
+            display_name,
+            existing,
+        }
+    }
+
+    /// The user wants the held sign-in: completes it for the Account of the user who signed in, which
+    /// is added if it is new.
+    pub async fn accept_other_user(&self) -> SignInOutcome {
+        let held = lock(&self.held).take();
+        let Some(HeldSignIn {
+            credentials,
+            refresh,
+        }) = held
+        else {
+            return SignInOutcome::failed(SignInFailure::Other);
+        };
+        match refresh {
+            HeldRefresh::PaperlessAi { issued_key } => {
+                let Some(client) = self.shared.connector.paperless_ai(&credentials) else {
+                    return SignInOutcome::failed(SignInFailure::Refused);
+                };
+                let refresh = SignInRefresh::PaperlessAi {
+                    client: client.as_ref(),
+                    issued_key,
+                };
+                self.complete_sign_in(credentials, refresh).await
+            }
+            HeldRefresh::PaperlessNgx(server) => {
+                self.complete_sign_in(credentials, SignInRefresh::PaperlessNgx(&server))
+                    .await
+            }
+        }
+    }
+
+    /// The user does not want the held sign-in: forgets it. An API Key issued for it is revoked in the
+    /// background, unless an Account uses it; one the user pasted stays valid.
+    pub async fn decline_other_user(&self) {
+        if let Some(client) = self.take_unwanted_key().await {
+            spawn(async move { account::revoke(client.as_ref()).await });
+        }
+    }
+
+    /// Before the app exits: like [`Self::decline_other_user`], but waits for the Instance, at most
+    /// [`account::SIGN_OUT_TIMEOUT`]. The held API Key is only in memory, so nobody could revoke it
+    /// from here later.
+    pub async fn decline_before_exit(&self) {
+        let decline = async {
+            if let Some(client) = self.take_unwanted_key().await {
+                account::revoke(client.as_ref()).await;
+            }
+        };
+        if tokio::time::timeout(account::SIGN_OUT_TIMEOUT, decline)
+            .await
+            .is_err()
+        {
+            log::warn!("the app exits before the held API Key is revoked");
+        }
+    }
+
+    /// Forgets the held sign-in. Answers the client to revoke its API Key with, if the key was
+    /// issued for it and no Account uses it.
+    async fn take_unwanted_key(&self) -> Option<Arc<dyn PaperlessAiClient>> {
+        let HeldSignIn {
+            credentials,
+            refresh: HeldRefresh::PaperlessAi { issued_key: true },
+        } = lock(&self.held).take()?
+        else {
+            return None;
+        };
+        if self.is_in_use(&credentials).await {
+            return None;
+        }
+        self.shared.connector.paperless_ai(&credentials)
     }
 
     /// Changes the Account Name of `id`; an empty one becomes the display name. `None` when there is
@@ -558,7 +687,8 @@ impl Accounts {
 
     /// Before an update installs: pauses every Account at once and waits for running uploads. Also
     /// when one fails, it returns only after the others, so none pauses after
-    /// [`Self::abandon_update`].
+    /// [`Self::abandon_update`]. Then a held sign-in is declined: on Windows the installer ends the
+    /// app without its exit event.
     pub async fn prepare_update(&self) -> Result<(), UpdateError> {
         let mut preparing = tokio::task::JoinSet::new();
         for runtime in self.runtimes() {
@@ -567,6 +697,9 @@ impl Accounts {
         let mut result = Ok(());
         while let Some(prepared) = preparing.join_next().await {
             result = result.and(prepared.expect("preparing an update does not panic"));
+        }
+        if result.is_ok() {
+            self.decline_before_exit().await;
         }
         result
     }
@@ -1431,6 +1564,201 @@ mod tests {
             "once, for the key that was replaced by another"
         );
         quit(accounts).await;
+    }
+
+    /// An Instance that accepts every revocation, and the API Keys it was asked to revoke.
+    async fn revoking_server() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/auth/token"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn revoked_keys(server: &MockServer) -> Vec<String> {
+        // Revoking runs in the background.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let requests = server.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "DELETE")
+            .map(|request| request.headers["x-api-key"].to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn at(server: &MockServer, user_id: &str, key: &str) -> StoredAccount {
+        StoredAccount {
+            instance_url: server.uri(),
+            credential: key.into(),
+            ..credentials(user_id)
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_as_the_same_user_continues_with_the_kept_state() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        let pool = accounts.get(1).unwrap().pool;
+        folders::add_folder(&pool, "/scans", None).await.unwrap();
+        accounts.sign_out(1).await.unwrap();
+        assert_eq!(accounts.states().await, [AccountState::SignedOut]);
+
+        let fake = FakeInstance::builtin();
+        let outcome = accounts
+            .sign_in_again(1, credentials("1"), signed_in_with(&fake, true))
+            .await;
+        assert_eq!(
+            outcome,
+            SignInOutcome::SignedIn {
+                account: summary(1, "1"),
+                added: false
+            }
+        );
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
+        let pool = accounts.get(1).unwrap().pool;
+        assert_eq!(folders::get_folders(&pool).await.unwrap().len(), 1);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn another_user_changes_nothing_until_the_user_adds_them() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        accounts.sign_out(1).await.unwrap();
+        let fake = FakeInstance::builtin();
+        let outcome = accounts
+            .sign_in_again(1, credentials("2"), signed_in_with(&fake, true))
+            .await;
+        assert_eq!(
+            outcome,
+            SignInOutcome::OtherUser {
+                display_name: "User 2".into(),
+                existing: None
+            }
+        );
+        assert_eq!(accounts.states().await, [AccountState::SignedOut]);
+        assert!(app.store.load(1).unwrap().is_none());
+
+        assert_eq!(
+            accounts.accept_other_user().await,
+            SignInOutcome::SignedIn {
+                account: summary(2, "2"),
+                added: true
+            }
+        );
+        assert_eq!(
+            accounts.states().await,
+            [AccountState::SignedOut, AccountState::SignedIn]
+        );
+        assert!(app.store.load(1).unwrap().is_none());
+        assert_eq!(app.store.load(2).unwrap(), Some(credentials("2")));
+        assert_eq!(
+            accounts.accept_other_user().await,
+            SignInOutcome::failed(SignInFailure::Other),
+            "only once"
+        );
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn another_user_with_an_account_can_use_that_one() {
+        let server = revoking_server().await;
+        let app = App::new();
+        let accounts = app.start().await;
+        let fake = FakeInstance::builtin();
+        for (user_id, key) in [("1", "pai_1"), ("2", "pai_2")] {
+            accounts
+                .complete_sign_in(at(&server, user_id, key), signed_in_with(&fake, true))
+                .await;
+        }
+        let outcome = accounts
+            .sign_in_again(1, at(&server, "2", "pai_new"), signed_in_with(&fake, true))
+            .await;
+        let SignInOutcome::OtherUser {
+            existing: Some(existing),
+            ..
+        } = outcome
+        else {
+            panic!("another user, not {outcome:?}");
+        };
+        assert_eq!(existing.id, 2);
+        assert_eq!(app.store.load(2).unwrap().unwrap().credential, "pai_2");
+
+        let outcome = accounts.accept_other_user().await;
+        assert!(matches!(
+            outcome,
+            SignInOutcome::SignedIn { account, added: false } if account.id == 2
+        ));
+        assert_eq!(app.store.load(1).unwrap().unwrap().credential, "pai_1");
+        assert_eq!(app.store.load(2).unwrap().unwrap().credential, "pai_new");
+        assert_eq!(revoked_keys(&server).await, ["pai_2"]);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn declining_another_user_revokes_only_an_issued_key_no_account_uses() {
+        for (key, issued_key, revoked) in [
+            ("pai_new", true, true),
+            ("pai_new", false, false),
+            ("pai_2", true, false),
+        ] {
+            let server = revoking_server().await;
+            let app = App::new();
+            let accounts = app.start().await;
+            let fake = FakeInstance::builtin();
+            for (user_id, used) in [("1", "pai_1"), ("2", "pai_2")] {
+                accounts
+                    .complete_sign_in(at(&server, user_id, used), signed_in_with(&fake, true))
+                    .await;
+            }
+            accounts
+                .sign_in_again(1, at(&server, "2", key), signed_in_with(&fake, issued_key))
+                .await;
+            assert!(revoked_keys(&server).await.is_empty(), "not decided yet");
+            accounts.decline_other_user().await;
+            let expected: &[&str] = if revoked { &[key] } else { &[] };
+            assert_eq!(revoked_keys(&server).await, expected);
+            for (id, used) in [(1, "pai_1"), (2, "pai_2")] {
+                assert_eq!(app.store.load(id).unwrap().unwrap().credential, used);
+            }
+            quit(accounts).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_key_is_revoked_when_another_sign_in_an_update_or_the_exit_ends_the_question() {
+        for ended_by in ["sign-in", "update", "exit"] {
+            let server = revoking_server().await;
+            let app = App::new();
+            let accounts = app.start().await;
+            app.sign_in(&accounts, "1").await;
+            let fake = FakeInstance::builtin();
+            accounts
+                .sign_in_again(1, at(&server, "2", "pai_held"), signed_in_with(&fake, true))
+                .await;
+            match ended_by {
+                "sign-in" => {
+                    app.sign_in(&accounts, "3").await;
+                }
+                "update" => accounts.prepare_update().await.unwrap(),
+                _ => {
+                    accounts.decline_before_exit().await;
+                    let requests = server.received_requests().await.unwrap();
+                    assert_eq!(requests.len(), 1, "revoked before the app goes on to exit");
+                }
+            }
+            assert_eq!(revoked_keys(&server).await, ["pai_held"], "{ended_by}");
+            assert_eq!(
+                accounts.accept_other_user().await,
+                SignInOutcome::failed(SignInFailure::Other),
+                "{ended_by}: nothing is held any more"
+            );
+            quit(accounts).await;
+        }
     }
 
     #[tokio::test]
