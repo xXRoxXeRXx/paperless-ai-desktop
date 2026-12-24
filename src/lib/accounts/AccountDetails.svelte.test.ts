@@ -37,6 +37,47 @@ describe("AccountDetails", () => {
     await waitFor(() => expect(session.state).toBe("signedOut"));
   });
 
+  it("changes the Account Name in place; Escape and Cancel keep it", async () => {
+    await locale.set("en");
+    const { session } = renderWith();
+    const edit = () => fireEvent.click(screen.getByRole("button", { name: en.rename_account }));
+    const input = () => screen.getByRole("textbox", { name: en.setup_name_label });
+    await edit();
+    await waitFor(() => expect(input()).toHaveFocus());
+    expect(input()).toHaveValue("Private");
+    await fireEvent.input(input(), { target: { value: "Other" } });
+    await fireEvent.keyDown(input(), { key: "Escape" });
+    expect(screen.getByTestId("settings-account-name")).toHaveTextContent("Private");
+    await waitFor(() => expect(screen.getByRole("button", { name: en.rename_account })).toHaveFocus());
+
+    await edit();
+    expect(input(), "the draft is gone").toHaveValue("Private");
+    await fireEvent.click(screen.getByRole("button", { name: en.rename_account_cancel }));
+    expect(session.account.name).toBe("Private");
+
+    await edit();
+    await fireEvent.input(input(), { target: { value: " Home " } });
+    await fireEvent.submit(screen.getByTestId("account-rename-form"));
+    expect(await screen.findByTestId("settings-account-name")).toHaveTextContent("Home");
+    expect(session.account.name).toBe("Home");
+  });
+
+  it("keeps what was entered when the Account Name cannot be saved", async () => {
+    await locale.set("de");
+    const { fake, session } = renderWith();
+    fake.failNext("renameAccount");
+    await fireEvent.click(screen.getByRole("button", { name: de.rename_account }));
+    const input = screen.getByRole("textbox", { name: de.setup_name_label });
+    await fireEvent.input(input, { target: { value: "Zuhause" } });
+    await fireEvent.click(screen.getByRole("button", { name: de.rename_account_save }));
+    expect(await screen.findByTestId("account-rename-failed")).toHaveTextContent(de.rename_account_failed);
+    expect(input).toHaveValue("Zuhause");
+    expect(session.account.name).toBe("Private");
+
+    await fireEvent.click(screen.getByRole("button", { name: de.rename_account_save }));
+    expect(await screen.findByTestId("settings-account-name")).toHaveTextContent("Zuhause");
+  });
+
   it("offers to sign in again while signed out", async () => {
     await locale.set("en");
     const { onSignInAgain } = renderWith({}, ACCOUNT, "signedOut");

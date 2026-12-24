@@ -6,7 +6,7 @@ import { SyncStatusController, type StatusView } from "../sync/sync-status-contr
 import type { Account, AccountEntry, AccountPort, AccountPorts, AccountState } from "../tauri/desktop-adapter";
 
 /** The desktop adapter ports AccountSession uses. */
-export type AccountSessionPorts = Pick<AccountPort, "signOut" | "removeAccount"> & {
+export type AccountSessionPorts = Pick<AccountPort, "signOut" | "removeAccount" | "renameAccount"> & {
   forAccount(accountId: number): AccountPorts;
 };
 
@@ -134,6 +134,11 @@ export class AccountSession {
     } finally {
       this.signingOut = false;
     }
+  }
+
+  /** Changes the Account Name; an empty one becomes the display name. Rejects when it is not saved. */
+  async rename(name: string): Promise<void> {
+    this.account = await this.#adapter.renameAccount(this.id, name);
   }
 
   /** What failed before is out of date. */

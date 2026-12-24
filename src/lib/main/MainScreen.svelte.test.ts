@@ -52,6 +52,20 @@ describe("Accounts in the sidebar", () => {
     expect(screen.getAllByTestId("account-tab-failed")).toHaveLength(1);
   });
 
+  it("follow a new Account Name at once; two may have the same", async () => {
+    await locale.set("en");
+    await openDemo();
+    await fireEvent.click(screen.getByTestId("account-page-details"));
+    await fireEvent.click(screen.getByTestId("account-rename"));
+    await fireEvent.input(screen.getByRole("textbox", { name: en.setup_name_label }), { target: { value: "Company" } });
+    await fireEvent.submit(screen.getByTestId("account-rename-form"));
+    await waitFor(() => expect(tabs()[0]).toHaveTextContent("Company"));
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Company");
+    expect(tabs()[0]).toHaveTextContent("paperless.example.com");
+    expect(tabs()[1]).toHaveTextContent("Company");
+    expect(tabs()[1]).toHaveTextContent("ngx.example.com");
+  });
+
   it("gives each state another shape and a text in both languages", async () => {
     await locale.set("en");
     const { fake } = await openWith();

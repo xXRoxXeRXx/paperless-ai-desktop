@@ -174,7 +174,10 @@ describe("FakeDesktopAdapter with several Accounts", () => {
 
   it("renames an Account; an empty name becomes the display name", async () => {
     const fake = demo();
+    const changed = vi.fn();
+    await fake.onAccountsChanged(changed);
     await expect(fake.renameAccount(1, " Home ")).resolves.toMatchObject({ name: "Home" });
+    expect(changed).toHaveBeenCalledOnce();
     await expect(fake.renameAccount(1, " ")).resolves.toMatchObject({ name: "Anna" });
     expect((await fake.listAccounts())[0].account.name).toBe("Anna");
     await expect(fake.renameAccount(99, "Home")).rejects.toMatch("no Account 99");

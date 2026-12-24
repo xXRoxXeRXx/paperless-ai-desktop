@@ -75,6 +75,17 @@ describe("AccountSession", () => {
     expect(session.signOutFailed).toBe(false);
   });
 
+  it("renames its Account, and keeps the name when that fails", async () => {
+    const { fake, session } = setup();
+    await session.rename(" Home ");
+    expect(session.account.name).toBe("Home");
+    fake.failNext("renameAccount");
+    await expect(session.rename("Other")).rejects.toBeDefined();
+    expect(session.account.name).toBe("Home");
+    await session.rename("");
+    expect(session.account.name).toBe("Anna");
+  });
+
   it("asks before signing out of Paperless-ngx", async () => {
     const { session } = setup({}, ngx);
     await session.requestSignOut();

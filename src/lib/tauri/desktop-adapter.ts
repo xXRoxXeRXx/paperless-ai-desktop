@@ -355,8 +355,8 @@ export interface AccountPort {
   renameAccount(accountId: number, name: string): Promise<Account>;
   /**
    * Calls `handler` when `listAccounts` may answer something else: the keyring was locked at start
-   * and can be read now, or an Account was signed out or removed. Resolves to a function that
-   * stops it.
+   * and can be read now, or an Account was renamed, signed out or removed. Resolves to a function
+   * that stops it.
    */
   onAccountsChanged(handler: () => void): Promise<() => void>;
 }

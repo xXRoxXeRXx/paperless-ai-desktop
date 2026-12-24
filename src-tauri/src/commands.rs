@@ -27,7 +27,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub struct AppDatabase(pub SqlitePool);
 
 /// The frontend event that tells the window to ask for the Accounts again: credentials the keyring
-/// did not give out at start can be read now, or an Account was signed out or removed.
+/// did not give out at start can be read now, or an Account was renamed, signed out or removed.
 pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
 
 /// The Account a command names. An unknown id is an error, never a fallback to another Account.
@@ -79,6 +79,8 @@ pub async fn rename_account(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("there is no Account {account_id}"))?;
     crate::tray::show_current(&app);
+    // A list the window is reading right now may still have the old name.
+    let _ = app.emit(ACCOUNTS_CHANGED, ());
     Ok(renamed)
 }
 

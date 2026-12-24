@@ -5,6 +5,7 @@
   import { _ } from "svelte-i18n";
   import SwitchRow from "../settings/SwitchRow.svelte";
   import type { AccountSession } from "./account-session.svelte";
+  import AccountNameField from "./AccountNameField.svelte";
   import RemoveAccountButton from "./RemoveAccountButton.svelte";
   import SignOutButton from "./SignOutButton.svelte";
 
@@ -29,7 +30,7 @@
     <dl class="divide-y divide-border">
       <div class={row}>
         <dt class={term}>{$_("settings_account_name")}</dt>
-        <dd class="{value} truncate font-medium" title={account.name} data-testid="settings-account-name">{account.name}</dd>
+        <dd class={value}><AccountNameField {session} /></dd>
       </div>
       <div class={row}>
         <dt class={term}>{$_("settings_account_user")}</dt>

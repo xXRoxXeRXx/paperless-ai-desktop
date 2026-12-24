@@ -482,6 +482,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     const account = this.#accounts.find((entry) => entry.state.account?.id === accountId)?.state.account;
     if (!account) throw `there is no Account ${accountId}`;
     account.name = name.trim() || account.displayName;
+    this.#accountsChanged();
     return { ...account };
   }
 
