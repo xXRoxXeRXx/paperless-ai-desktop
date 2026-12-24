@@ -107,21 +107,6 @@ pub struct AccountEntry {
     pub signed_in: bool,
 }
 
-/// The Account the tray shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AccountStatus {
-    /// No Account is signed in.
-    SignedOut,
-    SignedIn {
-        account: AccountSummary,
-    },
-    /// Signed in, but the Account's database cannot be opened (the log says why): nothing is
-    /// synchronized for it.
-    Unavailable {
-        account: AccountSummary,
-    },
-}
-
 /// Why a sign-in step failed, one per message on the sign-in form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -6,9 +6,11 @@
 //! left click opens the window except on macOS, where it opens the menu). Lymic shows one icon;
 //! here the icon changes with the state ([`TrayIconKind`]).
 //!
+//! The tray speaks for all Accounts at once: the most urgent state wins ([`TrayInput`]).
+//!
 //! [`view`] is the pure part: state in, texts and icon out. The rest applies it to Tauri.
 
-use crate::account::AccountStatus;
+use crate::account::AccountState;
 use crate::accounts::Accounts;
 use crate::locale::{CurrentLocale, Locale};
 use crate::sync::progress::SyncProgress;
@@ -32,7 +34,7 @@ pub enum TrayIconKind {
     Idle,
     Synchronizing,
     Paused,
-    /// Offline, sign-in required, or Failed Synchronizations are waiting.
+    /// An Account is offline, needs a sign-in, cannot be opened or has Failed Synchronizations.
     Problem,
 }
 
@@ -70,50 +72,140 @@ pub struct TrayView {
     pub quit_label: String,
 }
 
-/// Whether there is an Account whose state the tray can show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TrayAccount {
-    #[default]
-    Open,
-    SignedOut,
-    /// Signed in, but its database cannot be opened.
-    Unavailable,
-}
-
-/// The state the tray reflects.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct TrayInput {
-    /// The id of the open Account; events of any other Account do not count.
-    pub id: Option<i64>,
-    pub account: TrayAccount,
-    /// The state of an open Account.
+/// What the tray knows about one Account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrayAccount {
+    pub id: i64,
+    /// The Account Name.
+    pub name: String,
+    pub state: AccountState,
+    /// The state of Synchronization; only of a signed-in Account.
     pub status: SyncStatus,
     /// Number of Failed Synchronizations.
     pub failed: i64,
     /// `(done, total)` of the running Synchronization, from the last progress event.
     pub progress: Option<(u64, u64)>,
-    /// Whether every signed-in Account is paused; `None` when there is none ([`Accounts::all_paused`]).
-    pub all_paused: Option<bool>,
 }
 
-impl TrayInput {
-    /// Shows `current`, the state just read. For the same Account the count of Failed
-    /// Synchronizations and a running Synchronization's progress stay.
-    fn show(&mut self, current: TrayInput) {
-        if current.id.is_some() && current.id == self.id {
-            self.set_status(current.status);
-            self.all_paused = current.all_paused;
-        } else {
-            *self = current;
-        }
-    }
-
+impl TrayAccount {
     fn set_status(&mut self, status: SyncStatus) {
         self.status = status;
         if status != SyncStatus::Synchronizing {
             self.progress = None;
         }
     }
+
+    /// What needs the user's attention, if anything. As in the main window, Failed Synchronizations
+    /// count only while nothing runs and the Account is not paused.
+    fn problem(&self, texts: &Texts) -> Option<String> {
+        let text = match (self.state, self.status) {
+            (AccountState::Unavailable, _) => texts.account_unavailable,
+            (AccountState::SignedOut, _) | (_, SyncStatus::SignInRequired) => {
+                texts.sign_in_required
+            }
+            (_, SyncStatus::Offline) => texts.offline,
+            (_, SyncStatus::HttpRefused) => texts.http_refused,
+            (_, SyncStatus::CompanionMode) => texts.companion_mode,
+            (_, SyncStatus::Synchronized) if self.failed == 1 => texts.failed_one,
+            (_, SyncStatus::Synchronized) if self.failed > 1 => {
+                return Some(count(texts.failed_other, self.failed));
+            }
+            (_, SyncStatus::Synchronized | SyncStatus::Synchronizing | SyncStatus::Paused) => {
+                return None;
+            }
+        };
+        Some(text.to_owned())
+    }
+}
+
+/// The state the tray reflects.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrayInput {
+    /// Every Account, in the order they were added.
+    pub accounts: Vec<TrayAccount>,
+    /// Whether every signed-in Account is paused; `None` when there is none ([`Accounts::all_paused`]).
+    pub all_paused: Option<bool>,
+}
+
+impl TrayInput {
+    /// Shows `current`, the state just read. The Failed Synchronizations counted for an Account and
+    /// the progress of its running Synchronization stay.
+    fn show(&mut self, mut current: TrayInput) {
+        for account in &mut current.accounts {
+            if let Some(shown) = self.accounts.iter().find(|shown| shown.id == account.id) {
+                account.failed = shown.failed;
+                account.progress = shown.progress;
+                account.set_status(account.status);
+            }
+        }
+        *self = current;
+    }
+
+    fn account_mut(&mut self, id: i64) -> Option<&mut TrayAccount> {
+        self.accounts.iter_mut().find(|account| account.id == id)
+    }
+
+    /// The most urgent state of all Accounts: a problem, then a running Synchronization. Paused only
+    /// when every Account is.
+    fn summary(&self, texts: &Texts) -> (TrayIconKind, String) {
+        let problems: Vec<(&TrayAccount, String)> = self
+            .accounts
+            .iter()
+            .filter_map(|account| Some((account, account.problem(texts)?)))
+            .collect();
+        match problems.as_slice() {
+            [] => {}
+            [(account, problem)] => {
+                let line = format!("{}: {problem}", shortened(&account.name));
+                return (TrayIconKind::Problem, line);
+            }
+            several => {
+                let line = count(texts.problems, several.len());
+                return (TrayIconKind::Problem, line);
+            }
+        }
+        let is = |status| move |account: &TrayAccount| account.status == status;
+        if self.accounts.iter().any(is(SyncStatus::Synchronizing)) {
+            let (done, total) = self
+                .accounts
+                .iter()
+                .filter_map(|account| account.progress)
+                .fold((0, 0), |sum, (done, total)| (sum.0 + done, sum.1 + total));
+            let line = if total > 0 {
+                texts
+                    .synchronizing_count
+                    // The file being worked on is number done + 1, as in the main window.
+                    .replace("{done}", &(done + 1).min(total).to_string())
+                    .replace("{total}", &total.to_string())
+            } else {
+                texts.synchronizing.to_owned()
+            };
+            return (TrayIconKind::Synchronizing, line);
+        }
+        if !self.accounts.is_empty() && self.accounts.iter().all(is(SyncStatus::Paused)) {
+            return (TrayIconKind::Paused, texts.paused.to_owned());
+        }
+        (TrayIconKind::Idle, texts.synchronized.to_owned())
+    }
+}
+
+fn count(text: &str, count: impl ToString) -> String {
+    text.replace("{count}", &count.to_string())
+}
+
+/// An Account Name of any length, short enough for a tooltip (Windows allows 127 characters).
+fn shortened(name: &str) -> String {
+    const MAX_CHARS: usize = 40;
+    if name.chars().count() <= MAX_CHARS {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(MAX_CHARS - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
+/// A text for a menu item, where a single `&` marks the next letter as its shortcut.
+fn menu_text(text: &str) -> String {
+    text.replace('&', "&&")
 }
 
 /// The texts of the tray in one language. The wording matches the main window (`status_*` keys).
@@ -131,6 +223,8 @@ struct Texts {
     failed_one: &'static str,
     /// `{count}` is replaced.
     failed_other: &'static str,
+    /// Several Accounts have a problem; `{count}` is replaced.
+    problems: &'static str,
     pause: &'static str,
     resume: &'static str,
     open: &'static str,
@@ -149,6 +243,7 @@ const EN: Texts = Texts {
     account_unavailable: "The data of this account cannot be opened",
     failed_one: "1 file could not be synchronized",
     failed_other: "{count} files could not be synchronized",
+    problems: "{count} accounts need attention",
     pause: "Pause all",
     resume: "Resume all",
     open: "Open Paperless-AI Desktop",
@@ -167,6 +262,7 @@ const DE: Texts = Texts {
     account_unavailable: "Die Daten dieses Kontos können nicht geöffnet werden",
     failed_one: "1 Datei konnte nicht synchronisiert werden",
     failed_other: "{count} Dateien konnten nicht synchronisiert werden",
+    problems: "Probleme bei {count} Konten",
     pause: "Alle pausieren",
     resume: "Alle fortsetzen",
     open: "Paperless-AI Desktop öffnen",
@@ -183,37 +279,7 @@ fn texts(locale: Locale) -> &'static Texts {
 /// The icon, menu texts and tooltip for a state, in a language.
 pub fn view(input: &TrayInput, locale: Locale) -> TrayView {
     let texts = texts(locale);
-    let (icon, status_line) = match input.status {
-        _ if input.account == TrayAccount::Unavailable => {
-            (TrayIconKind::Problem, texts.account_unavailable.to_owned())
-        }
-        SyncStatus::Synchronizing => (
-            TrayIconKind::Synchronizing,
-            match input.progress {
-                Some((done, total)) if total > 0 => texts
-                    .synchronizing_count
-                    // The file being worked on is number done + 1, as in the main window.
-                    .replace("{done}", &(done + 1).min(total).to_string())
-                    .replace("{total}", &total.to_string()),
-                _ => texts.synchronizing.to_owned(),
-            },
-        ),
-        SyncStatus::Paused => (TrayIconKind::Paused, texts.paused.to_owned()),
-        SyncStatus::Offline => (TrayIconKind::Problem, texts.offline.to_owned()),
-        SyncStatus::HttpRefused => (TrayIconKind::Problem, texts.http_refused.to_owned()),
-        SyncStatus::SignInRequired => (TrayIconKind::Problem, texts.sign_in_required.to_owned()),
-        SyncStatus::CompanionMode => (TrayIconKind::Problem, texts.companion_mode.to_owned()),
-        SyncStatus::Synchronized if input.failed == 1 => {
-            (TrayIconKind::Problem, texts.failed_one.to_owned())
-        }
-        SyncStatus::Synchronized if input.failed > 1 => (
-            TrayIconKind::Problem,
-            texts
-                .failed_other
-                .replace("{count}", &input.failed.to_string()),
-        ),
-        SyncStatus::Synchronized => (TrayIconKind::Idle, texts.synchronized.to_owned()),
-    };
+    let (icon, status_line) = input.summary(texts);
     let toggle = match input.all_paused {
         Some(true) => TrayToggle::Resume,
         _ => TrayToggle::Pause,
@@ -250,7 +316,13 @@ struct Tray {
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let input = current_input(app.handle());
     let initial = view(&input, app.state::<CurrentLocale>().get());
-    let status = MenuItem::with_id(app, STATUS_ID, &initial.status_line, false, None::<&str>)?;
+    let status = MenuItem::with_id(
+        app,
+        STATUS_ID,
+        menu_text(&initial.status_line),
+        false,
+        None::<&str>,
+    )?;
     let toggle = MenuItem::with_id(
         app,
         TOGGLE_ID,
@@ -310,79 +382,78 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     app.state::<CurrentLocale>()
         .subscribe(std::sync::Arc::new(move |_| apply(&handle)));
     // Again, since a change before the tray was managed did not reach it.
-    show_current(app.handle());
+    refresh(app.handle());
     Ok(())
 }
 
-/// The overall state of Account `id` changed. Of any Account this can change what "Pause all" does;
-/// the rest shows only the current one. For that one it also re-counts the Failed Synchronizations,
-/// since a run that ends may have added some.
+/// The state of Account `id` changed. A run that ends may have added Failed Synchronizations, so
+/// they are counted again.
 pub fn on_status(app: &AppHandle, id: i64, status: SyncStatus) {
-    let accounts = app.state::<Accounts>();
     update(app, |input| {
-        input.all_paused = accounts.all_paused();
-        if input.id == Some(id) {
-            input.set_status(status);
+        input.all_paused = app.state::<Accounts>().all_paused();
+        if let Some(account) = input.account_mut(id) {
+            account.set_status(status);
         }
     });
-    if accounts.is_current(id) {
-        refresh_failed(app);
-    }
+    refresh_failed(app, id);
 }
 
 /// Progress of the running Synchronization of Account `id`.
 pub fn on_progress(app: &AppHandle, id: i64, progress: &SyncProgress) {
     let value = (progress.total > 0).then_some((progress.done, progress.total));
-    update_account(app, id, |input| input.progress = value);
+    update_account(app, id, |account| account.progress = value);
 }
 
-/// Another Account may be current now, or none: shows its state.
-pub fn show_current(app: &AppHandle) {
+/// The Accounts changed (added, renamed, signed in or out, removed): shows them as they are now.
+pub fn refresh(app: &AppHandle) {
     // Read while the tray's state is locked, so a status event in between is not overwritten.
     update(app, |input| input.show(current_input(app)));
-    refresh_failed(app);
+    for entry in app.state::<Accounts>().last_list() {
+        refresh_failed(app, entry.account.id);
+    }
 }
 
-/// The state of the current Account, before its Failed Synchronizations are counted.
+/// The state of every Account, before its Failed Synchronizations are counted.
 fn current_input(app: &AppHandle) -> TrayInput {
     let accounts = app.state::<Accounts>();
-    if let Some(current) = accounts.current() {
-        return TrayInput {
-            id: Some(current.id),
-            account: TrayAccount::Open,
-            status: current.engine.status(),
-            all_paused: accounts.all_paused(),
-            ..TrayInput::default()
-        };
-    }
-    let account = match accounts.last_status() {
-        AccountStatus::Unavailable { .. } => TrayAccount::Unavailable,
-        _ => TrayAccount::SignedOut,
-    };
     TrayInput {
-        account,
-        ..TrayInput::default()
+        accounts: accounts
+            .last_list()
+            .into_iter()
+            .map(|entry| TrayAccount {
+                id: entry.account.id,
+                status: accounts
+                    .get(entry.account.id)
+                    .map(|runtime| runtime.engine.status())
+                    .unwrap_or_default(),
+                name: entry.account.name,
+                state: entry.state,
+                failed: 0,
+                progress: None,
+            })
+            .collect(),
+        all_paused: accounts.all_paused(),
     }
 }
 
-/// Reads the number of Failed Synchronizations and shows it.
-pub fn refresh_failed(app: &AppHandle) {
+/// Reads the number of Failed Synchronizations of Account `id` and shows it.
+pub fn refresh_failed(app: &AppHandle, id: i64) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Some(account) = app.state::<Accounts>().current() else {
+        let Some(account) = app.state::<Accounts>().get(id) else {
             return;
         };
         if let Ok(failed) = crate::db::local_files::count_failed(&account.pool).await {
-            update_account(&app, account.id, |input| input.failed = failed);
+            update_account(&app, id, |account| account.failed = failed);
         }
     });
 }
 
-/// Changes the state of Account `id`, unless the tray shows another one by now.
-fn update_account(app: &AppHandle, id: i64, change: impl FnOnce(&mut TrayInput)) {
+/// Changes what the tray knows about Account `id`, unless it is gone by now.
+fn update_account(app: &AppHandle, id: i64, change: impl FnOnce(&mut TrayAccount)) {
     update(app, |input| {
-        if input.id == Some(id) {
-            change(input);
+        if let Some(account) = input.account_mut(id) {
+            change(account);
         }
     });
 }
@@ -393,7 +464,7 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut TrayInput)) {
     };
     {
         let mut input = tray.input.lock().unwrap_or_else(|p| p.into_inner());
-        let before = *input;
+        let before = input.clone();
         change(&mut input);
         if *input == before {
             return;
@@ -407,13 +478,13 @@ fn apply(app: &AppHandle) {
     let Some(tray) = app.try_state::<Tray>() else {
         return;
     };
-    let input = *tray.input.lock().unwrap_or_else(|p| p.into_inner());
+    let input = tray.input.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let locale = app
         .try_state::<CurrentLocale>()
         .map(|current| current.get())
         .unwrap_or_default();
     let view = view(&input, locale);
-    let _ = tray.status.set_text(&view.status_line);
+    let _ = tray.status.set_text(menu_text(&view.status_line));
     let _ = tray.toggle.set_text(&view.toggle_label);
     let _ = tray.toggle.set_enabled(view.toggle_enabled);
     let _ = tray.open.set_text(&view.open_label);
@@ -434,7 +505,7 @@ async fn toggle_pause(app: &AppHandle) {
     let accounts = app.state::<Accounts>().inner().clone();
     accounts.toggle_pause_all().await;
     // Resuming an Account whose state is not "Paused" sends no event.
-    show_current(app);
+    refresh(app);
 }
 
 /// Closing the main window hides it; the app keeps running in the tray.
@@ -458,173 +529,229 @@ pub fn show_main_window(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    fn input(status: SyncStatus) -> TrayInput {
-        TrayInput {
+    fn account(id: i64, status: SyncStatus) -> TrayAccount {
+        TrayAccount {
+            id,
+            name: ["Private", "Company", "Club"][id as usize - 1].to_owned(),
+            state: AccountState::SignedIn,
             status,
-            all_paused: Some(status == SyncStatus::Paused),
-            ..TrayInput::default()
+            failed: 0,
+            progress: None,
+        }
+    }
+
+    fn of(accounts: Vec<TrayAccount>) -> TrayInput {
+        let signed_in = |account: &&TrayAccount| account.state == AccountState::SignedIn;
+        let paused = |account: &TrayAccount| account.status == SyncStatus::Paused;
+        let all_paused = accounts.iter().filter(signed_in).all(paused);
+        TrayInput {
+            all_paused: accounts.iter().any(|a| signed_in(&a)).then_some(all_paused),
+            accounts,
+        }
+    }
+
+    /// One Account.
+    fn input(status: SyncStatus) -> TrayInput {
+        of(vec![account(1, status)])
+    }
+
+    fn with_failures(failed: i64, status: SyncStatus) -> TrayInput {
+        of(vec![TrayAccount {
+            failed,
+            ..account(1, status)
+        }])
+    }
+
+    /// Icon and status line of Accounts in these states.
+    fn combined(accounts: Vec<TrayAccount>) -> (TrayIconKind, String) {
+        let view = view(&of(accounts), Locale::En);
+        (view.icon, view.status_line)
+    }
+
+    #[test]
+    fn showing_the_accounts_again_keeps_their_progress_and_failures() {
+        let running = TrayAccount {
+            failed: 2,
+            progress: Some((3, 10)),
+            ..account(1, SyncStatus::Synchronizing)
+        };
+        let mut shown = of(vec![running.clone()]);
+        let renamed = TrayAccount {
+            name: "Home".into(),
+            ..account(1, SyncStatus::Synchronizing)
+        };
+        shown.show(of(vec![renamed, account(2, SyncStatus::Paused)]));
+        let first = &shown.accounts[0];
+        assert_eq!(first.name, "Home");
+        assert_eq!((first.failed, first.progress), (2, Some((3, 10))));
+        assert_eq!(shown.accounts[1], account(2, SyncStatus::Paused));
+
+        shown.show(input(SyncStatus::Paused));
+        let first = &shown.accounts[0];
+        assert_eq!((first.failed, first.progress), (2, None));
+        assert_eq!(shown.all_paused, Some(true));
+        assert_eq!(shown.accounts.len(), 1, "the other was removed");
+    }
+
+    #[test]
+    fn the_most_urgent_state_of_all_accounts_wins() {
+        use SyncStatus::{Paused, SignInRequired, Synchronized, Synchronizing};
+        let states = |states: &[SyncStatus]| {
+            let accounts = states.iter().zip(1..);
+            combined(accounts.map(|(state, id)| account(id, *state)).collect())
+        };
+        for (accounts, icon, line) in [
+            (
+                vec![Synchronized, Synchronized],
+                TrayIconKind::Idle,
+                "Synchronized",
+            ),
+            (
+                vec![Synchronized, Paused],
+                TrayIconKind::Idle,
+                "Synchronized",
+            ),
+            (vec![Paused, Paused], TrayIconKind::Paused, "Paused"),
+            (
+                vec![Paused, Synchronizing],
+                TrayIconKind::Synchronizing,
+                "Synchronizing…",
+            ),
+            (
+                vec![Synchronized, SignInRequired, Synchronizing],
+                TrayIconKind::Problem,
+                "Company: Sign-in required",
+            ),
+            (
+                vec![SignInRequired, SyncStatus::Offline, Paused],
+                TrayIconKind::Problem,
+                "2 accounts need attention",
+            ),
+        ] {
+            assert_eq!(states(&accounts), (icon, line.to_owned()), "{accounts:?}");
+        }
+        assert_eq!(combined(Vec::new()).0, TrayIconKind::Idle);
+    }
+
+    #[test]
+    fn an_account_that_is_signed_out_or_cannot_be_opened_is_a_problem() {
+        for (state, line) in [
+            (AccountState::SignedOut, "Company: Sign-in required"),
+            (
+                AccountState::Unavailable,
+                "Company: The data of this account cannot be opened",
+            ),
+        ] {
+            let broken = TrayAccount {
+                state,
+                ..account(2, SyncStatus::Synchronized)
+            };
+            assert_eq!(
+                combined(vec![account(1, SyncStatus::Synchronizing), broken.clone()]),
+                (TrayIconKind::Problem, line.to_owned())
+            );
+            assert!(!view(&of(vec![broken]), Locale::En).toggle_enabled);
         }
     }
 
     #[test]
-    fn showing_the_same_account_again_keeps_its_progress_and_failures() {
-        let current = |id, status| TrayInput {
-            id: Some(id),
-            ..input(status)
-        };
-        let mut shown = TrayInput {
-            failed: 2,
-            progress: Some((3, 10)),
-            ..current(1, SyncStatus::Synchronizing)
-        };
-        shown.show(current(1, SyncStatus::Synchronizing));
-        assert_eq!((shown.failed, shown.progress), (2, Some((3, 10))));
-
-        shown.show(current(1, SyncStatus::Paused));
-        assert_eq!((shown.status, shown.failed), (SyncStatus::Paused, 2));
-        assert_eq!(shown.all_paused, Some(true));
-        assert_eq!(shown.progress, None);
-
-        shown.show(current(2, SyncStatus::Synchronized));
-        assert_eq!(shown, current(2, SyncStatus::Synchronized));
-
-        let signed_out = TrayInput {
-            account: TrayAccount::SignedOut,
-            ..TrayInput::default()
-        };
-        shown.show(signed_out);
-        assert_eq!(shown, signed_out);
+    fn failures_count_only_while_nothing_runs() {
+        let icon = |status| view(&with_failures(3, status), Locale::En).icon;
+        assert_eq!(icon(SyncStatus::Synchronized), TrayIconKind::Problem);
+        assert_eq!(icon(SyncStatus::Synchronizing), TrayIconKind::Synchronizing);
+        assert_eq!(icon(SyncStatus::Paused), TrayIconKind::Paused);
     }
 
     #[test]
-    fn each_state_has_its_icon() {
-        let icon = |input: TrayInput| view(&input, Locale::En).icon;
-        assert_eq!(icon(input(SyncStatus::Synchronized)), TrayIconKind::Idle);
-        assert_eq!(
-            icon(input(SyncStatus::Synchronizing)),
-            TrayIconKind::Synchronizing
-        );
-        assert_eq!(icon(input(SyncStatus::Paused)), TrayIconKind::Paused);
-        assert_eq!(icon(input(SyncStatus::Offline)), TrayIconKind::Problem);
-        assert_eq!(icon(input(SyncStatus::HttpRefused)), TrayIconKind::Problem);
-        assert_eq!(
-            icon(input(SyncStatus::SignInRequired)),
-            TrayIconKind::Problem
-        );
-        assert_eq!(
-            icon(input(SyncStatus::CompanionMode)),
-            TrayIconKind::Problem
-        );
-        let failed = TrayInput {
-            failed: 2,
-            ..input(SyncStatus::Synchronized)
-        };
-        assert_eq!(icon(failed), TrayIconKind::Problem);
+    fn status_lines_in_both_languages() {
+        for (input, en, de) in [
+            (
+                input(SyncStatus::Synchronized),
+                "Synchronized",
+                "Synchronisiert",
+            ),
+            (
+                input(SyncStatus::Synchronizing),
+                "Synchronizing…",
+                "Synchronisiere …",
+            ),
+            (input(SyncStatus::Paused), "Paused", "Pausiert"),
+            (
+                input(SyncStatus::Offline),
+                "Private: Offline",
+                "Private: Offline",
+            ),
+            (
+                input(SyncStatus::HttpRefused),
+                "Private: Not in your home network",
+                "Private: Nicht in deinem Heimnetz",
+            ),
+            (
+                input(SyncStatus::SignInRequired),
+                "Private: Sign-in required",
+                "Private: Anmeldung erforderlich",
+            ),
+            (
+                input(SyncStatus::CompanionMode),
+                "Private: Sign in to Paperless-ngx",
+                "Private: Bei Paperless-ngx anmelden",
+            ),
+            (
+                with_failures(1, SyncStatus::Synchronized),
+                "Private: 1 file could not be synchronized",
+                "Private: 1 Datei konnte nicht synchronisiert werden",
+            ),
+            (
+                with_failures(12, SyncStatus::Synchronized),
+                "Private: 12 files could not be synchronized",
+                "Private: 12 Dateien konnten nicht synchronisiert werden",
+            ),
+            (
+                of(vec![
+                    account(1, SyncStatus::Offline),
+                    account(2, SyncStatus::Offline),
+                ]),
+                "2 accounts need attention",
+                "Probleme bei 2 Konten",
+            ),
+        ] {
+            assert_eq!(view(&input, Locale::En).status_line, en);
+            assert_eq!(view(&input, Locale::De).status_line, de);
+        }
     }
 
     #[test]
-    fn a_running_or_paused_sync_is_not_hidden_by_failures() {
-        let with_failures = |status| TrayInput {
-            failed: 3,
-            ..input(status)
+    fn progress_is_added_up_and_counts_the_file_being_worked_on() {
+        let line = |progress: &[Option<(u64, u64)>]| {
+            let running = progress.iter().zip(1..).map(|(progress, id)| TrayAccount {
+                progress: *progress,
+                ..account(id, SyncStatus::Synchronizing)
+            });
+            combined(running.collect()).1
         };
+        assert_eq!(line(&[Some((2, 10))]), "Synchronizing 3 of 10");
         assert_eq!(
-            view(&with_failures(SyncStatus::Synchronizing), Locale::En).icon,
-            TrayIconKind::Synchronizing
+            line(&[Some((2, 10)), Some((5, 20))]),
+            "Synchronizing 8 of 30"
         );
-        assert_eq!(
-            view(&with_failures(SyncStatus::Paused), Locale::En).icon,
-            TrayIconKind::Paused
-        );
+        assert_eq!(line(&[Some((2, 10)), None]), "Synchronizing 3 of 10");
+        assert_eq!(line(&[Some((10, 10))]), "Synchronizing 10 of 10");
+        assert_eq!(line(&[Some((0, 0))]), "Synchronizing…");
     }
 
     #[test]
-    fn status_lines_in_english() {
-        let line = |input: TrayInput| view(&input, Locale::En).status_line;
-        assert_eq!(line(input(SyncStatus::Synchronized)), "Synchronized");
-        assert_eq!(line(input(SyncStatus::Synchronizing)), "Synchronizing…");
-        assert_eq!(line(input(SyncStatus::Paused)), "Paused");
-        assert_eq!(line(input(SyncStatus::Offline)), "Offline");
-        assert_eq!(
-            line(input(SyncStatus::HttpRefused)),
-            "Not in your home network"
-        );
-        assert_eq!(line(input(SyncStatus::SignInRequired)), "Sign-in required");
-        assert_eq!(
-            line(input(SyncStatus::CompanionMode)),
-            "Sign in to Paperless-ngx"
-        );
-        let failed = |failed| TrayInput {
-            failed,
-            ..input(SyncStatus::Synchronized)
+    fn a_long_name_fits_the_tooltip_and_an_ampersand_stays_visible() {
+        let long = TrayAccount {
+            name: "x".repeat(300),
+            state: AccountState::Unavailable,
+            ..account(1, SyncStatus::Synchronized)
         };
-        assert_eq!(line(failed(1)), "1 file could not be synchronized");
-        assert_eq!(line(failed(12)), "12 files could not be synchronized");
-    }
-
-    #[test]
-    fn status_lines_in_german() {
-        let line = |input: TrayInput| view(&input, Locale::De).status_line;
-        assert_eq!(line(input(SyncStatus::Synchronized)), "Synchronisiert");
-        assert_eq!(line(input(SyncStatus::Paused)), "Pausiert");
+        let tooltip = view(&of(vec![long]), Locale::De).tooltip;
+        assert!(tooltip.chars().count() <= 127, "{tooltip}");
+        assert!(tooltip.contains("x…: "), "{tooltip}");
         assert_eq!(
-            line(input(SyncStatus::HttpRefused)),
-            "Nicht in deinem Heimnetz"
-        );
-        assert_eq!(
-            line(input(SyncStatus::SignInRequired)),
-            "Anmeldung erforderlich"
-        );
-        assert_eq!(
-            line(input(SyncStatus::CompanionMode)),
-            "Bei Paperless-ngx anmelden"
-        );
-        let failed = TrayInput {
-            failed: 2,
-            ..input(SyncStatus::Synchronized)
-        };
-        assert_eq!(
-            line(failed),
-            "2 Dateien konnten nicht synchronisiert werden"
-        );
-    }
-
-    #[test]
-    fn progress_counts_the_file_being_worked_on() {
-        let running = |progress| TrayInput {
-            progress,
-            ..input(SyncStatus::Synchronizing)
-        };
-        assert_eq!(
-            view(&running(Some((2, 10))), Locale::En).status_line,
-            "Synchronizing 3 of 10"
-        );
-        assert_eq!(
-            view(&running(Some((10, 10))), Locale::De).status_line,
-            "Synchronisiere 10 von 10"
-        );
-        assert_eq!(
-            view(&running(Some((0, 0))), Locale::En).status_line,
-            "Synchronizing…"
-        );
-    }
-
-    #[test]
-    fn only_a_signed_in_account_can_be_paused() {
-        let shown = |account| {
-            let input = TrayInput {
-                account,
-                all_paused: (account == TrayAccount::Open).then_some(false),
-                ..TrayInput::default()
-            };
-            let view = view(&input, Locale::En);
-            (view.icon, view.toggle_enabled)
-        };
-        assert_eq!(shown(TrayAccount::Open), (TrayIconKind::Idle, true));
-        assert_eq!(shown(TrayAccount::SignedOut), (TrayIconKind::Idle, false));
-        assert_eq!(
-            shown(TrayAccount::Unavailable),
-            (TrayIconKind::Problem, false)
+            menu_text("Miller & Sons: Offline"),
+            "Miller && Sons: Offline"
         );
     }
 
@@ -644,14 +771,15 @@ mod tests {
         assert_eq!(paused.toggle, TrayToggle::Resume);
         assert_eq!(paused.toggle_label, "Alle fortsetzen");
 
-        let another_runs = TrayInput {
-            all_paused: Some(false),
-            ..input(SyncStatus::Paused)
-        };
+        let another_runs = of(vec![
+            account(1, SyncStatus::Paused),
+            account(2, SyncStatus::Synchronized),
+        ]);
         assert_eq!(
             view(&another_runs, Locale::De).toggle_label,
             "Alle pausieren"
         );
+        assert!(!view(&TrayInput::default(), Locale::En).toggle_enabled);
     }
 
     #[test]

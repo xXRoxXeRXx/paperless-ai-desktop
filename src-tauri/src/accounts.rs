@@ -5,11 +5,11 @@
 //! start (with the app, or when it is added) until [`AccountRuntime::stop`].
 //!
 //! An Account is signed in while the keyring holds its credentials; any number can be. The window
-//! shows all of them, the tray one of them so far: the *current* one. An Account that is signed out
-//! is loaded too but sends nothing.
+//! and the tray show all of them. The *current* one is the one signed in last. An Account that is
+//! signed out is loaded too but sends nothing.
 
 use crate::account::{
-    self, AccountEntry, AccountState, AccountStatus, AccountSummary, SignInFailure, SignInOutcome,
+    self, AccountEntry, AccountState, AccountSummary, SignInFailure, SignInOutcome,
 };
 use crate::background::BackgroundWork;
 use crate::credentials::{on_keyring, CredentialError, StoredAccount};
@@ -411,17 +411,12 @@ impl Accounts {
         Ok(accounts)
     }
 
-    /// Whether `id` is the Account the tray shows.
-    pub fn is_current(&self, id: i64) -> bool {
-        *lock(&self.current) == Some(id)
-    }
-
     /// The Account `id`; `None` when there is none or its database cannot be opened.
     pub fn get(&self, id: i64) -> Option<AccountRuntime> {
         self.entry(id)?.runtime
     }
 
-    /// The Account the tray shows; `None` when no Account is signed in or its database cannot be
+    /// The current Account; `None` when no Account is signed in or its database cannot be
     /// opened.
     pub fn current(&self) -> Option<AccountRuntime> {
         self.current_entry()?.runtime
@@ -429,10 +424,15 @@ impl Accounts {
 
     /// Every Account in the order they were added, with its state read from the keyring. While the
     /// keyring cannot be read, the last answer stands. The tray has to follow
-    /// ([`crate::tray::show_current`]).
+    /// ([`crate::tray::refresh`]).
     pub async fn list(&self) -> Vec<AccountEntry> {
         let _changing = self.changing.lock().await;
         self.refresh().await;
+        self.last_list()
+    }
+
+    /// [`Self::list`] as last read from the keyring.
+    pub fn last_list(&self) -> Vec<AccountEntry> {
         lock(&self.entries)
             .iter()
             .map(|entry| AccountEntry {
@@ -445,20 +445,6 @@ impl Accounts {
                 signed_in: entry.signed_in,
             })
             .collect()
-    }
-
-    /// Which Account the tray shows, as last read from the keyring.
-    pub fn last_status(&self) -> AccountStatus {
-        match self.current_entry() {
-            None => AccountStatus::SignedOut,
-            Some(entry) => {
-                let account = AccountSummary::from(&entry.account);
-                match entry.runtime {
-                    Some(_) => AccountStatus::SignedIn { account },
-                    None => AccountStatus::Unavailable { account },
-                }
-            }
-        }
     }
 
     /// The Account `id` can read its credentials. Returns whether it counted as signed out so far,
@@ -646,7 +632,7 @@ impl Accounts {
     }
 
     /// Changes the Account Name of `id`; an empty one becomes the display name. `None` when there is
-    /// no such Account. The tray has to follow ([`crate::tray::show_current`]).
+    /// no such Account. The tray has to follow ([`crate::tray::refresh`]).
     pub async fn rename(&self, id: i64, name: &str) -> Result<Option<AccountSummary>, sqlx::Error> {
         let _changing = self.changing.lock().await;
         let Some(name) = accounts::set_name(&self.shared.app_pool, id, name).await? else {
@@ -661,7 +647,7 @@ impl Accounts {
     /// Signs the Account `id` out: stops its running Synchronization first
     /// ([`SyncEngine::change_credentials`]), then revokes the API Key where possible and removes the
     /// credentials. The Account and its local state stay. Every other Account stays signed in; if
-    /// `id` was the current one, the tray then shows the first of them. This may find another Account
+    /// `id` was the current one, the first of them becomes current. This may find another Account
     /// signed in whose credentials could not be read before, so the window has to ask for the list
     /// again, also after an error.
     pub async fn sign_out(&self, id: i64) -> Result<(), CredentialError> {
@@ -1134,7 +1120,41 @@ mod tests {
         }
     }
 
+    /// The current Account.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum AccountStatus {
+        /// No Account is signed in.
+        SignedOut,
+        SignedIn {
+            account: AccountSummary,
+        },
+        /// Signed in, but the Account's database cannot be opened (the log says why): nothing is
+        /// synchronized for it.
+        Unavailable {
+            account: AccountSummary,
+        },
+    }
+
     impl Accounts {
+        /// Whether `id` is the current Account.
+        pub fn is_current(&self, id: i64) -> bool {
+            *lock(&self.current) == Some(id)
+        }
+
+        /// The current Account, as last read from the keyring.
+        pub fn last_status(&self) -> AccountStatus {
+            match self.current_entry() {
+                None => AccountStatus::SignedOut,
+                Some(entry) => {
+                    let account = AccountSummary::from(&entry.account);
+                    match entry.runtime {
+                        Some(_) => AccountStatus::SignedIn { account },
+                        None => AccountStatus::Unavailable { account },
+                    }
+                }
+            }
+        }
+
         /// The current Account, read from the keyring.
         async fn status(&self) -> AccountStatus {
             self.list().await;
@@ -2071,7 +2091,7 @@ mod tests {
         assert!(app.store.raw(2).is_none());
         assert!(accounts.get(2).is_none());
         assert!(removed.pool.is_closed());
-        assert!(accounts.is_current(1), "the tray shows one that is left");
+        assert!(accounts.is_current(1), "one that is left");
         assert!(!database_files(&app)
             .iter()
             .any(|file| file.starts_with("2.")));

@@ -61,7 +61,7 @@ pub fn default_device_name() -> String {
 pub async fn list_accounts(app: AppHandle) -> Vec<AccountEntry> {
     let entries = app.state::<Accounts>().inner().clone().list().await;
     // The keyring may have become readable since the tray was last told.
-    crate::tray::show_current(&app);
+    crate::tray::refresh(&app);
     entries
 }
 
@@ -78,7 +78,7 @@ pub async fn rename_account(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("there is no Account {account_id}"))?;
-    crate::tray::show_current(&app);
+    crate::tray::refresh(&app);
     // A list the window is reading right now may still have the old name.
     let _ = app.emit(ACCOUNTS_CHANGED, ());
     Ok(renamed)
@@ -272,7 +272,7 @@ pub async fn retry_failed_synchronizations(
         .await
         .map_err(|error| error.to_string())?;
     account.engine.wake();
-    crate::tray::refresh_failed(&app);
+    crate::tray::refresh_failed(&app, account_id);
     Ok(count)
 }
 
@@ -437,7 +437,7 @@ pub fn get_sync_status(app: AppHandle, account_id: i64) -> Result<SyncStatus, St
 pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
     let accounts = app.state::<Accounts>().inner().clone();
     let result = accounts.sign_out(account_id).await;
-    crate::tray::show_current(&app);
+    crate::tray::refresh(&app);
     // Reading the keyring may have found another Account signed in.
     let _ = app.emit(ACCOUNTS_CHANGED, ());
     result.map_err(|error| error.to_string())
@@ -449,7 +449,7 @@ pub async fn sign_out(app: AppHandle, account_id: i64) -> Result<(), String> {
 pub async fn remove_account(app: AppHandle, account_id: i64) -> Result<(), String> {
     let accounts = app.state::<Accounts>().inner().clone();
     let result = accounts.remove(account_id).await;
-    crate::tray::show_current(&app);
+    crate::tray::refresh(&app);
     // Also after an error: the Account may be signed out by then.
     let _ = app.emit(ACCOUNTS_CHANGED, ());
     result.map_err(|error| error.to_string())
@@ -562,7 +562,7 @@ async fn complete_sign_in(
         Some(id) => accounts.sign_in_again(id, account, refresh).await,
         None => accounts.complete_sign_in(account, refresh).await,
     };
-    crate::tray::show_current(app);
+    crate::tray::refresh(app);
     outcome
 }
 
@@ -572,7 +572,7 @@ async fn complete_sign_in(
 pub async fn accept_other_user(app: AppHandle) -> SignInOutcome {
     let accounts = app.state::<Accounts>().inner().clone();
     let outcome = accounts.accept_other_user().await;
-    crate::tray::show_current(&app);
+    crate::tray::refresh(&app);
     outcome
 }
 

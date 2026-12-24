@@ -129,8 +129,7 @@ pub fn run() {
         });
 }
 
-/// Shows an Account's event in the tray and tells the window. The window hears about every Account;
-/// the tray shows only the current one so far, but pauses and resumes all.
+/// Shows an Account's event in the tray and tells the window.
 fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
     // Not managed yet while the Accounts load: the tray and the window read the state themselves.
     let Some(accounts) = app.try_state::<Accounts>() else {
@@ -141,7 +140,7 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
             let (app, accounts) = (app.clone(), accounts.inner().clone());
             tauri::async_runtime::spawn(async move {
                 if accounts.credentials_found(id).await {
-                    tray::show_current(&app);
+                    tray::refresh(&app);
                     let _ = app.emit(commands::ACCOUNTS_CHANGED, ());
                 }
             });
@@ -149,10 +148,10 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
         AccountEvent::Status(status) => {
             tray::on_status(app, id, *status);
         }
-        AccountEvent::Progress(progress) if accounts.is_current(id) => {
+        AccountEvent::Progress(progress) => {
             tray::on_progress(app, id, progress);
         }
-        _ => {}
+        AccountEvent::WatchedFoldersChanged => {}
     }
     if let Some((name, payload)) = window_events::window_event(id, &event) {
         let _ = app.emit(name, payload);
@@ -160,11 +159,12 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
 }
 
 /// The window starts invisible (`tauri.conf.json`). It shows unless the login item started the
-/// app with `--hidden` while an Account is signed in; then the app waits in the tray. Also makes
-/// the login item follow the setting (release builds only).
+/// app with `--hidden` while an Account that can be opened is signed in; then the app waits in the
+/// tray, which also shows a problem of any other Account. Also makes the login item follow the
+/// setting (release builds only).
 fn show_window_unless_hidden(app: &tauri::AppHandle, start_with_system: bool) {
     let args = std::env::args_os().collect::<Vec<_>>();
-    // An Account that cannot be opened shows the window too: the user has to see that.
+    // When none can synchronize, the user has to see that at once.
     let signed_in = app.state::<Accounts>().current().is_some();
     if !autostart::should_start_hidden(&args, signed_in) {
         // Queued: `setup` runs before the event loop, and showing the window here blocks it.
