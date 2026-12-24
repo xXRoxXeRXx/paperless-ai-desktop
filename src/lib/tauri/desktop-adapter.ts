@@ -225,8 +225,9 @@ export interface SyncProgress {
 /** A Failed Synchronization (Rust `problems::FailedSynchronization`). */
 export interface FailedSynchronization {
   id: number;
-  watchedFolderId: number;
-  /** The Watched Folder's path. */
+  /** `null` for a Sent File. */
+  watchedFolderId: number | null;
+  /** The Watched Folder's path, or the directory a Sent File was sent from. */
   folderPath: string;
   /** Path inside the Watched Folder, with `/`. */
   relativePath: string;
@@ -245,6 +246,7 @@ export type FailureCode =
   | "taskRevoked"
   | "consumeFailed"
   | "unreadable"
+  | "missing"
   | "lookupFailed"
   | "offline"
   | "forbidden"
@@ -328,6 +330,26 @@ export interface InstanceInfo {
   tikaEnabled: boolean;
 }
 
+/** Why a file was not sent (Rust `sent_files::Refusal`). */
+export type SendRefusal =
+  | { kind: "notFound" }
+  /** Only files are sent. */
+  | { kind: "folder" }
+  /** The Instance does not take this type of file. */
+  | { kind: "unsupportedType" }
+  | { kind: "hiddenOrTemporary" }
+  /** `message` is the OS error. */
+  | { kind: "unreadable"; message: string };
+
+/** What became of the files the user sent (Rust `sent_files::SendReport`). */
+export interface SendReport {
+  /** Files waiting in the queue now. */
+  queued: number;
+  /** Files a Watched Folder of the Account synchronized before. */
+  alreadySynchronized: number;
+  refused: { path: string; reason: SendRefusal }[];
+}
+
 /** The answer of "Show in folder" (Rust `RevealError` on failure). */
 export type RevealOutcome = { kind: "shown" } | { kind: "notFound" } | { kind: "failed"; message: string };
 
@@ -339,6 +361,10 @@ export interface AppPort {
   openRepository(): Promise<void>;
   /** Opens the folder with the app's log files in the file manager. */
   openLogFolder(): Promise<void>;
+  /** The paths of the files the user sent from the file manager; each is answered only once. */
+  takeFilesToSend(): Promise<string[]>;
+  /** Calls `handler` when there are new files to take. Resolves to a function that stops it. */
+  onFilesToSend(handler: () => void): Promise<() => void>;
 }
 
 /** Connecting to an Instance and the Account in the OS keyring. */
@@ -489,6 +515,14 @@ export interface ProblemsPort {
   retryFailedSynchronizations(ids?: number[]): Promise<number>;
   /** Shows the Local File in Explorer / Finder / the file manager (its folder when the file is gone). */
   revealLocalFile(id: number): Promise<RevealOutcome>;
+  /** Forgets a failed Sent File, so it is not listed any more. The file on disk stays. */
+  forgetSentFile(id: number): Promise<void>;
+}
+
+/** Sending files without a Watched Folder. */
+export interface SendPort {
+  /** Queues the files at `paths` for this Account, once each. */
+  sendFiles(paths: string[]): Promise<SendReport>;
 }
 
 /** How the app looks and behaves. */
@@ -500,7 +534,7 @@ export interface PreferencesPort {
 }
 
 /** What belongs to one Account. Ids of folders and files are unique only within it. */
-export type AccountPorts = WatchedFoldersPort & SyncPort & InstancePort & ActivityPort & ProblemsPort;
+export type AccountPorts = WatchedFoldersPort & SyncPort & InstancePort & ActivityPort & ProblemsPort & SendPort;
 
 /**
  * The only way the frontend reaches the backend: every port, as the Tauri and the fake adapter
@@ -592,6 +626,14 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   openLogFolder(): Promise<void> {
     return invoke<void>("open_log_folder");
+  }
+
+  takeFilesToSend(): Promise<string[]> {
+    return invoke<string[]>("take_files_to_send");
+  }
+
+  onFilesToSend(handler: () => void): Promise<() => void> {
+    return listen("files-to-send", () => handler());
   }
 
   async checkForUpdate(): Promise<AvailableUpdate | null> {
@@ -752,6 +794,14 @@ class TauriAccountPorts implements AccountPorts {
       const message = hasKind(error) ? String((error as { message?: unknown }).message ?? "") : String(error);
       return { kind: "failed", message };
     }
+  }
+
+  forgetSentFile(id: number): Promise<void> {
+    return invoke<void>("forget_sent_file", { accountId: this.#accountId, id });
+  }
+
+  sendFiles(paths: string[]): Promise<SendReport> {
+    return invoke<SendReport>("send_files", { accountId: this.#accountId, paths });
   }
 
   listActivity(): Promise<ActivityEntry[]> {

@@ -52,6 +52,25 @@ describe("ProblemsController", () => {
     expect(controller.retryingAll).toBe(false);
   });
 
+  it("forgets a failed Sent File, but no Local File of a Watched Folder", async () => {
+    const sent = { ...DEMO_FAILED_SYNCHRONIZATIONS[0], id: 7, watchedFolderId: null };
+    const fake = new FakeDesktopAdapter({ failedSynchronizations: [...DEMO_FAILED_SYNCHRONIZATIONS, sent] });
+    const controller = new ProblemsController(fake);
+    await controller.load();
+
+    await controller.forget(controller.items[0]);
+    expect(controller.items.map((item) => item.id)).toEqual([101, 102, 7]);
+
+    fake.failNext("forgetSentFile");
+    await controller.forget(sent);
+    expect(controller.error).toEqual({ kind: "forgetFailed" });
+    expect(controller.items).toHaveLength(3);
+
+    await controller.forget(sent);
+    expect(controller.error).toBeNull();
+    expect(controller.items.map((item) => item.id)).toEqual([101, 102]);
+  });
+
   it("keeps the list and reports when retrying fails", async () => {
     const fake = demo();
     fake.failAlways("retryFailedSynchronizations", new Error("db locked"));

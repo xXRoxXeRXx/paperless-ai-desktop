@@ -120,6 +120,12 @@ impl FolderPath {
         }
     }
 
+    /// The path of a file split into its directory and its name; `None` for a root.
+    pub fn split_last(mut self) -> Option<(FolderPath, String)> {
+        let name = self.parts.pop()?;
+        Some((self, name))
+    }
+
     fn key(&self, text: &str) -> String {
         match self.style {
             PathStyle::Windows => text.to_lowercase(),

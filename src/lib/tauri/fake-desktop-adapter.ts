@@ -21,6 +21,7 @@ import type {
   PasswordSignIn,
   Preferences,
   RevealOutcome,
+  SendReport,
   SharedFolder,
   SignInOutcome,
   StateCounts,
@@ -215,6 +216,8 @@ const APP_METHODS: Record<AppMethod, true> = {
   onAccountsChanged: true,
   openRepository: true,
   openLogFolder: true,
+  takeFilesToSend: true,
+  onFilesToSend: true,
   checkForUpdate: true,
   prepareUpdate: true,
   installUpdate: true,
@@ -307,7 +310,7 @@ const ACCOUNT_OPTIONS = new Set<string>(
  * - play what the backend or the user does on their own with the test hooks: `setSyncStatus`,
  *   `emitSyncProgress`, `setFolderAvailable`, `setFolderCounts`, `storeInstanceInfo`,
  *   `recordActivity`, `recordFailedSynchronizations`, `setPickedFolder`,
- *   `setFileManagerFailure`, `expireTickets`.
+ *   `setFileManagerFailure`, `expireTickets`, `sendFromFileManager`.
  *
  * Each Account has its own state: `forAccount(id)` answers its ports and hooks. The fake's own
  * ports and hooks are those of the current Account: the one signed in last.
@@ -440,6 +443,24 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** Test and demo hook: "Show in folder" cannot open the file manager (`null`: it can again). */
   setFileManagerFailure(message: string | null): void {
     this.state.fileManagerFailure = message;
+  }
+
+  #filesToSend: string[] = [];
+  readonly #sendListeners = new Set<() => void>();
+
+  async takeFilesToSend(): Promise<string[]> {
+    return this.#filesToSend.splice(0);
+  }
+
+  async onFilesToSend(handler: () => void): Promise<() => void> {
+    this.#sendListeners.add(handler);
+    return () => this.#sendListeners.delete(handler);
+  }
+
+  /** Test and demo hook: the user sends files from the file manager. */
+  sendFromFileManager(paths: string[]): void {
+    this.#filesToSend.push(...paths);
+    for (const listener of this.#sendListeners) listener();
   }
 
   /** Open two-factor tickets: ticket -> user. */
@@ -616,6 +637,14 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   revealLocalFile(id: number): Promise<RevealOutcome> {
     return this.#current.revealLocalFile(id);
+  }
+
+  forgetSentFile(id: number): Promise<void> {
+    return this.#current.forgetSentFile(id);
+  }
+
+  sendFiles(paths: string[]): Promise<SendReport> {
+    return this.#current.sendFiles(paths);
   }
 
   listActivity(): Promise<ActivityEntry[]> {

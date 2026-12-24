@@ -10,6 +10,8 @@ import type {
   InstanceInfo,
   InstanceKind,
   RevealOutcome,
+  SendRefusal,
+  SendReport,
   SharedFolder,
   StateCounts,
   SyncProgress,
@@ -91,6 +93,8 @@ export const ACCOUNT_METHODS: Record<keyof AccountPorts, { needsDatabase: boolea
   listFailedSynchronizations: { needsDatabase: true },
   retryFailedSynchronizations: { needsDatabase: true },
   revealLocalFile: { needsDatabase: true },
+  forgetSentFile: { needsDatabase: true },
+  sendFiles: { needsDatabase: true },
   listActivity: { needsDatabase: true },
   openDocument: { needsDatabase: true },
 };
@@ -374,6 +378,48 @@ export class FakeAccount implements AccountPorts {
     return { kind: "shown" };
   }
 
+  async forgetSentFile(id: number): Promise<void> {
+    await this.#host.delay();
+    this.state.failedSynchronizations = this.state.failedSynchronizations.filter(
+      (item) => item.id !== id || item.watchedFolderId !== null,
+    );
+  }
+
+  /**
+   * The fake has no disk, so the name says what a file is: a folder has no extension, and `missing`
+   * in the name plays a file that is gone. Files in a Watched Folder count as synchronized. Unless
+   * Synchronization is held up, each sent file shows up in Activity as uploaded.
+   */
+  async sendFiles(paths: string[]): Promise<SendReport> {
+    await this.#host.delay();
+    const report: SendReport = { queued: 0, alreadySynchronized: 0, refused: [] };
+    for (const path of new Set(paths)) {
+      const reason = sendRefusal(path);
+      if (reason) report.refused.push({ path, reason });
+      else if (this.state.watchedFolders.some((folder) => folderRelation(path, folder.path) === "inside")) {
+        report.alreadySynchronized += 1;
+      } else {
+        report.queued += 1;
+        if (this.state.syncStatus === "synchronized" || this.state.syncStatus === "synchronizing") this.#uploaded(path);
+      }
+    }
+    return report;
+  }
+
+  #uploaded(path: string): void {
+    const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    const next = (values: (number | null)[]) => Math.max(0, ...values.map((value) => value ?? 0)) + 1;
+    this.recordActivity({
+      id: next(this.state.activity.map((entry) => entry.id)),
+      occurredAt: Date.now(),
+      kind: "uploaded",
+      folderPath: path.slice(0, cut),
+      relativePath: path.slice(cut + 1),
+      documentId: next(this.state.activity.map((entry) => entry.documentId)),
+      reason: null,
+    });
+  }
+
   async listActivity(): Promise<ActivityEntry[]> {
     await this.#host.delay();
     return structuredClone(this.state.activity);
@@ -395,6 +441,15 @@ export class FakeAccount implements AccountPorts {
     this.state.signedIn = signedIn;
     this.setSyncStatus(this.state.syncPaused ? "paused" : "synchronized");
   }
+}
+
+function sendRefusal(path: string): SendRefusal | null {
+  const name = path.split(/[\\/]/).at(-1) ?? "";
+  if (name.includes("missing")) return { kind: "notFound" };
+  if (/^(\.|~\$)|\.(tmp|part)$/i.test(name)) return { kind: "hiddenOrTemporary" };
+  if (!name.includes(".")) return { kind: "folder" };
+  if (name.includes("locked")) return { kind: "unreadable", message: "Access is denied. (os error 5)" };
+  return /\.(pdf|jpe?g|png|tiff?|webp|gif|bmp|txt|md|csv)$/i.test(name) ? null : { kind: "unsupportedType" };
 }
 
 function patternRefusal(pattern: string): ExclusionRefusal | null {

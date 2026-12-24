@@ -195,6 +195,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_local_files_of_earlier_versions_survive_the_sent_files_migration() {
+        let before = Migrator {
+            migrations: ACCOUNT_MIGRATIONS.migrations[..1].to_vec().into(),
+            ..Migrator::DEFAULT
+        };
+        let pool = in_memory(&before).await;
+        let folder = folders::add_folder(&pool, "/scans", None).await.unwrap();
+        sqlx::query(
+            "INSERT INTO local_files (id, watched_folder_id, relative_path, size, mtime, sha256, md5, \
+             state, linked_document_id, duplicate_copy_document_id, last_uploaded_sha256, \
+             upload_started_sha256, task_id, task_sha256, task_started_at, task_version_of, \
+             failure_code, failure_reason, attempts, next_attempt_at, updated_at) \
+             VALUES (5, ?, 'a.pdf', 1, 2, 'sha', 'md5', 'failed', 3, 4, 'last', 'started', 'task', \
+             'task sha', 6, 7, 'offline', 'reason', 8, 9, 10)",
+        )
+        .bind(folder)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        ACCOUNT_MIGRATIONS.run(&pool).await.unwrap();
+
+        let expected = local_files::LocalFile {
+            id: 5,
+            watched_folder_id: Some(folder),
+            sent_from: None,
+            relative_path: "a.pdf".into(),
+            size: 1,
+            mtime: 2,
+            sha256: Some("sha".into()),
+            md5: Some("md5".into()),
+            state: local_files::LocalFileState::Failed,
+            linked_document_id: Some(3),
+            duplicate_copy_document_id: Some(4),
+            last_uploaded_sha256: Some("last".into()),
+            upload_started_sha256: Some("started".into()),
+            task_id: Some("task".into()),
+            task_sha256: Some("task sha".into()),
+            task_started_at: Some(6),
+            task_version_of: Some(7),
+            failure_code: Some(crate::failure::FailureCode::Offline),
+            failure_reason: Some("reason".into()),
+            attempts: 8,
+            next_attempt_at: Some(9),
+            updated_at: 10,
+        };
+        assert_eq!(local_files::get(&pool, 5).await.unwrap(), Some(expected));
+        // Ids go on, and removing the folder still removes its Local Files.
+        let next = local_files::upsert_discovered(&pool, folder, "b.pdf", 1, 1)
+            .await
+            .unwrap();
+        assert_eq!(next.id, 6);
+        folders::remove_folder(&pool, folder).await.unwrap();
+        assert_eq!(local_files::get(&pool, 5).await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn both_databases_keep_their_data_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let app = app_database_path(&dir.path().join("nested"));

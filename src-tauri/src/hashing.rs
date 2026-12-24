@@ -175,7 +175,8 @@ impl Hasher {
             .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
-    /// The SHA-256 of `file` inside the Watched Folder at `folder_path` (and its MD5 when
+    /// The SHA-256 of `file` inside the Watched Folder (or, for a Sent File, the directory) at
+    /// `folder_path` (and its MD5 when
     /// `checksum` is [`ChecksumKind::Md5`]), stored on its row.
     ///
     /// Reuses the stored hashes while size and mtime are unchanged; a row that has the SHA-256
@@ -222,14 +223,21 @@ impl Hasher {
                 });
             }
         } else {
-            local_files::upsert_discovered(
-                pool,
-                file.watched_folder_id,
-                &file.relative_path,
-                on_disk.size,
-                on_disk.mtime,
-            )
-            .await?;
+            match file.watched_folder_id {
+                Some(folder_id) => {
+                    local_files::upsert_discovered(
+                        pool,
+                        folder_id,
+                        &file.relative_path,
+                        on_disk.size,
+                        on_disk.mtime,
+                    )
+                    .await?;
+                }
+                None => {
+                    local_files::restamp_sent(pool, file.id, on_disk.size, on_disk.mtime).await?;
+                }
+            }
         }
 
         let cancel_hashing = cancel.clone();

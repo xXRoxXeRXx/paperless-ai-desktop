@@ -48,6 +48,13 @@ impl FolderCancellations {
         token
     }
 
+    /// The token work for Sent Files checks: they belong to no Watched Folder, so only
+    /// [`Self::cancel_all`] cancels it.
+    pub fn sent_files_token(&self) -> CancelToken {
+        // No Watched Folder has this id: they start at 1.
+        self.token(0)
+    }
+
     /// Cancels all work for `folder_id`.
     pub fn cancel(&self, folder_id: i64) {
         let token = self.lock().by_folder.remove(&folder_id).unwrap_or_default();

@@ -275,6 +275,29 @@ describe("TauriDesktopAdapter", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
+  it("takes the files the user sent and queues them for one Account", async () => {
+    tauri.listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+    const adapter = new TauriDesktopAdapter();
+    await adapter.onFilesToSend(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("files-to-send", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "files-to-send", id: 1, payload: null });
+    expect(handler).toHaveBeenCalledOnce();
+
+    tauri.invoke.mockResolvedValue(["C:\\a.pdf"]);
+    await expect(adapter.takeFilesToSend()).resolves.toEqual(["C:\\a.pdf"]);
+    expect(tauri.invoke).toHaveBeenCalledWith("take_files_to_send");
+
+    const report = { queued: 1, alreadySynchronized: 0, refused: [] };
+    tauri.invoke.mockResolvedValue(report);
+    await expect(adapter.forAccount(4).sendFiles(["C:\\a.pdf"])).resolves.toEqual(report);
+    expect(tauri.invoke).toHaveBeenCalledWith("send_files", { accountId: 4, paths: ["C:\\a.pdf"] });
+
+    tauri.invoke.mockResolvedValue(undefined);
+    await adapter.forAccount(4).forgetSentFile(9);
+    expect(tauri.invoke).toHaveBeenCalledWith("forget_sent_file", { accountId: 4, id: 9 });
+  });
+
   it("listens for the backend's other-user-declined event", async () => {
     tauri.listen.mockResolvedValue(vi.fn());
     const handler = vi.fn();

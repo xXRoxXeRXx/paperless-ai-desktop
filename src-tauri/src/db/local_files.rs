@@ -1,7 +1,12 @@
 //! The `local_files` table: one row per discovered Local File and its Synchronization outcome.
+//!
+//! A Sent File is a row here too: it has no Watched Folder but the directory it was sent from
+//! ([`LocalFile::sent_from`]). What this module says of Local Files holds for it as well, except that
+//! nothing discovers it: only [`queue_sent`] adds it.
 
 use super::time::now_ms;
 use crate::failure::{FailureCode, FailureReason};
+use crate::watched_folders::paths::FolderPath;
 use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use std::collections::HashMap;
@@ -24,8 +29,11 @@ pub enum LocalFileState {
 #[serde(rename_all = "camelCase")]
 pub struct LocalFile {
     pub id: i64,
-    pub watched_folder_id: i64,
-    /// Path inside the Watched Folder, with `/` as separator.
+    /// `None` for a Sent File.
+    pub watched_folder_id: Option<i64>,
+    /// The directory a Sent File was sent from; `None` for a Local File of a Watched Folder.
+    pub sent_from: Option<String>,
+    /// Path inside the Watched Folder, with `/` as separator; the file name of a Sent File.
     pub relative_path: String,
     pub size: i64,
     /// Modification time, Unix milliseconds.
@@ -65,6 +73,21 @@ pub struct LocalFile {
 }
 
 impl LocalFile {
+    /// Whether the user sent it from the file manager, so it lies in no Watched Folder.
+    pub fn is_sent(&self) -> bool {
+        self.sent_from.is_some()
+    }
+
+    /// The directory `relative_path` starts at: its Watched Folder's among `folders`, or the one it
+    /// was sent from. `None` when that Watched Folder is gone.
+    pub fn root(&self, folders: &HashMap<i64, FolderPath>) -> Option<FolderPath> {
+        match (&self.sent_from, self.watched_folder_id) {
+            (Some(directory), _) => FolderPath::parse(directory),
+            (None, Some(id)) => folders.get(&id).cloned(),
+            (None, None) => None,
+        }
+    }
+
     /// Why it failed or waits for a retry; `None` when no reason is stored.
     pub fn failure(&self) -> Option<FailureReason> {
         FailureReason::from_columns(self.failure_code, self.failure_reason.clone())
@@ -81,7 +104,8 @@ pub struct StateCounts {
     pub failed: i64,
 }
 
-const COLUMNS: &str = "id, watched_folder_id, relative_path, size, mtime, sha256, md5, state, \
+const COLUMNS: &str =
+    "id, watched_folder_id, sent_from, relative_path, size, mtime, sha256, md5, state, \
      linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
      next_attempt_at, updated_at, task_sha256, task_started_at, task_version_of, \
      duplicate_copy_document_id, upload_started_sha256, failure_code";
@@ -135,6 +159,85 @@ pub async fn upsert_discovered_on(
         .await?
         .ok_or(sqlx::Error::RowNotFound),
     }
+}
+
+/// Queues a Sent File: a file with `name` that the user sent from `directory`.
+///
+/// Every sending starts afresh: a file that was sent before loses its outcome and its Linked
+/// Document, so the Instance is asked again whether it holds the content. A row that still waits for
+/// the outcome of its last upload keeps waiting; if the file changed since, its new content follows.
+pub async fn queue_sent(
+    pool: &SqlitePool,
+    directory: &str,
+    name: &str,
+    size: i64,
+    mtime: i64,
+) -> Result<LocalFile, sqlx::Error> {
+    sqlx::query_as::<_, LocalFile>(&format!(
+        "INSERT INTO local_files (sent_from, relative_path, size, mtime, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT (sent_from, relative_path) WHERE sent_from IS NOT NULL DO UPDATE SET \
+           sha256 = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN sha256 END, \
+           md5 = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN md5 END, \
+           size = excluded.size, mtime = excluded.mtime, state = 'pending', \
+           linked_document_id = NULL, duplicate_copy_document_id = NULL, \
+           last_uploaded_sha256 = NULL, failure_reason = NULL, failure_code = NULL, attempts = 0, \
+           next_attempt_at = CASE WHEN task_sha256 IS NOT NULL THEN next_attempt_at END, \
+           updated_at = excluded.updated_at \
+         RETURNING {COLUMNS}"
+    ))
+    .bind(directory)
+    .bind(name)
+    .bind(size)
+    .bind(mtime)
+    .bind(now_ms())
+    .fetch_one(pool)
+    .await
+}
+
+/// A Sent File changed on disk before it was uploaded: its new size and mtime are recorded and its
+/// hash is cleared, so the content it has now is sent.
+pub async fn restamp_sent(
+    pool: &SqlitePool,
+    id: i64,
+    size: i64,
+    mtime: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET size = ?, mtime = ?, sha256 = NULL, md5 = NULL, \
+         upload_started_sha256 = NULL, updated_at = ? WHERE id = ? AND sent_from IS NOT NULL",
+    )
+    .bind(size)
+    .bind(mtime)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Forgets a Sent File whose Synchronization failed. Returns whether there was one: a Local File of a
+/// Watched Folder is never forgotten this way, the next scan would find it again.
+pub async fn forget_failed_sent(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM local_files WHERE id = ? AND sent_from IS NOT NULL AND state = 'failed'",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// A pending Local File does not wait for its next attempt any longer. One that waits for the outcome
+/// of an upload is left to the poller.
+pub async fn make_due(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "UPDATE local_files SET next_attempt_at = NULL WHERE id = ? AND {IN_QUEUE}"
+    ))
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn get(pool: &SqlitePool, id: i64) -> Result<Option<LocalFile>, sqlx::Error> {
@@ -207,7 +310,8 @@ pub async fn set_hashes_if_unchanged(
     Ok(result.rows_affected() == 1)
 }
 
-/// Pending Local Files whose retry is due at `now` (or that never failed), oldest first. Files
+/// Pending Local Files whose retry is due at `now` (or that never failed): Sent Files first, since
+/// the user waits for them, then oldest first. Files
 /// waiting for the outcome of an upload are not among them.
 pub async fn list_due_pending(
     pool: &SqlitePool,
@@ -217,7 +321,7 @@ pub async fn list_due_pending(
     sqlx::query_as::<_, LocalFile>(&format!(
         "SELECT {COLUMNS} FROM local_files \
          WHERE {IN_QUEUE} AND (next_attempt_at IS NULL OR next_attempt_at <= ?) \
-         ORDER BY id LIMIT ?"
+         ORDER BY sent_from IS NULL, id LIMIT ?"
     ))
     .bind(now)
     .bind(limit)
@@ -391,7 +495,8 @@ pub async fn await_outcome(
     Ok(())
 }
 
-/// A Local File waiting for the outcome of an upload, with the path of its Watched Folder.
+/// A Local File waiting for the outcome of an upload, with the path of its Watched Folder (of a Sent
+/// File: the directory it was sent from).
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct AwaitedUpload {
     pub id: i64,
@@ -413,10 +518,10 @@ pub async fn list_due_outcomes(
     limit: i64,
 ) -> Result<Vec<AwaitedUpload>, sqlx::Error> {
     sqlx::query_as::<_, AwaitedUpload>(
-        "SELECT f.id, w.path AS folder_path, f.relative_path, f.task_id, f.task_sha256, \
+        "SELECT f.id, COALESCE(w.path, f.sent_from) AS folder_path, f.relative_path, f.task_id, f.task_sha256, \
          f.sha256, COALESCE(f.task_started_at, f.updated_at) AS task_started_at, f.task_version_of, \
          f.linked_document_id \
-         FROM local_files f JOIN watched_folders w ON w.id = f.watched_folder_id \
+         FROM local_files f LEFT JOIN watched_folders w ON w.id = f.watched_folder_id \
          WHERE f.state = 'pending' AND f.task_sha256 IS NOT NULL AND f.task_id IS NOT NULL \
          AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?) \
          ORDER BY f.next_attempt_at, f.id LIMIT ?",
@@ -557,7 +662,8 @@ pub async fn retry_failed(pool: &SqlitePool, ids: Option<&[i64]>) -> Result<u64,
 /// Number of Local Files per state for each Watched Folder (folders without files are absent).
 pub async fn counts_by_folder(pool: &SqlitePool) -> Result<HashMap<i64, StateCounts>, sqlx::Error> {
     let rows: Vec<(i64, LocalFileState, i64)> = sqlx::query_as(
-        "SELECT watched_folder_id, state, COUNT(*) FROM local_files GROUP BY watched_folder_id, state",
+        "SELECT watched_folder_id, state, COUNT(*) FROM local_files \
+         WHERE watched_folder_id IS NOT NULL GROUP BY watched_folder_id, state",
     )
     .fetch_all(pool)
     .await?;

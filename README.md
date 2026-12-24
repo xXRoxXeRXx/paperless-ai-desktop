@@ -33,6 +33,7 @@ Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXR
 ## Features
 
 - **Watched Folders**: Add one or more folders. The app uploads every supported file in them and picks up new and changed files within seconds. Exclusion Patterns leave out what you don't want in the archive.
+- **Send single files** (Windows): Right-click files in Explorer and send them to your archive, without adding their folder. [More](#send-single-files)
 - **One-way**: Files go from your computer to the archive, never back.
 - **Your files stay untouched**: The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
 - **No double uploads**: Before uploading, the app asks the archive whether it already holds the file. If it does, the file is recorded as a Duplicate and not uploaded. This also holds after crashes, network drops and restarts, with [one gap on Paperless-ngx](#duplicates-on-paperless-ngx).
@@ -134,6 +135,18 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 For each Account, the main window shows the sync status, files that could not be synchronized (with the reason, **Retry** and **Show in folder**) and the activity of the last 500 files, with a link to each Document. Synchronization can be paused from the window or the tray icon.
 
 On Paperless-ngx, a file counts as synchronized only once Paperless-ngx has reported that it stored the file. Until then it stays in the queue; if Paperless-ngx refuses it, the reason appears among the files that could not be synchronized.
+
+## Send single files
+
+On Windows you can send files that are in no Watched Folder:
+
+1. Select one or more files in Explorer and right-click them. On Windows 11, choose **Show more options** first.
+2. Choose **Send to → Paperless-AI Desktop**. The app starts if it is not running.
+3. With several Accounts, choose the one to send to.
+
+The app checks first whether the archive already holds a file, as it does for Watched Folders. It tells you which files it could not send and why; the others appear in the activity. If the Account is paused, offline or needs a new sign-in, the files wait and are uploaded once it continues. The app does not watch a sent file: if you change it, send it again. Folders cannot be sent; add them as Watched Folders.
+
+The installer adds the entry. If you don't want it, delete it from the folder `shell:sendto`; updates do not bring it back. There is no such entry on macOS and Linux yet.
 
 ## Several Accounts
 

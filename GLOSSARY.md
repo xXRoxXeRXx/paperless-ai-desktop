@@ -62,6 +62,10 @@ _Avoid_: Folder, collection, workspace
 A supported file in a Watched Folder, eligible to become a Document.
 _Avoid_: Document (before it is archived), scan, upload file
 
+**Sent File**:
+A supported file the user sends to one Account from the file manager, without a Watched Folder. It goes through the same Queued Synchronization as a Local File, but the client does not watch it: later changes do nothing until the user sends it again. A file that a Watched Folder of the Account already covers stays a Local File when it is sent.
+_Avoid_: Shared file, one-off upload, manual upload
+
 **Linked Document**:
 The Document a Local File was brought into by Synchronization; for a Duplicate, the Document that already held its content. A Local File that changes keeps its Linked Document, even when the Instance already holds the new content in another Document. The client remembers this link for every synchronized Local File.
 _Avoid_: Remote file, uploaded document, server copy
@@ -71,7 +75,7 @@ One of the successive files of a single Document. A Local File that changes afte
 _Avoid_: Revision, update, replacement
 
 **Duplicate**:
-A Local File whose content the Instance already holds as a Document. A Duplicate the client recognises is not uploaded again and counts as synchronized.
+A Local File or Sent File whose content the Instance already holds as a Document. A Duplicate the client recognises is not uploaded again and counts as synchronized.
 _Avoid_: already-uploaded file, double
 
 **Duplicate Copy**:
@@ -89,13 +93,13 @@ A local directory configured for one Account, whose Local Files the client disco
 _Avoid_: Sync folder, source folder, consume folder, inbox
 
 **Synchronization**:
-The one-way process of discovering Local Files in Watched Folders and bringing each into the Instance as a Document, unless it is a Duplicate. Synchronization never changes, moves or deletes Local Files.
+The one-way process of discovering Local Files in Watched Folders and bringing each into the Instance as a Document, unless it is a Duplicate. Sent Files are brought in the same way. Synchronization never changes, moves or deletes files on disk.
 _Avoid_: Backup, mirror, two-way sync, import
 
 **Queued Synchronization**:
-Synchronization work retained by the client so that it can pause, resume and recover without losing the outcome required for a Local File.
+Synchronization work retained by the client so that it can pause, resume and recover without losing the outcome required for a Local File or Sent File.
 _Avoid_: Upload queue, job queue
 
 **Failed Synchronization**:
-A Local File whose required Synchronization outcome was not reached and is available for retry.
+A Local File or Sent File whose required Synchronization outcome was not reached and is available for retry.
 _Avoid_: Failed upload, upload error

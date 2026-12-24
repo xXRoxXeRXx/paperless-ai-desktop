@@ -17,6 +17,8 @@
         return $_("problems_load_failed");
       case "retryFailed":
         return $_("problems_retry_failed");
+      case "forgetFailed":
+        return $_("problems_forget_failed");
       case "revealNotFound":
         return $_("problems_reveal_not_found", { values: { file: error.fileName } });
       case "revealFailed":
@@ -123,6 +125,18 @@
                   <FolderOpen class="size-4" aria-hidden="true" />
                   {$_("problems_show_in_folder")}
                 </button>
+                {#if item.watchedFolderId === null}
+                  <button
+                    class="btn btn-ghost"
+                    type="button"
+                    disabled={controller.isRetrying(item.id)}
+                    onclick={() => controller.forget(item)}
+                    aria-label={$_("problems_forget_file", { values: { file: item.fileName } })}
+                  >
+                    <X class="size-4" aria-hidden="true" />
+                    {$_("problems_forget")}
+                  </button>
+                {/if}
               </div>
             </div>
           </li>

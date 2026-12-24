@@ -129,7 +129,8 @@ mod tests {
     fn local_file(row: Row) -> LocalFile {
         LocalFile {
             id: 1,
-            watched_folder_id: 1,
+            watched_folder_id: Some(1),
+            sent_from: None,
             relative_path: "scan.pdf".into(),
             size: 10,
             mtime: 1,

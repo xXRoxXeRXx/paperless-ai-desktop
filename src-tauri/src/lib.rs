@@ -18,6 +18,7 @@ pub mod problems;
 pub mod remote_index;
 pub mod removable;
 pub mod scanner;
+pub mod sent_files;
 pub mod sync;
 pub mod tray;
 pub mod update;
@@ -35,8 +36,8 @@ pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 pub fn run() {
     tauri::Builder::default()
         // First: a second start ends in here, before it opens the log file or a database.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            on_second_start(app, &args);
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            on_second_start(app, &args, std::path::Path::new(&cwd));
         }))
         // Before the rest, so the other plugins' and the setup's lines reach the log file.
         .plugin(logging::plugin())
@@ -49,6 +50,7 @@ pub fn run() {
                 .arg(autostart::HIDDEN_ARGUMENT)
                 .build(),
         )
+        .manage(sent_files::FilesToSend::default())
         .setup(|app| {
             log::info!(
                 "{PRODUCT_NAME} {} starting on {}",
@@ -74,6 +76,12 @@ pub fn run() {
                 events: std::sync::Arc::new(move |id, event| on_account_event(&handle, id, event)),
             }))?;
             app.manage(accounts.clone());
+            // The window asks for them once it has loaded.
+            app.state::<sent_files::FilesToSend>()
+                .add(sent_files::paths_to_send(
+                    &std::env::args_os().collect::<Vec<_>>(),
+                    &std::env::current_dir().unwrap_or_default(),
+                ));
             // The tray reads the Accounts and the locale managed above.
             tray::setup(app)?;
             show_window_unless_hidden(app.handle(), stored.start_with_system);
@@ -118,6 +126,9 @@ pub fn run() {
             commands::list_failed_synchronizations,
             commands::retry_failed_synchronizations,
             commands::reveal_local_file,
+            commands::take_files_to_send,
+            commands::send_files,
+            commands::forget_sent_file,
             commands::list_activity,
             commands::open_document,
             commands::get_preferences,
@@ -136,13 +147,19 @@ pub fn run() {
 }
 
 /// The app was started again while it runs. The second copy ends itself; this one
-/// shows its window, unless the login item started the second copy.
-fn on_second_start(app: &tauri::AppHandle, args: &[String]) {
+/// shows its window, unless the login item started the second copy, and takes over the files the
+/// user sent.
+fn on_second_start(app: &tauri::AppHandle, args: &[String], directory: &std::path::Path) {
     let by_system = autostart::is_system_start(args);
     log::info!("started again while running (by the system: {by_system})");
     if !by_system {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || tray::show_main_window(&handle));
+    }
+    let files = sent_files::paths_to_send(args, directory);
+    if !files.is_empty() {
+        app.state::<sent_files::FilesToSend>().add(files);
+        let _ = app.emit(sent_files::FILES_TO_SEND, ());
     }
 }
 

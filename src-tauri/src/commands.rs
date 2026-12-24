@@ -15,6 +15,7 @@ use crate::locale::{self, CurrentLocale};
 use crate::logging;
 use crate::preferences;
 use crate::problems;
+use crate::sent_files::{self, FilesToSend, SendReport};
 use crate::sync::SyncStatus;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{
@@ -288,6 +289,41 @@ pub async fn retry_failed_synchronizations(
     account.engine.wake();
     crate::tray::refresh_failed(&app, account_id);
     Ok(count)
+}
+
+/// The files the user sent from the file manager and the window has not seen yet. Answered once.
+#[tauri::command]
+pub fn take_files_to_send(app: AppHandle) -> Vec<String> {
+    app.state::<FilesToSend>().take()
+}
+
+/// Queues `paths` for one Account and lets the runner start on them at once. Answers how many are
+/// queued and which are not, with the reason.
+#[tauri::command]
+pub async fn send_files(
+    app: AppHandle,
+    account_id: i64,
+    paths: Vec<String>,
+) -> Result<SendReport, String> {
+    let account = account(&app, account_id)?;
+    let report = logging::for_account(account_id, sent_files::send(&account.pool, paths))
+        .await
+        .map_err(|error| error.to_string())?;
+    account.engine.wake();
+    // A Failed Synchronization may have gone back into the queue.
+    crate::tray::refresh_failed(&app, account_id);
+    Ok(report)
+}
+
+/// Forgets a Sent File that failed, so it is not listed any more. The file on disk stays.
+#[tauri::command]
+pub async fn forget_sent_file(app: AppHandle, account_id: i64, id: i64) -> Result<(), String> {
+    let account = account(&app, account_id)?;
+    problems::forget_sent(&account.pool, id)
+        .await
+        .map_err(|error| error.to_string())?;
+    crate::tray::refresh_failed(&app, account_id);
+    Ok(())
 }
 
 /// Why "Show in folder" did not work.

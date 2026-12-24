@@ -31,6 +31,8 @@ The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` 
 
 `tauri-plugin-single-instance` ends a second start and shows the window of the running copy. The lock is named after the app identifier, so a build with the same identifier does not start while the installed app runs: it only brings that one to the front. To run a build next to it, with its own data directory, set another identifier: `TAURI_CONFIG='{"identifier":"io.github.xxroxxerxx.paperless-ai-desktop.dev"}'`. The keyring entries are still shared: do not sign in or remove an Account there.
 
+A start with `--send <path>…` hands the files to the running copy, or keeps them until its own window is ready ([sent_files.rs](../src-tauri/src/sent_files.rs)). The "Send to" entry of Windows does this. The installer creates it ([installer-hooks.nsh](../src-tauri/windows/installer-hooks.nsh)), so `npx tauri dev` has none: start the built `.exe` with `--send` instead. The entry is named after `productName`; to test an installer next to the installed app, also change `productName` and `mainBinaryName`, because the installer closes every running program with the same `.exe` name.
+
 The plugin does not find the running copy in these cases, and a second one starts:
 
 - Linux without a D-Bus session bus.
@@ -65,7 +67,7 @@ To see a language, start the browser with it as its language, or choose it in Se
 
 ## The fake in the browser
 
-`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. These act on the Account that signed in last, at first Account 1; `forAccount(2).setSyncStatus("offline")` acts on another one. `unlockKeyring(account)` plays a keyring that was locked at start.
+`npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. These act on the Account that signed in last, at first Account 1; `forAccount(2).setSyncStatus("offline")` acts on another one. `unlockKeyring(account)` plays a keyring that was locked at start. `sendFromFileManager(["C:\\Scans\\a.pdf"])` plays files sent from the file manager; a name with `missing` or `locked`, an unsupported extension or no extension (a folder) is refused.
 
 The query of the page picks the Accounts it starts with; reloading starts them afresh:
 

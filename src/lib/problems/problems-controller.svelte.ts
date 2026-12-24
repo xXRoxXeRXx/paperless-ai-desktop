@@ -5,6 +5,7 @@ import { subscribeAll } from "../tauri/subscriptions";
 export type ProblemsError =
   | { kind: "loadFailed" }
   | { kind: "retryFailed" }
+  | { kind: "forgetFailed" }
   | { kind: "revealNotFound"; fileName: string }
   | { kind: "revealFailed"; fileName: string; message: string };
 
@@ -92,6 +93,19 @@ export class ProblemsController {
     this.retryingAll = true;
     await this.#retry(undefined);
     this.retryingAll = false;
+  }
+
+  /** Takes a failed Sent File off the list. One of a Watched Folder stays: a scan would find it again. */
+  async forget(item: FailedSynchronization): Promise<void> {
+    if (item.watchedFolderId !== null || this.isRetrying(item.id)) return;
+    this.error = null;
+    try {
+      await this.#adapter.forgetSentFile(item.id);
+      this.items = this.items.filter(({ id }) => id !== item.id);
+    } catch {
+      this.error = { kind: "forgetFailed" };
+    }
+    await this.load();
   }
 
   async reveal(item: FailedSynchronization): Promise<void> {

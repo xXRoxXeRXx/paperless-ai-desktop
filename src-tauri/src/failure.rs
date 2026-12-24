@@ -25,6 +25,8 @@ pub enum FailureCode {
     ConsumeFailed,
     /// The Local File could not be read (detail: the OS error).
     Unreadable,
+    /// A Sent File is no longer where it was sent from.
+    Missing,
     /// The Instance could not be asked whether it holds the file (detail: the error).
     LookupFailed,
     /// The Instance could not be reached (detail: the error).

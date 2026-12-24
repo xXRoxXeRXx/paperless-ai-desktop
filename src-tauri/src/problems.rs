@@ -12,8 +12,9 @@ use std::path::PathBuf;
 #[serde(rename_all = "camelCase")]
 pub struct FailedSynchronization {
     pub id: i64,
-    pub watched_folder_id: i64,
-    /// The Watched Folder's path.
+    /// `None` for a Sent File.
+    pub watched_folder_id: Option<i64>,
+    /// The Watched Folder's path, or the directory a Sent File was sent from.
     pub folder_path: String,
     /// Path inside the Watched Folder, with `/`.
     pub relative_path: String,
@@ -36,7 +37,10 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<FailedSynchronization>, sqlx:
         .await?
         .into_iter()
         .filter_map(|row| {
-            let folder_path = folders.get(&row.watched_folder_id)?.clone();
+            let folder_path = match row.watched_folder_id {
+                Some(id) => folders.get(&id)?.clone(),
+                None => row.sent_from.clone()?,
+            };
             Some(FailedSynchronization {
                 id: row.id,
                 watched_folder_id: row.watched_folder_id,
@@ -61,6 +65,12 @@ pub async fn retry(pool: &SqlitePool, ids: Option<&[i64]>) -> Result<u64, sqlx::
     local_files::retry_failed(pool, ids).await
 }
 
+/// Forgets the failed Sent File `id`: it leaves the Problems view and is not tried again. The file on
+/// disk stays. Returns whether there was one.
+pub async fn forget_sent(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
+    local_files::forget_failed_sent(pool, id).await
+}
+
 /// What "Show in folder" opens for a Local File.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevealTarget {
@@ -78,14 +88,12 @@ pub async fn reveal_target(
     let Some(row) = local_files::get(pool, id).await? else {
         return Ok(None);
     };
-    let Some(folder) = folders::get_folders(pool)
+    let folders = folders::get_folders(pool)
         .await?
         .into_iter()
-        .find(|folder| folder.id == row.watched_folder_id)
-    else {
-        return Ok(None);
-    };
-    let Some(folder_path) = folder.folder_path() else {
+        .filter_map(|folder| Some((folder.id, folder.folder_path()?)))
+        .collect();
+    let Some(folder_path) = row.root(&folders) else {
         return Ok(None);
     };
     let file = absolute_path(&folder_path, &row.relative_path);

@@ -594,7 +594,7 @@ mod tests {
                 .await
                 .unwrap()
                 .iter()
-                .all(|f| f.watched_folder_id == other.id)
+                .all(|f| f.watched_folder_id == Some(other.id))
         );
         let remaining = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(remaining.len(), 1);

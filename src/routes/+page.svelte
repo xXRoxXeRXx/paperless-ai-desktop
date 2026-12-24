@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import AccountSetupScreen from "#lib/accounts/AccountSetupScreen.svelte";
   import type { AccountSession } from "#lib/accounts/account-session.svelte.ts";
   import { AppController } from "#lib/app/app-controller.svelte.ts";
@@ -7,6 +7,8 @@
   import { ConnectController } from "#lib/connect/connect-controller.svelte.ts";
   import { SignInController } from "#lib/connect/sign-in-controller.svelte.ts";
   import MainScreen from "#lib/main/MainScreen.svelte";
+  import SendDialog from "#lib/send/SendDialog.svelte";
+  import { SendController } from "#lib/send/send-controller.svelte.ts";
   import { AboutController } from "#lib/settings/about-controller.svelte.ts";
   import { LogsController } from "#lib/settings/logs-controller.svelte.ts";
   import { SettingsController } from "#lib/settings/settings-controller.svelte.ts";
@@ -25,6 +27,7 @@
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);
   const updates = new UpdateController(desktopAdapter);
+  const send = new SendController(desktopAdapter, app);
 
   /** Opens the connect screen with an empty form, or for the Account to sign in to again. */
   function openSignIn(session?: AccountSession) {
@@ -44,6 +47,11 @@
     app.cancelSignIn();
   }
 
+  // Files the app was started with wait until the Accounts are known.
+  $effect(() => {
+    if (app.loaded) untrack(() => void send.check());
+  });
+
   onMount(() => {
     let stopped = false;
     let stopUpdates = () => {};
@@ -55,6 +63,7 @@
     const stopThemeWatch = settings.watchSystemTheme();
     const stopAccountWatch = app.watchChanges();
     const stopDeclinedWatch = signIn.watchDeclined();
+    const stopSendWatch = send.watch();
     void app.load();
     void signIn.load();
     return () => {
@@ -62,6 +71,7 @@
       stopThemeWatch();
       stopAccountWatch();
       stopDeclinedWatch();
+      stopSendWatch();
       stopUpdates();
     };
   });
@@ -83,6 +93,10 @@
   <AccountSetupScreen setup={app.setup} />
 {:else}
   <div class="min-h-screen bg-canvas" aria-busy="true"></div>
+{/if}
+
+{#if send.view}
+  <SendDialog controller={send} />
 {/if}
 
 {#if updates.dialogOpen}

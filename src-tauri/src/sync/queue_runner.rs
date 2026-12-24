@@ -6,6 +6,7 @@
 //! its outcome is written. Nothing is lost when the app stops in between: the row is still pending.
 //!
 //! - Rows are taken in blocks of [`BLOCK_SIZE`], oldest first.
+//! - Sent Files go first. They are never a Document Version: each is sent as a Document of its own.
 //! - Per Local File: hash (reused while unchanged) -> `decide` -> `process`.
 //! - A run that finds due work asks the Instance again what it offers
 //!   ([`InstanceClient::refresh_capabilities`]) before the first file, so a Paperless-ngx upgraded
@@ -24,6 +25,7 @@
 //!   [`InstanceError::SignedOut`]). The rows stay as they are.
 
 use super::control::{StartRefresh, SyncControl};
+use super::process::record_activity;
 use super::progress::{ProgressSink, ProgressTracker};
 use super::retry::{backoff, Interruption, HTTP_REFUSED_DELAY};
 use super::status::{SyncStatus, SyncStatusBoard};
@@ -395,7 +397,7 @@ async fn run_block(
             && running.len() < parallelism
         {
             let Some(file) = pending.next() else { break };
-            let Some(folder_path) = folders.get(&file.watched_folder_id).cloned() else {
+            let Some(folder_path) = file.root(&folders) else {
                 // The folder was removed after the block was read; its rows are gone.
                 continue;
             };
@@ -462,11 +464,21 @@ async fn process_file(
     file: &LocalFile,
 ) -> Result<FileOutcome, sqlx::Error> {
     let pool = &context.pool;
-    if !context.availability.is_available(file.watched_folder_id) {
-        local_files::defer(pool, file.id, later(UNAVAILABLE_DELAY)).await?;
-        return Ok(FileOutcome::Deferred);
-    }
-    let cancel = context.cancellations.token(file.watched_folder_id);
+    let cancel = match file.watched_folder_id {
+        Some(folder_id) => {
+            if !context.availability.is_available(folder_id) {
+                local_files::defer(pool, file.id, later(UNAVAILABLE_DELAY)).await?;
+                return Ok(FileOutcome::Deferred);
+            }
+            context.cancellations.token(folder_id)
+        }
+        None => context.cancellations.sent_files_token(),
+    };
+    let capabilities = Capabilities {
+        // Two files sent from the same place, such as "scan.pdf", need not have anything in common.
+        document_versions: capabilities.document_versions && !file.is_sent(),
+        ..capabilities
+    };
     let checksum = capabilities.checksum;
     let hash = match context
         .hasher
@@ -474,6 +486,21 @@ async fn process_file(
         .await
     {
         Ok(hash) => hash,
+        Err(HashError::Missing) if file.is_sent() => {
+            // The user asked for this very file, so it does not just disappear from the queue.
+            let reason = FailureReason::code(FailureCode::Missing);
+            local_files::mark_failed(pool, file.id, &reason).await?;
+            let processed = Processed::Failed { reason };
+            record_activity(
+                pool,
+                &folder_path.to_string(),
+                &file.relative_path,
+                &processed,
+                None,
+            )
+            .await?;
+            return Ok(FileOutcome::Processed(processed, 0));
+        }
         Err(HashError::Missing) => {
             // Gone from disk: forgotten locally only, nothing changes on the Instance.
             local_files::delete(pool, file.id).await?;
@@ -854,8 +881,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{local_files::LocalFileState, test_app_pool, test_pool, to_ms};
+    use crate::db::{
+        activity::ActivityKind, local_files::LocalFileState, test_app_pool, test_pool, to_ms,
+    };
     use crate::instance::fake::{Call, CallKind, FakeInstance};
+    use crate::instance::ChecksumKind;
     use crate::instance::PaperlessAiClient;
     use crate::sync::progress::SyncProgress;
     use std::fs;
@@ -936,6 +966,15 @@ mod tests {
             .await
             .unwrap()
             .id
+        }
+
+        /// Writes a file outside every Watched Folder and sends it, as the command does.
+        async fn send(&self, elsewhere: &std::path::Path, name: &str, content: &[u8]) {
+            let path = elsewhere.join(name);
+            fs::write(&path, content).unwrap();
+            let paths = vec![path.to_str().unwrap().to_owned()];
+            let report = crate::sent_files::send(&self.pool, paths).await.unwrap();
+            assert_eq!(report.queued, 1);
         }
 
         /// The Synchronization fields of each row (not the hash cache hashing fills in).
@@ -1565,6 +1604,152 @@ mod tests {
         assert!(rows
             .iter()
             .all(|row| row.state == LocalFileState::Duplicate && row.linked_document_id.is_some()));
+    }
+
+    #[tokio::test]
+    async fn sent_files_go_through_the_queue_of_both_kinds_of_instance() {
+        for fake in [
+            FakeInstance::builtin(),
+            FakeInstance::ngx(9),
+            FakeInstance::ngx(10),
+        ] {
+            let checksum: fn(&[u8]) -> String = if fake.capabilities().checksum == ChecksumKind::Md5
+            {
+                md5_hex
+            } else {
+                sha256_hex
+            };
+            let known = fake.add_document(&checksum(b"known"));
+            let fixture = Fixture::new(fake).await;
+            let elsewhere = tempfile::tempdir().unwrap();
+            fixture.send(elsewhere.path(), "new.pdf", b"new").await;
+            fixture.send(elsewhere.path(), "known.pdf", b"known").await;
+
+            run_through_outcomes(&fixture).await;
+
+            // The lookup comes first: only the new file is uploaded.
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+            let mut activity = crate::db::activity::list(&fixture.pool).await.unwrap();
+            activity.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            assert_eq!(activity.len(), 2);
+            assert_eq!(activity[0].kind, ActivityKind::Duplicate);
+            assert_eq!(activity[0].document_id, Some(known));
+            assert_eq!(activity[1].kind, ActivityKind::Uploaded);
+            let sent_from = elsewhere.path().display().to_string();
+            assert!(activity.iter().all(|entry| entry.folder_path == sent_from));
+
+            // Changed later: nothing happens until it is sent again, then it is a Document of its own.
+            fs::write(elsewhere.path().join("new.pdf"), b"another letter").unwrap();
+            run_through_outcomes(&fixture).await;
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
+            fixture
+                .send(elsewhere.path(), "new.pdf", b"another letter")
+                .await;
+            run_through_outcomes(&fixture).await;
+            assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+            assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sent_file_is_never_a_document_version() {
+        // Sent again with new content while Paperless-ngx still works on the first upload.
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        fixture.send(elsewhere.path(), "scan.pdf", b"one").await;
+        run_until_idle(&fixture.context()).await.unwrap();
+        fixture.send(elsewhere.path(), "scan.pdf", b"another").await;
+
+        run_through_outcomes(&fixture).await;
+        run_through_outcomes(&fixture).await;
+
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 2);
+        assert_eq!(fixture.fake.call_count(CallKind::UploadVersion), 0);
+    }
+
+    #[tokio::test]
+    async fn a_sent_file_that_changes_before_its_upload_is_sent_as_it_is_now() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        fixture.send(elsewhere.path(), "scan.pdf", b"one").await;
+        fs::write(elsewhere.path().join("scan.pdf"), b"the final text").unwrap();
+
+        run_until_idle(&fixture.context()).await.unwrap();
+
+        assert_eq!(fixture.fake.documents().len(), 1);
+        assert_eq!(lookups(&fixture.fake), [sha256_hex(b"the final text")]);
+    }
+
+    #[tokio::test]
+    async fn a_sent_file_that_is_gone_is_a_failed_synchronization_the_user_can_retry_or_forget() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        fixture.send(elsewhere.path(), "scan.pdf", b"one").await;
+        fs::remove_file(elsewhere.path().join("scan.pdf")).unwrap();
+
+        run_until_idle(&fixture.context()).await.unwrap();
+
+        let failed = crate::problems::list(&fixture.pool).await.unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].watched_folder_id, None);
+        assert_eq!(
+            failed[0].folder_path,
+            elsewhere.path().display().to_string()
+        );
+        assert_eq!(
+            failed[0].reason,
+            Some(FailureReason::code(FailureCode::Missing))
+        );
+        let activity = crate::db::activity::list(&fixture.pool).await.unwrap();
+        assert_eq!(activity[0].kind, ActivityKind::Failed);
+        let folder = crate::problems::reveal_target(&fixture.pool, failed[0].id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            folder,
+            Some(crate::problems::RevealTarget::Folder(_))
+        ));
+
+        // Back again: a retry sends it.
+        fs::write(elsewhere.path().join("scan.pdf"), b"one").unwrap();
+        crate::problems::retry(&fixture.pool, None).await.unwrap();
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(fixture.fake.documents().len(), 1);
+
+        // Only a failed Sent File can be forgotten.
+        let forget = |id| crate::problems::forget_sent(&fixture.pool, id);
+        assert!(!forget(failed[0].id).await.unwrap());
+        let watched = fixture.add("watched.pdf", b"watched").await;
+        for id in [watched, failed[0].id] {
+            let reason = FailureReason::code(FailureCode::Rejected);
+            local_files::mark_failed(&fixture.pool, id, &reason)
+                .await
+                .unwrap();
+        }
+        assert!(!forget(watched).await.unwrap());
+        assert!(forget(failed[0].id).await.unwrap());
+        assert_eq!(crate::problems::list(&fixture.pool).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_sent_file_waits_while_paused_or_offline() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        fixture.send(elsewhere.path(), "scan.pdf", b"one").await;
+
+        fixture.control.pause(&fixture.pool).await.unwrap();
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert!(fixture.fake.documents().is_empty());
+
+        fixture.control.resume(&fixture.pool).await.unwrap();
+        fixture.fake.set_offline(true);
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(local_files::count_failed(&fixture.pool).await.unwrap(), 0);
+
+        fixture.fake.set_offline(false);
+        local_files::make_all_due(&fixture.pool).await;
+        run_until_idle(&fixture.context()).await.unwrap();
+        assert_eq!(fixture.fake.documents().len(), 1);
     }
 
     fn md5_hex(content: &[u8]) -> String {

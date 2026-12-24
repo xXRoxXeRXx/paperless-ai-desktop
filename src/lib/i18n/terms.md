@@ -42,6 +42,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Document | Dokument | Mobile app. Plural "Dokumente". |
 | Library | Bibliothek | Mobile app. |
 | Local File | Lokale Datei | Plural "lokale Dateien"; lower-case "lokale" inside a sentence. |
+| Sent File | Gesendete Datei | UI copy mostly just says "Datei" with the verb "senden". Not "geteilte Datei". |
 | Linked Document | Verknüpftes Dokument | |
 | Document Version | Dokumentversion | Plural "Dokumentversionen". |
 | Duplicate | Duplikat | Plural "Duplikate". |
@@ -67,6 +68,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Document | Document | Documento | Documento | Document | Dokument | Documento | 文档 | ドキュメント |
 | Library | Bibliothèque | Biblioteca | Libreria | Bibliotheek | Biblioteka | Biblioteca | 文库 | ライブラリ |
 | Local File | Fichier local | Archivo local | File locale | Lokaal bestand | Lokalny plik | Arquivo local | 本地文件 | ローカルファイル |
+| Sent File | Fichier envoyé | Archivo enviado | File inviato | Verstuurd bestand | Wysłany plik | Arquivo enviado | 已发送的文件 | 送信したファイル |
 | Linked Document | Document lié | Documento vinculado | Documento collegato | Gekoppeld document | Powiązany dokument | Documento vinculado | 关联文档 | リンクされたドキュメント |
 | Document Version | Version du document | Versión del documento | Versione del documento | Documentversie | Wersja dokumentu | Versão do documento | 文档版本 | ドキュメントバージョン |
 | Duplicate | Doublon | Duplicado | Duplicato | Duplicaat | Duplikat | Duplicata | 重复文件 | 重複 |

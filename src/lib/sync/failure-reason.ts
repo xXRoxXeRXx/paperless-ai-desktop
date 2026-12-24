@@ -8,6 +8,7 @@ const FAILURE_KEYS: Record<FailureCode, string> = {
   taskRevoked: "failure_task_revoked",
   consumeFailed: "failure_consume_failed",
   unreadable: "failure_unreadable",
+  missing: "failure_missing",
   lookupFailed: "failure_lookup_failed",
   offline: "failure_offline",
   forbidden: "failure_forbidden",
