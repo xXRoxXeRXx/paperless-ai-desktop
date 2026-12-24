@@ -1,7 +1,9 @@
-//! The `remote_checksums` table: the remote checksum index of a Built-in Archive Instance.
+//! The `remote_checksums` table: the remote checksum index of a Built-in Archive or a
+//! Paperless-ngx 3.x Instance.
 //!
-//! It holds the checksums of every Document the API Key can read, so a Local File the Instance
-//! already holds is recognised as a Duplicate without uploading it (ADR-0003).
+//! It holds the checksums of every Document the credentials can read, so a Local File the Instance
+//! already holds is recognised as a Duplicate without uploading it (ADR-0003). On Paperless-ngx it
+//! is filled only once many files are looked up, and may lack Documents (`crate::remote_index`).
 
 use sqlx::SqlitePool;
 

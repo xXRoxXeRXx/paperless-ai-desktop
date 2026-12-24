@@ -501,7 +501,7 @@ mod tests {
             .into_iter()
             .map(|(name, _, _)| name.to_owned())
             // Replayed in `documents.rs`.
-            .chain(["ngx-3.5.1-api10-version.json".to_owned()])
+            .chain(["list", "version"].map(|name| format!("ngx-3.5.1-api10-{name}.json")))
             .collect();
         covered.sort();
         assert_eq!(on_disk, covered);

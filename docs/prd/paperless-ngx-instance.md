@@ -33,8 +33,8 @@ Verified against the Paperless-ngx client in Paperless-AI (`src/server/paperless
 | Outcome | `GET /api/tasks/?task_id=`: `status` `PENDING`/`STARTED`/`SUCCESS`/`FAILURE`, `result`, `related_document` | lowercase `status`, outcome in `result_data`, `related_document_ids` (**verify** exact shape) |
 | Duplicate on upload | The task fails: "Not consuming …: It is a duplicate of … (#id)" | Consumed by default and flagged in the new Document's `duplicate_documents` (**verify**). With `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`, it fails as on 2.x. |
 | Checksum | MD5 of the original | SHA-256 of the original |
-| Lookup by checksum | `GET /api/documents/?checksum__iexact=<hash>&fields=id&ordering=id&page_size=1`, one request per checksum. Matches the first upload of a Document, not a newer version. | same |
-| Document Versions | none | `POST /api/documents/{id}/update_version/` (multipart `document`, optional `version_label`), answers a task id. The document's `versions` list (order: **verify**). |
+| Lookup by checksum | `GET /api/documents/?checksum__iexact=<hash>&fields=id&ordering=id&page_size=1`, one request per checksum. Matches the first upload of a Document, not a newer version. | same. `GET /api/documents/?fields=id,modified,versions` also lists the checksums of all Documents (see §8). |
+| Document Versions | none | `POST /api/documents/{id}/update_version/` (multipart `document`, optional `version_label`), answers a task id. The document's `versions` list: newest first, including the first upload (`is_root`), each with its SHA-256. |
 | Host name check | – | Since 3.5, a host name outside `PAPERLESS_ALLOWED_HOSTS` answers HTTP 400. |
 | Document link | `<url>/documents/<id>/details` | same |
 | Revoking a token | No API. Regenerating it (`POST /api/profile/generate_auth_token/`) would break the user's other uses. | same |
@@ -237,7 +237,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 - No support for Paperless-ngx below 2.16, and no Document Versions below 3.0.
 - No Libraries, owners or permissions for Paperless-ngx uploads: Paperless-ngx's defaults apply.
 - No Processing Status for a Paperless-ngx Instance.
-- No checksum index for Paperless-ngx: one lookup request per file to be uploaded (see §8).
+- ~~No checksum index for Paperless-ngx~~: added later for 3.x (#60, see §8).
 - No deleting or merging of Duplicate Copies.
 - Still one Account at a time.
 
@@ -250,7 +250,14 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 ## 8. Technical Considerations
 
 - **API version drift:** the task format changed between API 9 and 10, and that change broke #1087. The fixtures of US-004 are the single source of truth. Every Paperless-ngx response type is tested against a fixture from a real server, not only hand-written mocks.
-- **Lookup cost:** one request per Local File that would be uploaded. A first Synchronization of 10,000 files means 10,000 small requests, run with the upload parallelism. Paperless-AI's maintainer suggests listing checksums once and matching locally. That is possible on 3.x through `versions[].checksum` in the document list, once the order of `versions` is verified. Possible follow-up, not in this PRD.
+- **Lookup cost:** one request per Local File that would be uploaded. A first Synchronization of 10,000 files means 10,000 small requests, run with the upload parallelism. On 2.x this stays.
+- **Remote checksum index on 3.x** (#60). After 25 lookups the app reads the Document list once and answers further hits locally. Checked against 3.5.1 (fixture `ngx-3.5.1-api10-list.json`):
+  - A page of 1,000 Documents with `fields=id,modified,versions` is about 230 KB and takes the server about 0.4 s. A list of the ids alone takes as long, so the index is refreshed (at most every 10 minutes) only while files are looked up, never while the app is idle.
+  - Refreshes ask for `modified__gte`; uploading or deleting a version changes `modified`. Deleted Documents and those in the trash are missing from the list of ids.
+  - A hit on the first upload or on the newest version counts as a Duplicate, as in the Built-in Archive. Versions in between do not.
+  - A miss is still asked for before the upload. The index can be behind, and a wrong upload would leave a Duplicate Copy the app never deletes. The extra request is small next to the upload.
+  - A Document deleted less than 10 minutes ago can still be found, as in the Built-in Archive.
+  - If the list cannot be read, the app asks for each checksum and tries the list again after 10 minutes.
 - **Paperless-ngx accepts uploads asynchronously.** `post_document` answers before consumption. The poller of US-011 is the only place that learns the outcome.
 - **Throttling:** Paperless-ngx may run behind a reverse proxy that rate-limits. 429 with `Retry-After` is handled as in v1.
 
@@ -263,4 +270,4 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 ## 10. Open Questions
 
 - Should Office documents, `.eml` and `.html` be offered for Paperless-ngx with a manual "Tika is enabled" setting (US-014, proposed), or not at all in this PRD?
-- Is the exact task format of API 10 (`result_data`, `related_document_ids`) and the order of `versions` as described? Answered by the fixtures of US-004.
+- Is the exact task format of API 10 (`result_data`, `related_document_ids`) and the order of `versions` as described? Answered by the fixtures of US-004 and #60.

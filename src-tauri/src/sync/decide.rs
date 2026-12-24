@@ -4,8 +4,8 @@
 //! 1. `Skip` when this client already uploaded this content for the Local File
 //!    (`last_uploaded_sha256`), or the file is `synchronized` / `duplicate` with the same hash.
 //! 2. `MarkDuplicate` when the Instance already holds a Document with this content: the checksum
-//!    lookup answers by SHA-256 (Built-in Archive: the remote checksum index; Paperless-ngx 3.x: a
-//!    request) or by MD5 (Paperless-ngx 2.x: a request). The lookup is made only for a file that
+//!    lookup answers by SHA-256 (Built-in Archive: the remote checksum index; Paperless-ngx 3.x: that
+//!    index or a request) or by MD5 (Paperless-ngx 2.x: a request). The lookup is made only for a file that
 //!    would otherwise be uploaded. An Instance without a lookup ([`ChecksumKind::None`]) skips it.
 //! 3. `UploadNew` without a Linked Document.
 //! 4. With a Linked Document (the content changed): `UploadVersion` when the Instance has Document

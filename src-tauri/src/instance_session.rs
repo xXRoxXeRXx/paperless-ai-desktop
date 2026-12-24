@@ -15,7 +15,7 @@ use crate::instance::{
     PaperlessNgxClient,
 };
 use crate::instance_settings;
-use crate::remote_index::PaperlessAiInstance;
+use crate::remote_index::{PaperlessAiInstance, PaperlessNgxInstance};
 use sqlx::SqlitePool;
 use std::sync::{Arc, Mutex};
 
@@ -54,11 +54,11 @@ impl InstanceConnector for HttpConnector {
     }
 }
 
-type CachedNgx = Option<(String, String, Arc<dyn PaperlessNgxClient>)>;
+type CachedNgx = Option<(String, String, Arc<PaperlessNgxInstance>)>;
 
 enum ConnectedClient {
     PaperlessAi(Arc<dyn PaperlessAiClient>),
-    PaperlessNgx(Arc<dyn PaperlessNgxClient>),
+    PaperlessNgx(Arc<PaperlessNgxInstance>),
 }
 
 /// What a sign-in learned about the Instance, stored for the Account ([`InstanceSession::refresh_after_sign_in`]).
@@ -112,8 +112,9 @@ impl InstanceSession {
     }
 
     /// The client the sync engine uses for this Account, of either kind of Instance.
-    /// A Paperless-AI Instance is wrapped in [`PaperlessAiInstance`], which answers checksum lookups
-    /// from the local remote checksum index.
+    /// Its checksum lookups are answered from the local remote checksum index: always for a
+    /// Paperless-AI Instance ([`PaperlessAiInstance`]), while many files are looked up for a
+    /// Paperless-ngx Instance ([`PaperlessNgxInstance`]).
     pub async fn sync_client(&self) -> Option<Arc<dyn InstanceClient>> {
         let stored = self.stored_account().await?;
         match self.build_client(&stored).await? {
@@ -149,7 +150,7 @@ impl InstanceSession {
             Some(ConnectedClient::PaperlessAi(client)) => {
                 instance_settings::refresh(&self.pool, client.as_ref()).await;
             }
-            Some(ConnectedClient::PaperlessNgx(client)) => match client.connect().await {
+            Some(ConnectedClient::PaperlessNgx(client)) => match client.api().connect().await {
                 Ok(server) => instance_settings::store_ngx(&self.pool, &server).await,
                 Err(error) => log::warn!("cannot read the Paperless-ngx version: {error}"),
             },
@@ -194,12 +195,13 @@ impl InstanceSession {
         }
     }
 
-    /// One Paperless-ngx client per Account, kept between runs so the version is negotiated once.
+    /// One Paperless-ngx client per Account, kept between runs so the version is negotiated once and
+    /// the age of the remote checksum index is known.
     fn cached_ngx_client(
         &self,
         stored: &StoredAccount,
         api_version: Option<u32>,
-    ) -> Option<Arc<dyn PaperlessNgxClient>> {
+    ) -> Option<Arc<PaperlessNgxInstance>> {
         let mut cached = self
             .ngx_cache
             .lock()
@@ -209,7 +211,10 @@ impl InstanceSession {
                 return Some(client.clone());
             }
         }
-        let client = self.connector.paperless_ngx(stored, api_version)?;
+        let client = Arc::new(PaperlessNgxInstance::new(
+            self.connector.paperless_ngx(stored, api_version)?,
+            self.pool.clone(),
+        ));
         *cached = Some((
             stored.instance_url.clone(),
             stored.credential.clone(),

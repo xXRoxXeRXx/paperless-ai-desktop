@@ -25,8 +25,8 @@
 //!   hit records a Duplicate of that Document (counted as this client's upload), no hit uploads
 //!   again. Known gap: Paperless-ngx finds a file only once its consumer has stored it, so when the
 //!   first upload is still being consumed, the lookup finds nothing and a second Document can
-//!   appear (on 3.x as a flagged Duplicate Copy). A Document Version cannot be found by checksum
-//!   at all (`checksum__iexact` matches a Document's first upload only).
+//!   appear (on 3.x as a flagged Duplicate Copy). A Document Version is found only when the remote
+//!   checksum index answers (`checksum__iexact` matches a Document's first upload only).
 //! - Paperless-ngx answers an upload with a task id only (`Pending`): the Local File stays pending
 //!   with the task and the uploaded content stored, and [`super::outcomes`] records the outcome
 //!   once Paperless-ngx reports it ([`record_outcome`]).
@@ -51,7 +51,7 @@ pub enum Processed {
     /// The Instance already had this content from this Local File; nothing was sent.
     Skipped,
     /// Recorded as a Duplicate of `document_id`; `uploaded` when the Instance said so after an
-    /// upload, rather than the remote checksum index before one. `duplicate_copy` is the Duplicate
+    /// upload, rather than the checksum lookup before one. `duplicate_copy` is the Duplicate
     /// Copy Paperless-ngx kept.
     Duplicate {
         document_id: i64,

@@ -1,7 +1,7 @@
 """Records post_document and tasks answers of a throwaway Paperless-ngx server as JSON fixtures.
 
 Usage: python record.py <base_url> <api_version> <label> <out_dir> [scenarios...]
-Scenarios: stored, duplicate, failed, unsupported, version (API 10 only)
+Scenarios: stored, duplicate, failed, unsupported, version, list (the last two API 10 only)
 """
 
 import hashlib
@@ -138,10 +138,10 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     run = uuid.uuid4().hex[:8]
 
-    def save(name, exchanges, note):
+    def save(name, exchanges, note, **extra):
         path = os.path.join(out_dir, f"{label}-{name}.json")
         with open(path, "w", encoding="utf-8", newline="\n") as file:
-            json.dump({**meta, "scenario": name, "note": note, "exchanges": exchanges}, file, indent=2, ensure_ascii=False)
+            json.dump({**meta, "scenario": name, "note": note, **extra, "exchanges": exchanges}, file, indent=2, ensure_ascii=False)
             file.write("\n")
         print("wrote", path)
 
@@ -189,6 +189,35 @@ def main():
         exchanges.append(mup)
         save("version", exchanges, "A new PDF, then a Document Version of it: version task, the root Document "
              "with its versions, the checksum lookup of the first upload, and update_version of a missing id.")
+    if "list" in scenarios:
+        # Needs a server without Documents, so the pages hold only these two.
+        files = {name: pdf(f"Fixture list {name} {label} {run}") for name in ("first", "second", "version")}
+
+        def store(filename, content):
+            _, _, body = upload(server, filename, content)
+            _, done = poll(server, json.loads(body))
+            return done["body"]["results"][0]["result_data"]["document_id"]
+
+        def get(query):
+            path = "/api/documents/?" + urllib.parse.urlencode(query)
+            status, headers, body = server.call("GET", path)
+            exchanges.append(exchange("GET", path, status, headers, body))
+            return exchanges[-1]["body"]
+
+        exchanges = []
+        first, second = store("first.pdf", files["first"]), store("second.pdf", files["second"])
+        _, _, body = upload_version(server, first, "first.pdf", files["version"], "Updated by Paperless-AI Desktop")
+        poll(server, json.loads(body))
+        page = {"fields": "id,modified,versions", "ordering": "id", "page_size": "1"}
+        listed = get(page)
+        for number in ("2", "3"):
+            get({**page, "page": number})
+        get({**page, "modified__gte": listed["results"][0]["modified"]})
+        server.call("DELETE", f"/api/documents/{second}/")
+        get({"fields": "id", "ordering": "id", "page_size": "1"})
+        save("list", exchanges, "Two PDFs, then a Document Version of the first: the Document list in pages of one, a page "
+             "past the end, the Documents modified since the first one, and the ids after the second went to the trash.",
+             sha256={name: hashlib.sha256(content).hexdigest() for name, content in files.items()})
     if "unsupported" in scenarios:
         up, _, _ = upload(server, "tool.exe", b"MZ\x90\x00not a document", "application/octet-stream")
         save("unsupported", [up], "A file type Paperless-ngx does not consume, refused at upload.")

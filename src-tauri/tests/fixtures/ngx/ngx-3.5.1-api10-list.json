@@ -1,0 +1,148 @@
+{
+  "server": "ngx-3.5.1-api10",
+  "paperless_ngx_version": "3.5.1",
+  "x_api_version": "10",
+  "requested_api_version": 10,
+  "recorded": "2026-12-24",
+  "scenario": "list",
+  "note": "Two PDFs, then a Document Version of the first: the Document list in pages of one, a page past the end, the Documents modified since the first one, and the ids after the second went to the trash.",
+  "sha256": {
+    "first": "aae30f2177947198c654388205f3a590844ffcd20f641b914587532dfc87cf6b",
+    "second": "3940de88b47f66484f7c314d8a2933d07a9dbe4940d2c77c93a01b841a466fa6",
+    "version": "240f5f7f1106cd49f9c6ef17e11ef13b2798db877fb73d93b6d42e32052f63e0"
+  },
+  "exchanges": [
+    {
+      "request": "GET /api/documents/?fields=id%2Cmodified%2Cversions&ordering=id&page_size=1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 2,
+        "next": "http://127.0.0.1:18351/api/documents/?fields=id%2Cmodified%2Cversions&ordering=id&page=2&page_size=1",
+        "previous": null,
+        "results": [
+          {
+            "id": 1,
+            "modified": "2026-12-24T21:36:43.544246Z",
+            "versions": [
+              {
+                "id": 3,
+                "added": "2026-12-24T21:36:43.534501Z",
+                "version_label": "Updated by Paperless-AI Desktop",
+                "checksum": "240f5f7f1106cd49f9c6ef17e11ef13b2798db877fb73d93b6d42e32052f63e0",
+                "is_root": false
+              },
+              {
+                "id": 1,
+                "added": "2026-12-24T21:36:22.906980Z",
+                "version_label": null,
+                "checksum": "aae30f2177947198c654388205f3a590844ffcd20f641b914587532dfc87cf6b",
+                "is_root": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/documents/?fields=id%2Cmodified%2Cversions&ordering=id&page_size=1&page=2",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 2,
+        "next": null,
+        "previous": "http://127.0.0.1:18351/api/documents/?fields=id%2Cmodified%2Cversions&ordering=id&page_size=1",
+        "results": [
+          {
+            "id": 2,
+            "modified": "2026-12-24T21:36:33.313184Z",
+            "versions": [
+              {
+                "id": 2,
+                "added": "2026-12-24T21:36:33.227784Z",
+                "version_label": null,
+                "checksum": "3940de88b47f66484f7c314d8a2933d07a9dbe4940d2c77c93a01b841a466fa6",
+                "is_root": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/documents/?fields=id%2Cmodified%2Cversions&ordering=id&page_size=1&page=3",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "detail": "Invalid page."
+      }
+    },
+    {
+      "request": "GET /api/documents/?fields=id%2Cmodified%2Cversions&ordering=id&page_size=1&modified__gte=2026-12-24T21%3A36%3A43.544246Z",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 1,
+            "modified": "2026-12-24T21:36:43.544246Z",
+            "versions": [
+              {
+                "id": 3,
+                "added": "2026-12-24T21:36:43.534501Z",
+                "version_label": "Updated by Paperless-AI Desktop",
+                "checksum": "240f5f7f1106cd49f9c6ef17e11ef13b2798db877fb73d93b6d42e32052f63e0",
+                "is_root": false
+              },
+              {
+                "id": 1,
+                "added": "2026-12-24T21:36:22.906980Z",
+                "version_label": null,
+                "checksum": "aae30f2177947198c654388205f3a590844ffcd20f641b914587532dfc87cf6b",
+                "is_root": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /api/documents/?fields=id&ordering=id&page_size=1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-api-version": "10",
+        "x-version": "3.5.1"
+      },
+      "body": {
+        "count": 1,
+        "next": null,
+        "previous": null,
+        "results": [
+          {
+            "id": 1
+          }
+        ]
+      }
+    }
+  ]
+}

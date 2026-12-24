@@ -13,8 +13,8 @@ use super::address::http_allowed;
 use super::local_only::{LocalOnlyResolver, SystemResolver};
 use super::transport::{self, Refusal};
 use super::{
-    DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser, SignInResult,
-    UploadResult,
+    DocumentList, DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser,
+    SignInResult, UploadResult,
 };
 use async_trait::async_trait;
 use reqwest::dns::Resolve;
@@ -390,7 +390,11 @@ impl PaperlessAiClient for HttpInstanceClient {
         self.set_api_key(None);
         Ok(())
     }
+}
 
+#[async_trait]
+impl DocumentList for HttpInstanceClient {
+    /// `GET /api/documents?limit=250&count=false`, keyset-paged.
     async fn list_documents(
         &self,
         cursor: Option<&str>,
@@ -406,6 +410,7 @@ impl PaperlessAiClient for HttpInstanceClient {
         send_json(self.request(Method::GET, "/api/documents")?.query(&query)).await
     }
 
+    /// `GET /api/documents/ids`.
     async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError> {
         let answer: IdsAnswer = send_json(self.request(Method::GET, "/api/documents/ids")?).await?;
         Ok(answer.ids)

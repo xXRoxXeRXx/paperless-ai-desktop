@@ -1,14 +1,22 @@
-//! The remote checksum index of a Built-in Archive Instance (ADR-0003, FR-20), and
-//! [`PaperlessAiInstance`], the sync engine's view of such an Instance, whose checksum lookups the
-//! index answers (ADR-0005).
+//! The remote checksum index (ADR-0003, FR-20): the checksums of the Documents on the Instance, kept
+//! in the Account's database. The sync engine reaches it through a decorator per kind of Instance
+//! (ADR-0005): [`PaperlessAiInstance`] and [`PaperlessNgxInstance`].
 //!
-//! - It covers every Document the API Key can read, in every Library: `list_documents` is called
-//!   without a Library filter.
-//! - First run (no cursor stored): page `GET /api/documents` until `next_cursor` is `None`, upsert
-//!   every row and drop the rows of Documents no longer seen.
-//! - Later runs: only the Documents modified since the cursor (`modifiedFrom`), then
-//!   `GET /api/documents/ids` to drop the rows of deleted Documents.
-//! - Any other stored archive mode (or none yet) does nothing.
+//! - It covers every Document the credentials can read, on a Paperless-AI Instance in every
+//!   Library: `list_documents` is called without a Library filter.
+//! - A Document is found by its current file and by its first upload.
+//! - First run (no cursor stored): page [`DocumentList::list_documents`] until `next_cursor` is
+//!   `None`, upsert every row and drop the rows of Documents no longer seen.
+//! - Later runs: only the Documents modified since the cursor, then
+//!   [`DocumentList::list_document_ids`] to drop the rows of deleted Documents.
+//!
+//! The two kinds use it differently:
+//! - Built-in Archive: there is no lookup by checksum, so the index alone answers. [`RemoteIndex`]
+//!   refreshes it before each full scan and every [`REFRESH_INTERVAL`]. Any other stored archive
+//!   mode (or none yet) does nothing.
+//! - Paperless-ngx 3.x: the server can be asked for one checksum, so the index only saves requests.
+//!   It is refreshed while many files are looked up, and never while the app is idle: listing all
+//!   ids is work for the server. A miss is still asked for.
 //!
 //! The cursor is derived from the Instance's own `modified` values, never from the local clock.
 //! A Document edited while a run is paging can be missed by that run; its new `modified` lies
@@ -16,8 +24,8 @@
 
 use crate::db::{remote_checksums, remote_checksums::RemoteChecksum, sync_state};
 use crate::instance::{
-    ArchiveMode, Capabilities, InstanceClient, InstanceError, PaperlessAiClient, UploadFile,
-    UploadResult,
+    ArchiveMode, Capabilities, ChecksumKind, DocumentList, InstanceClient, InstanceError,
+    PaperlessAiClient, PaperlessNgxClient, UploadFile, UploadResult, UploadTasks,
 };
 use crate::instance_settings;
 use sqlx::SqlitePool;
@@ -58,8 +66,7 @@ pub enum RefreshOutcome {
     },
 }
 
-/// Brings the index up to date with the Instance. On an error the cursor stays, so the next run
-/// repeats the work; rows already written stay too (they are correct, only possibly incomplete).
+/// Brings the index of a Built-in Archive up to date ([`refresh_from`]).
 pub async fn refresh(
     pool: &SqlitePool,
     client: &dyn PaperlessAiClient,
@@ -68,6 +75,16 @@ pub async fn refresh(
         log::debug!("remote checksum index: not a Built-in Archive, nothing to refresh");
         return Ok(RefreshOutcome::Skipped);
     }
+    refresh_from(pool, client).await
+}
+
+/// Brings the index up to date with the Documents `client` lists. On an error the cursor stays, so
+/// the next run repeats the work; rows already written stay too (they are correct, only possibly
+/// incomplete).
+async fn refresh_from(
+    pool: &SqlitePool,
+    client: &(impl DocumentList + ?Sized),
+) -> Result<RefreshOutcome, RefreshError> {
     let started = Instant::now();
     let cursor = sync_state::get(pool).await?.remote_index_synced_at;
     let full = cursor.is_none();
@@ -223,10 +240,20 @@ fn earlier_by(modified: &str, by: Duration) -> String {
     }
 }
 
-/// Parses `YYYY-MM-DDTHH:MM:SS[.fff…]Z` (what `Date.toISOString()` writes) to Unix ms.
+/// Parses `YYYY-MM-DDTHH:MM:SS[.fff…]` with `Z` (what `Date.toISOString()` writes) or an offset
+/// such as `+02:00` (Paperless-ngx, in its own time zone) to Unix ms.
 fn iso_to_ms(text: &str) -> Option<i64> {
-    let text = text.strip_suffix('Z')?;
     let (date, time) = text.split_once('T')?;
+    let (time, offset_minutes) = match time.strip_suffix('Z') {
+        Some(time) => (time, 0),
+        None => {
+            let (time, offset) = time.split_at(time.find(['+', '-'])?);
+            let (hours, minutes) = offset[1..].split_once(':')?;
+            let minutes = hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?;
+            let sign = if offset.starts_with('-') { -1 } else { 1 };
+            (time, sign * minutes)
+        }
+    };
     let mut date_parts = date.splitn(3, '-');
     let year: i64 = date_parts.next()?.parse().ok()?;
     let month: i64 = date_parts.next()?.parse().ok()?;
@@ -251,7 +278,7 @@ fn iso_to_ms(text: &str) -> Option<i64> {
         format!("{fraction:0<3}")[..3].parse().ok()?
     };
     let days = days_from_civil(year, month, day);
-    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
+    Some(((days * 24 + hour) * 60 + minute - offset_minutes) * 60_000 + second * 1000 + millis)
 }
 
 /// Unix ms to `YYYY-MM-DDTHH:MM:SS.fffZ`.
@@ -343,9 +370,130 @@ impl InstanceClient for PaperlessAiInstance {
         &self,
         checksum: &str,
     ) -> Result<Option<i64>, InstanceError> {
-        remote_checksums::find_document_by_sha256(&self.index, checksum)
+        find_in_index(&self.index, checksum).await
+    }
+}
+
+async fn find_in_index(index: &SqlitePool, checksum: &str) -> Result<Option<i64>, InstanceError> {
+    remote_checksums::find_document_by_sha256(index, checksum)
+        .await
+        .map_err(|error| InstanceError::Other(format!("remote checksum index: {error}")))
+}
+
+/// Lookups a [`PaperlessNgxInstance`] answers by one request each before it refreshes the index. A
+/// few new files cost less that way than reading the Document list.
+const DIRECT_LOOKUPS: u32 = 25;
+
+/// A Paperless-ngx Instance as the sync engine sees it: its own API, except that the remote checksum
+/// index answers lookups while many files are looked up (a first Synchronization).
+///
+/// - Only a hit is answered from the index. A miss is asked for, because it leads to an upload:
+///   Paperless-ngx may have stored the file since the last refresh (another device, or an own
+///   upload whose answer was lost), and would keep a Duplicate Copy that the app never deletes.
+/// - The index answers for [`REFRESH_INTERVAL`] after a refresh. A Document deleted in that time is
+///   still found.
+/// - On Paperless-ngx 2.x, before a refresh, and after a failed one, every lookup is a request.
+pub struct PaperlessNgxInstance {
+    api: Arc<dyn PaperlessNgxClient>,
+    index: SqlitePool,
+    /// Held during a refresh, so parallel lookups wait for it instead of asking one by one.
+    state: Mutex<NgxIndexState>,
+    refresh_interval: Duration,
+}
+
+#[derive(Default)]
+struct NgxIndexState {
+    /// When the last refresh ended, and whether it succeeded.
+    last_refresh: Option<(Instant, bool)>,
+    /// Lookups since then that the index was too old for.
+    direct_lookups: u32,
+}
+
+impl PaperlessNgxInstance {
+    pub fn new(api: Arc<dyn PaperlessNgxClient>, index: SqlitePool) -> Self {
+        PaperlessNgxInstance {
+            api,
+            index,
+            state: Mutex::default(),
+            refresh_interval: REFRESH_INTERVAL,
+        }
+    }
+
+    /// The Paperless-ngx API behind it.
+    pub fn api(&self) -> &dyn PaperlessNgxClient {
+        self.api.as_ref()
+    }
+
+    /// Whether the index can answer a lookup now; refreshes it when enough lookups asked for it.
+    /// After a failed refresh the next one waits for the interval, too.
+    async fn index_answers(&self) -> bool {
+        if self.api.capabilities().checksum != ChecksumKind::Sha256 {
+            return false;
+        }
+        let mut state = self.state.lock().await;
+        if let Some((at, succeeded)) = state.last_refresh {
+            if at.elapsed() < self.refresh_interval {
+                return succeeded;
+            }
+        }
+        if state.direct_lookups < DIRECT_LOOKUPS {
+            state.direct_lookups += 1;
+            return false;
+        }
+        let refreshed = refresh_from(&self.index, self.api.as_ref()).await;
+        if let Err(error) = &refreshed {
+            log::warn!(
+                "cannot refresh the remote checksum index, asking for each checksum: {error}"
+            );
+        }
+        *state = NgxIndexState {
+            last_refresh: Some((Instant::now(), refreshed.is_ok())),
+            direct_lookups: 0,
+        };
+        refreshed.is_ok()
+    }
+}
+
+#[async_trait::async_trait]
+impl InstanceClient for PaperlessNgxInstance {
+    fn capabilities(&self) -> Capabilities {
+        self.api.capabilities()
+    }
+
+    async fn refresh_capabilities(&self) -> Result<Capabilities, InstanceError> {
+        self.api.refresh_capabilities().await
+    }
+
+    async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
+        self.api.upload(file).await
+    }
+
+    async fn upload_version(
+        &self,
+        document_id: i64,
+        path: &Path,
+        filename: &str,
+        comment: &str,
+    ) -> Result<UploadResult, InstanceError> {
+        self.api
+            .upload_version(document_id, path, filename, comment)
             .await
-            .map_err(|error| InstanceError::Other(format!("remote checksum index: {error}")))
+    }
+
+    fn upload_tasks(&self) -> Option<&dyn UploadTasks> {
+        self.api.upload_tasks()
+    }
+
+    async fn find_document_by_checksum(
+        &self,
+        checksum: &str,
+    ) -> Result<Option<i64>, InstanceError> {
+        if self.index_answers().await {
+            if let Some(document_id) = find_in_index(&self.index, checksum).await? {
+                return Ok(Some(document_id));
+            }
+        }
+        self.api.find_document_by_checksum(checksum).await
     }
 }
 
@@ -606,6 +754,20 @@ mod tests {
         }
         assert_eq!(iso_to_ms("1970-01-01T00:00:01.5Z"), Some(1500));
         assert_eq!(iso_to_ms("2026-13-01T00:00:00Z"), None);
+        // Paperless-ngx writes the offset of its time zone, and microseconds.
+        for text in [
+            "2026-07-01T00:30:00.123456+02:00",
+            "2026-06-30T19:00:00.123456-03:30",
+        ] {
+            assert_eq!(
+                iso_to_ms(text).map(ms_to_iso).as_deref(),
+                Some("2026-06-30T22:30:00.123Z"),
+                "{text}"
+            );
+        }
+        for text in ["2026-07-01T00:30:00", "2026-07-01T00:30:00+02"] {
+            assert_eq!(iso_to_ms(text), None, "{text}");
+        }
         assert_eq!(
             later(
                 Some("2026-01-01T00:00:09.000Z".into()),
@@ -763,6 +925,198 @@ mod tests {
         );
     }
 
+    /// A Paperless-ngx Instance speaking `api` with `documents` Documents, and its fake.
+    async fn ngx(api: u32, documents: usize) -> (PaperlessNgxInstance, Arc<FakeInstance>) {
+        let fake = Arc::new(FakeInstance::ngx(api).with_page_size(100));
+        for n in 0..documents {
+            fake.add_document(&sha(n));
+        }
+        let instance = PaperlessNgxInstance::new(fake.clone(), test_pool().await);
+        (instance, fake)
+    }
+
+    /// Looks up the first `count` Documents of [`ngx`] and expects to find each.
+    async fn find_all(instance: &PaperlessNgxInstance, count: usize) {
+        for n in 0..count {
+            let id = i64::try_from(n).unwrap() + 1;
+            assert_eq!(
+                instance.find_document_by_checksum(&sha(n)).await,
+                Ok(Some(id))
+            );
+        }
+    }
+
+    /// Lookups, list pages and id lists the server was asked for.
+    fn requests(fake: &FakeInstance) -> (usize, usize, usize) {
+        (
+            fake.call_count(CallKind::FindDocumentByChecksum),
+            fake.call_count(CallKind::ListDocuments),
+            fake.call_count(CallKind::ListDocumentIds),
+        )
+    }
+
+    const DIRECT: usize = DIRECT_LOOKUPS as usize;
+
+    #[tokio::test]
+    async fn many_ngx_lookups_take_requests_by_list_pages_not_by_files() {
+        let (instance, fake) = ngx(10, 1000).await;
+        find_all(&instance, 1000).await;
+        assert_eq!(requests(&fake), (DIRECT, 10, 0));
+    }
+
+    #[tokio::test]
+    async fn a_few_ngx_lookups_do_not_read_the_document_list() {
+        let (instance, fake) = ngx(10, 1000).await;
+        find_all(&instance, DIRECT).await;
+        assert_eq!(requests(&fake), (DIRECT, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn parallel_ngx_lookups_share_one_refresh() {
+        let (instance, fake) = ngx(10, 100).await;
+        find_all(&instance, DIRECT).await;
+        let instance = Arc::new(instance);
+        let mut lookups = tokio::task::JoinSet::new();
+        for n in 0..100 {
+            let instance = instance.clone();
+            lookups.spawn(async move { instance.find_document_by_checksum(&sha(n)).await });
+        }
+        for found in lookups.join_all().await {
+            assert!(matches!(found, Ok(Some(_))), "{found:?}");
+        }
+        assert_eq!(requests(&fake), (DIRECT, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_ngx_checksum_missing_in_the_index_is_asked_for() {
+        let (instance, fake) = ngx(10, 100).await;
+        find_all(&instance, DIRECT + 1).await;
+        assert_eq!(instance.find_document_by_checksum("new").await, Ok(None));
+        // Stored by another device since the refresh.
+        let id = fake.add_document("new");
+        assert_eq!(
+            instance.find_document_by_checksum("new").await,
+            Ok(Some(id))
+        );
+        assert_eq!(requests(&fake), (DIRECT + 2, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn later_ngx_refreshes_are_incremental_and_drop_deleted_documents() {
+        let (mut instance, fake) = ngx(10, 1000).await;
+        find_all(&instance, DIRECT + 1).await;
+        assert_eq!(requests(&fake), (DIRECT, 10, 0));
+
+        instance.refresh_interval = Duration::ZERO;
+        assert!(fake.delete_document(1000));
+        find_all(&instance, DIRECT).await;
+        assert_eq!(
+            instance.find_document_by_checksum(&sha(999)).await,
+            Ok(None)
+        );
+
+        // Only the page or two modified within the reach-back of the cursor, not all ten.
+        let (_, pages, id_lists) = requests(&fake);
+        assert!(pages <= 12, "{pages} pages");
+        assert_eq!(id_lists, 1);
+        assert_eq!(indexed_ids(&instance.index).await.len(), 999);
+    }
+
+    #[tokio::test]
+    async fn an_ngx_index_that_cannot_be_built_leaves_one_request_per_file() {
+        let (instance, fake) = ngx(10, 100).await;
+        fake.fail_next(
+            CallKind::ListDocuments,
+            InstanceError::Server { status: 500 },
+        );
+        find_all(&instance, 100).await;
+        // Tried once, not again for each file.
+        assert_eq!(requests(&fake), (100, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn ngx_2_is_never_listed_until_it_is_upgraded_to_3() {
+        let (instance, fake) = ngx(9, 100).await;
+        find_all(&instance, 100).await;
+        assert_eq!(requests(&fake), (100, 0, 0));
+
+        fake.upgrade_ngx(10);
+        instance.refresh_capabilities().await.unwrap();
+        find_all(&instance, 100).await;
+        assert_eq!(requests(&fake), (100 + DIRECT, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn the_ngx_index_also_finds_the_newest_document_version() {
+        let (instance, fake) = ngx(10, 100).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.pdf");
+        std::fs::write(&path, b"second version").unwrap();
+        let answer = instance
+            .upload_version(7, &path, "scan.pdf", "")
+            .await
+            .unwrap();
+        let UploadStatus::Pending { task_id } = answer.status else {
+            panic!("{answer:?}")
+        };
+        let tasks = instance.upload_tasks().unwrap();
+        tasks.upload_outcome(&task_id).await.unwrap();
+        let newest = fake.document(7).unwrap().latest_checksum.unwrap();
+
+        assert_eq!(instance.find_document_by_checksum(&newest).await, Ok(None));
+        find_all(&instance, DIRECT).await;
+        assert_eq!(
+            instance.find_document_by_checksum(&newest).await,
+            Ok(Some(7))
+        );
+        // The first upload of that Document, too.
+        find_all(&instance, 7).await;
+    }
+
+    /// Against a real Paperless-ngx 3.x that holds Documents (see `real_server_upload_and_duplicate`
+    /// in `instance/ngx/tasks.rs`): a full and an incremental refresh, and the cursor in between.
+    #[tokio::test]
+    #[ignore = "needs a Paperless-ngx server"]
+    async fn real_server_remote_checksum_index() {
+        let (Ok(url), Ok(token)) = (std::env::var("PAD_NGX_URL"), std::env::var("PAD_NGX_TOKEN"))
+        else {
+            panic!("set PAD_NGX_URL and PAD_NGX_TOKEN");
+        };
+        let client = crate::instance::NgxInstanceClient::new(&url, &token).unwrap();
+        let pool = test_pool().await;
+
+        let full = refresh_from(&pool, &client).await.unwrap();
+        let RefreshOutcome::Refreshed { upserted, .. } = full else {
+            panic!("{full:?}")
+        };
+        assert!(upserted > 0, "the server holds no Document");
+        assert_eq!(
+            indexed_ids(&pool).await,
+            client.list_document_ids().await.unwrap()
+        );
+        let cursor = sync_state::get(&pool).await.unwrap().remote_index_synced_at;
+        assert!(cursor.as_deref().is_some_and(|c| c.ends_with('Z')));
+
+        let page = client.list_documents(None, None).await.unwrap();
+        for document in page.results {
+            let checksum = document.original_sha256.unwrap();
+            assert_eq!(
+                find_in_index(&pool, &checksum).await,
+                client.find_document_by_checksum(&checksum).await
+            );
+        }
+        let later = refresh_from(&pool, &client).await.unwrap();
+        eprintln!("{full:?}, cursor {cursor:?}, then {later:?}");
+        assert!(matches!(
+            later,
+            RefreshOutcome::Refreshed { full: false, .. }
+        ));
+        // The server understands the cursor: nothing is modified after a day from now.
+        let tomorrow = ms_to_iso(iso_to_ms(&cursor.unwrap()).unwrap() + 86_400_000);
+        let none = client.list_documents(None, Some(&tomorrow)).await.unwrap();
+        assert!(none.results.is_empty(), "{none:?}");
+    }
+
     /// Passes calls through to the fake, except that the second `list_documents` call fails.
     struct FailSecondPage<'a> {
         inner: &'a FakeInstance,
@@ -817,6 +1171,10 @@ mod tests {
                 .upload_document_version(document_id, path, filename, comment)
                 .await
         }
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentList for FailSecondPage<'_> {
         async fn list_documents(
             &self,
             cursor: Option<&str>,

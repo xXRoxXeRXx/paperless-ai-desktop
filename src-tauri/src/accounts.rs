@@ -191,8 +191,9 @@ impl AccountRuntime {
     }
 
     fn spawn_background_work(&self, id: i64, shared: &Shared) {
-        // The remote checksum index: refreshed before each full scan (`start_sync`) and every 10
-        // minutes while the app runs.
+        // The remote checksum index of a Paperless-AI Instance: refreshed before each full scan
+        // (`start_sync`) and every 10 minutes while the app runs. That of a Paperless-ngx Instance
+        // refreshes itself while many files are looked up.
         let session = self.session.clone();
         self.background
             .spawn(

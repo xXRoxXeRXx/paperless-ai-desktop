@@ -10,7 +10,7 @@ From now on no `InstanceClient` method is implemented as "ignore the argument" o
 
 - **Uploads describe the Local File.** `upload` takes an `UploadFile` (path, filename, and the SHA-256 the sync engine hashed). A client decides what to do with the hash: the Paperless-AI side sends it as `Idempotency-Key`, and the Paperless-ngx client does not use it. Only `PaperlessAiClient::upload_document` names the `Idempotency-Key`.
 - **Outcomes that arrive later are a separate trait.** `UploadTasks::upload_outcome` belongs to an Instance that answers uploads with a task. `InstanceClient::upload_tasks()` returns `Some` for Paperless-ngx and `None` (the default) for Paperless-AI, which answers every upload at once. With `None`, the sync engine does not poll for outcomes.
-- **The remote checksum index is a decorator, not part of the HTTP client.** `PaperlessAiClient` is the Paperless-AI API alone (session, sign-in, uploads, Document list) and is no longer a sub-trait of `InstanceClient`. `remote_index::PaperlessAiInstance` wraps it with the database: uploads go to the API, and checksum lookups read `remote_checksums`. `HttpInstanceClient` holds no database pool.
+- **The remote checksum index is a decorator, not part of the HTTP client.** `PaperlessAiClient` is the Paperless-AI API alone (session, sign-in, uploads, Document list) and is no longer a sub-trait of `InstanceClient`. `remote_index::PaperlessAiInstance` wraps it with the database: uploads go to the API, and checksum lookups read `remote_checksums`. `HttpInstanceClient` holds no database pool. Since #60, `remote_index::PaperlessNgxInstance` does the same for Paperless-ngx 3.x while many files are looked up; the Document list both indexes read is the trait `DocumentList`.
 
 `upload_version` answering `NotSupported` on Paperless-ngx 2.x stays. It follows `Capabilities::document_versions`, which the sync engine checks first, and is not fixed by the kind of Instance.
 
@@ -21,5 +21,5 @@ From now on no `InstanceClient` method is implemented as "ignore the argument" o
 
 ## Consequences
 
-- The sync engine is built from `InstanceSession::sync_client`, which wraps a Paperless-AI client in `PaperlessAiInstance`. Code that only needs the Paperless-AI API (sign-in, settings, refreshing the index) keeps using `PaperlessAiClient`.
+- The sync engine is built from `InstanceSession::sync_client`, which wraps a Paperless-AI client in `PaperlessAiInstance` and a Paperless-ngx client in `PaperlessNgxInstance`. Code that only needs the Paperless-AI API (sign-in, settings, refreshing the index) keeps using `PaperlessAiClient`.
 - `FakeInstance::builtin()` seen through `InstanceClient` behaves like `PaperlessAiInstance` over a current index (`with_stale_checksum_index` simulates an index that is behind), so sync engine tests stay against the fake for both kinds of Instance.

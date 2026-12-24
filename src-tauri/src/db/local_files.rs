@@ -298,7 +298,7 @@ pub async fn settle_unchanged(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Er
 }
 
 /// The Instance already holds the content as `document_id`. `uploaded_sha256` is set when the
-/// Instance answered `duplicate` to an upload, and `None` when the remote checksum index found it.
+/// Instance answered `duplicate` to an upload, and `None` when the checksum lookup found it.
 /// `duplicate_copy` is the Duplicate Copy Paperless-ngx kept, if any.
 pub async fn mark_duplicate(
     pool: &SqlitePool,

@@ -1,8 +1,17 @@
-//! Looking up Documents by checksum and uploading Document Versions on Paperless-ngx.
+//! Looking up Documents by checksum, listing them, and uploading Document Versions on Paperless-ngx.
 //!
 //! - `GET /api/documents/?checksum__iexact=<hash>&fields=id&ordering=id&page_size=1`: the list holds
 //!   only root Documents, and `checksum` is the checksum of a Document's first upload (MD5 on 2.x,
 //!   SHA-256 on 3.x). A newer Document Version is not found this way.
+//! - `GET /api/documents/?fields=id,modified,versions&ordering=id&page_size=1000[&page=<n>]
+//!   [&modified__gte=<time>]` (3.0+, API 10): the pages the remote checksum index is built from.
+//!   `versions` holds every file of the Document, newest first, each with its SHA-256; the first
+//!   upload has `is_root`. Uploading or deleting a version changes the Document's `modified`. The
+//!   trash is not listed. `modified` carries the offset of the server's `PAPERLESS_TIME_ZONE`.
+//! - `GET /api/documents/?fields=id&ordering=id&page_size=1000[&page=<n>]`: the ids alone.
+//!   Paperless-ngx has no cheaper way to tell which Documents are gone.
+//! - Pages are numbered, so a Document deleted while they are read can hide another one. The index
+//!   then lacks it, and its checksum is looked up by a request.
 //! - `POST /api/documents/<id>/update_version/` (3.0+, API 10): multipart `document` and
 //!   `version_label` (at most 64 characters). It answers a task id like `post_document/`, so the
 //!   outcome comes from [`super::tasks`].
@@ -10,14 +19,19 @@
 use super::tasks::pending;
 use super::NgxInstanceClient;
 use crate::instance::http::file_part;
-use crate::instance::{InstanceError, UploadResult};
+use crate::instance::{DocumentPage, DocumentRow, InstanceError, UploadResult};
 use reqwest::multipart::Form;
 use reqwest::Method;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::path::Path;
 
 /// Paperless-ngx's limit for `version_label`.
 const VERSION_LABEL_MAX_CHARS: usize = 64;
+
+/// Documents per page of the Document list. A page of this size takes Paperless-ngx about half a
+/// second.
+const PAGE_SIZE: &str = "1000";
 
 impl NgxInstanceClient {
     /// The lowest id of a root Document whose first upload has `checksum`, or `None`.
@@ -31,8 +45,80 @@ impl NgxInstanceClient {
             ("ordering", "id"),
             ("page_size", "1"),
         ]);
-        let page: DocumentIds = self.send_json(request).await?;
+        let page: Page<DocumentId> = self.send_json(request).await?;
         Ok(page.results.first().map(|document| document.id))
+    }
+
+    /// One page of the Document list with checksums; `cursor` is a page number.
+    pub(super) async fn document_page(
+        &self,
+        cursor: Option<&str>,
+        modified_from: Option<&str>,
+    ) -> Result<DocumentPage, InstanceError> {
+        if self.connect().await?.api_version < 10 {
+            return Err(InstanceError::NotSupported(
+                "listing checksums needs Paperless-ngx 3.0 or newer".to_owned(),
+            ));
+        }
+        let number = match cursor {
+            Some(cursor) => cursor
+                .parse()
+                .map_err(|_| InstanceError::Other(format!("not a page number: {cursor}")))?,
+            None => 1,
+        };
+        let page: Page<ListedDocument> = self
+            .page("id,modified,versions", number, modified_from)
+            .await?;
+        Ok(DocumentPage {
+            next_cursor: page.next.is_some().then(|| (number + 1).to_string()),
+            results: page.results.into_iter().map(DocumentRow::from).collect(),
+        })
+    }
+
+    /// The ids of every Document outside the trash, ascending.
+    pub(super) async fn document_ids(&self) -> Result<Vec<i64>, InstanceError> {
+        let mut ids = Vec::new();
+        for number in 1.. {
+            let page: Page<DocumentId> = self.page("id", number, None).await?;
+            ids.extend(page.results.into_iter().map(|document| document.id));
+            if page.next.is_none() {
+                break;
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Page `number` of the Document list with only `fields`.
+    async fn page<T: DeserializeOwned>(
+        &self,
+        fields: &str,
+        number: u32,
+        modified_from: Option<&str>,
+    ) -> Result<Page<T>, InstanceError> {
+        let number_text = number.to_string();
+        let mut query = vec![
+            ("fields", fields),
+            ("ordering", "id"),
+            ("page_size", PAGE_SIZE),
+        ];
+        if number > 1 {
+            query.push(("page", &number_text));
+        }
+        if let Some(modified_from) = modified_from {
+            query.push(("modified__gte", modified_from));
+        }
+        let request = self
+            .request(Method::GET, "/api/documents/")
+            .await?
+            .query(&query);
+        match self.send_json(request).await {
+            // Documents were deleted since the last page, so this one no longer exists.
+            Err(InstanceError::NotFound) if number > 1 => Ok(Page {
+                next: None,
+                results: Vec::new(),
+            }),
+            answer => answer,
+        }
     }
 
     /// Uploads the file at `path` as a new Document Version of `document_id`, labelled `label`.
@@ -67,10 +153,14 @@ impl NgxInstanceClient {
     }
 }
 
-/// A page of `GET /api/documents/?fields=id`.
+/// A page of `GET /api/documents/`.
 #[derive(Deserialize)]
-struct DocumentIds {
-    results: Vec<DocumentId>,
+struct Page<T> {
+    /// The address of the next page. Only whether there is one counts: behind a proxy it can name
+    /// a host the client cannot reach.
+    #[serde(default)]
+    next: Option<String>,
+    results: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -78,11 +168,42 @@ struct DocumentId {
     id: i64,
 }
 
+/// A Document with `fields=id,modified,versions`.
+#[derive(Deserialize)]
+struct ListedDocument {
+    id: i64,
+    modified: String,
+    versions: Vec<ListedVersion>,
+}
+
+#[derive(Deserialize)]
+struct ListedVersion {
+    checksum: Option<String>,
+    is_root: bool,
+}
+
+impl From<ListedDocument> for DocumentRow {
+    /// Like the Built-in Archive: the current file and the first upload. Versions in between are
+    /// not kept.
+    fn from(document: ListedDocument) -> Self {
+        let root = document.versions.iter().find(|version| version.is_root);
+        DocumentRow {
+            id: document.id,
+            original_sha256: root.and_then(|version| version.checksum.clone()),
+            sha256: document
+                .versions
+                .first()
+                .and_then(|version| version.checksum.clone()),
+            modified: document.modified,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::instance::VERSION_COMMENT;
-    use crate::instance::{Capabilities, ChecksumKind, InstanceClient, UploadStatus};
+    use crate::instance::{Capabilities, ChecksumKind, DocumentList, InstanceClient, UploadStatus};
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -430,5 +551,76 @@ mod tests {
                 .await,
             Err(InstanceError::NotFound)
         );
+    }
+
+    /// The recorded Document list of Paperless-ngx 3.5.1: Document 1 with a version, Document 2,
+    /// which goes to the trash before the ids are listed.
+    #[tokio::test]
+    async fn recorded_document_list_replays() {
+        let recorded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/ngx/ngx-3.5.1-api10-list.json"
+        ))
+        .unwrap();
+        let sha256 = |file: &str| recorded["sha256"][file].as_str().map(str::to_owned);
+        let fixture: Fixture = serde_json::from_value(recorded.clone()).unwrap();
+        let server = server(&fixture.x_api_version).await;
+        for exchange in &fixture.exchanges {
+            // Every parameter but the page size, which was 1 to get several pages.
+            let query = exchange.request.split_once('?').unwrap().1;
+            let query: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .filter(|(name, _)| name != "page_size")
+                .collect();
+            Mock::given(method("GET"))
+                .and(path("/api/documents/"))
+                .and(move |request: &wiremock::Request| {
+                    let asked: Vec<_> = request
+                        .url
+                        .query_pairs()
+                        .into_owned()
+                        .filter(|(name, _)| name != "page_size")
+                        .collect();
+                    asked == query
+                })
+                .respond_with(ResponseTemplate::new(exchange.status).set_body_json(&exchange.body))
+                .mount(&server)
+                .await;
+        }
+        let client = client(&server);
+
+        let first = client.list_documents(None, None).await.unwrap();
+        assert_eq!(first.next_cursor.as_deref(), Some("2"));
+        let [versioned] = &first.results[..] else {
+            panic!("{first:?}")
+        };
+        assert_eq!(versioned.id, 1);
+        assert_eq!(versioned.original_sha256, sha256("first"));
+        assert_eq!(versioned.sha256, sha256("version"));
+
+        let second = client.list_documents(Some("2"), None).await.unwrap();
+        assert_eq!(second.next_cursor, None);
+        assert_eq!(second.results[0].id, 2);
+        assert_eq!(second.results[0].original_sha256, sha256("second"));
+        assert_eq!(second.results[0].sha256, sha256("second"));
+
+        // Past the end, because Documents were deleted meanwhile: 404 "Invalid page."
+        let past = client.list_documents(Some("3"), None).await.unwrap();
+        assert_eq!((past.results.len(), past.next_cursor), (0, None));
+
+        let since = client
+            .list_documents(None, Some(&versioned.modified))
+            .await
+            .unwrap();
+        assert_eq!(since.results, first.results);
+        assert_eq!(client.list_document_ids().await, Ok(vec![1]));
+    }
+
+    #[tokio::test]
+    async fn the_document_list_needs_api_10() {
+        let server = server("9").await;
+        assert!(matches!(
+            client(&server).list_documents(None, None).await,
+            Err(InstanceError::NotSupported(_))
+        ));
     }
 }

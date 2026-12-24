@@ -13,8 +13,8 @@
 //! - uploads and Document Versions answer [`UploadStatus::Pending`] with a task id; the task stays
 //!   pending for [`FakeInstance::with_pending_polls`] calls of [`UploadTasks::upload_outcome`],
 //!   then finishes;
-//! - Documents carry the checksum of their first upload only (MD5 on API 9, SHA-256 on API 10),
-//!   which is all `checksum__iexact` can find;
+//! - the checksum lookup finds a Document only by its first upload (MD5 on API 9, SHA-256 on API
+//!   10), like `checksum__iexact`; the Document list (API 10) also names its newest version;
 //! - a Duplicate makes the task fail on API 9 (no Document is made), while API 10 keeps a Duplicate
 //!   Copy flagged in its `duplicate_documents`; both answer [`UploadStatus::Duplicate`];
 //! - Document Versions only on API 10; there is no `Idempotency-Key`, and the Paperless-AI-only
@@ -24,9 +24,9 @@
 
 use super::ngx::{NgxServer, NgxUser, MAX_API_VERSION, MIN_API_VERSION};
 use super::{
-    ArchiveInfo, ArchiveMode, Capabilities, DocumentPage, DocumentRow, InstanceClient,
-    InstanceError, PaperlessAiClient, PaperlessNgxClient, SessionInfo, SessionUser, SignInResult,
-    UploadFile, UploadResult, UploadStatus, UploadTasks,
+    ArchiveInfo, ArchiveMode, Capabilities, DocumentList, DocumentPage, DocumentRow,
+    InstanceClient, InstanceError, PaperlessAiClient, PaperlessNgxClient, SessionInfo, SessionUser,
+    SignInResult, UploadFile, UploadResult, UploadStatus, UploadTasks,
 };
 use async_trait::async_trait;
 use md5::Md5;
@@ -137,6 +137,8 @@ pub struct FakeDocument {
     pub versions: u32,
     /// Paperless-ngx: the checksum of the first upload (MD5 on API 9, SHA-256 on API 10).
     pub checksum: Option<String>,
+    /// Paperless-ngx: the checksum of the newest Document Version, or of the first upload.
+    pub latest_checksum: Option<String>,
     /// Paperless-ngx ≥ 3.0: the Documents this one duplicates (`duplicate_documents`), when it is a
     /// Duplicate Copy.
     pub duplicate_documents: Vec<i64>,
@@ -610,6 +612,7 @@ impl State {
                 original_sha256: sha256,
                 modified,
                 versions: 1,
+                latest_checksum: checksum.clone(),
                 checksum,
                 duplicate_documents: Vec::new(),
             },
@@ -629,6 +632,16 @@ impl State {
         match self.ngx_api {
             Some(_) => Err(InstanceError::NotFound),
             None => Ok(()),
+        }
+    }
+
+    /// Paperless-ngx lists checksums from API 10 on, as the version the client agreed on.
+    fn require_document_list(&self) -> Result<(), InstanceError> {
+        match self.agreed_ngx_api {
+            Some(api) if api < 10 => Err(InstanceError::NotSupported(
+                "the Document list has no checksums before API 10".to_owned(),
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -723,6 +736,7 @@ impl State {
                         document.filename = filename;
                         document.modified = modified;
                         document.versions += 1;
+                        document.latest_checksum = Some(checksums.sha256);
                         self.next_document_id += 1;
                         stored(version_row)
                     }
@@ -931,7 +945,10 @@ impl PaperlessAiClient for FakeInstance {
         state.api_key = None;
         Ok(())
     }
+}
 
+#[async_trait]
+impl DocumentList for FakeInstance {
     async fn list_documents(
         &self,
         cursor: Option<&str>,
@@ -941,7 +958,7 @@ impl PaperlessAiClient for FakeInstance {
             cursor: cursor.map(str::to_owned),
             modified_from: modified_from.map(str::to_owned),
         })?;
-        state.require_paperless_ai()?;
+        state.require_document_list()?;
         state.require_key()?;
         let after = match cursor {
             Some(cursor) => cursor
@@ -959,8 +976,11 @@ impl PaperlessAiClient for FakeInstance {
             .take(state.page_size)
             .map(|document| DocumentRow {
                 id: document.id,
-                sha256: document.sha256.clone(),
-                original_sha256: document.original_sha256.clone(),
+                sha256: document.latest_checksum.clone().or(document.sha256.clone()),
+                original_sha256: document
+                    .checksum
+                    .clone()
+                    .or(document.original_sha256.clone()),
                 modified: document.modified.clone(),
             })
             .collect();
@@ -976,7 +996,6 @@ impl PaperlessAiClient for FakeInstance {
 
     async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError> {
         let state = self.begin(Call::ListDocumentIds)?;
-        state.require_paperless_ai()?;
         state.require_key()?;
         Ok(state.documents.keys().copied().collect())
     }
@@ -1928,7 +1947,23 @@ mod tests {
         assert!(FakeInstance::ngx(9).upload_tasks().is_some());
         let ngx = FakeInstance::ngx(10);
         assert_eq!(ngx.get_session().await, Err(InstanceError::NotFound));
-        assert_eq!(ngx.list_document_ids().await, Err(InstanceError::NotFound));
+        assert_eq!(
+            PaperlessAiClient::sign_out(&ngx).await,
+            Err(InstanceError::NotFound)
+        );
+    }
+
+    #[tokio::test]
+    async fn ngx_lists_checksums_from_api_10() {
+        assert!(matches!(
+            FakeInstance::ngx(9).list_documents(None, None).await,
+            Err(InstanceError::NotSupported(_))
+        ));
+        let ngx = FakeInstance::ngx(10);
+        let id = ngx.add_document("abc");
+        let page = ngx.list_documents(None, None).await.unwrap();
+        assert_eq!(page.results[0].original_sha256.as_deref(), Some("abc"));
+        assert_eq!(ngx.list_document_ids().await, Ok(vec![id]));
     }
 
     #[tokio::test]

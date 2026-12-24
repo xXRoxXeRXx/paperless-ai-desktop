@@ -643,7 +643,7 @@ fn log_outcome(
                 let source = if *uploaded {
                     "the Instance"
                 } else {
-                    "the remote checksum index"
+                    "its checksum"
                 };
                 log::info!("{path}: Duplicate of Document {document_id} (by {source})");
             }
@@ -1584,6 +1584,39 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_first_synchronization_of_archived_files_asks_ngx_3_by_list_pages() {
+        const FILES: usize = 120;
+        let fixture = Fixture::new(FakeInstance::ngx(10).with_page_size(50)).await;
+        for n in 0..FILES {
+            let content = format!("scan {n}");
+            fixture.fake.add_document(&sha256_hex(content.as_bytes()));
+            fixture.add(&format!("{n}.pdf"), content.as_bytes()).await;
+        }
+        let context = QueueContext {
+            client: Arc::new(crate::remote_index::PaperlessNgxInstance::new(
+                fixture.fake.clone(),
+                fixture.pool.clone(),
+            )),
+            ..fixture.context()
+        };
+
+        let outcome = run_until_idle(&context).await.unwrap();
+
+        assert_eq!(
+            outcome,
+            RunOutcome::Idle(RunSummary {
+                processed: FILES,
+                duplicates: FILES,
+                ..RunSummary::default()
+            })
+        );
+        assert_eq!(fixture.fake.call_count(CallKind::Upload), 0);
+        assert_eq!(fixture.fake.call_count(CallKind::ListDocuments), 3);
+        // The first few lookups, before the index pays off.
+        assert_eq!(lookups(&fixture.fake).len(), 25);
     }
 
     #[tokio::test]

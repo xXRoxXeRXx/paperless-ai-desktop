@@ -11,7 +11,8 @@
 //!   API 9 (Paperless-ngx 2.16) the client refuses with [`InstanceError::NgxVersionTooOld`].
 //!   [`InstanceClient::refresh_capabilities`] asks again, so a server upgraded while the app runs
 //!   (2.x to 3.x) is noticed at the next Synchronization run.
-//! - Uploads and their outcome: [`tasks`]. Checksum lookup and Document Versions: [`documents`].
+//! - Uploads and their outcome: [`tasks`]. Checksum lookup, the Document list and Document
+//!   Versions: [`documents`].
 //! - [`Capabilities`] follow the API version: Document Versions and SHA-256 from API 10, MD5 on
 //!   API 9; never Libraries. Before the first request they follow the version given to
 //!   [`NgxInstanceClient::with_api_version`] (the one stored at the last connect), else API 9.
@@ -27,8 +28,8 @@ pub mod token;
 use super::http::build_http_client;
 use super::transport::{self, Refusal};
 use super::{
-    Capabilities, InstanceClient, InstanceError, PaperlessNgxClient, UploadFile, UploadResult,
-    UploadTasks,
+    Capabilities, DocumentList, DocumentPage, InstanceClient, InstanceError, PaperlessNgxClient,
+    UploadFile, UploadResult, UploadTasks,
 };
 use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
@@ -442,6 +443,21 @@ impl InstanceClient for NgxInstanceClient {
         checksum: &str,
     ) -> Result<Option<i64>, InstanceError> {
         self.document_by_checksum(checksum).await
+    }
+}
+
+#[async_trait]
+impl DocumentList for NgxInstanceClient {
+    async fn list_documents(
+        &self,
+        cursor: Option<&str>,
+        modified_from: Option<&str>,
+    ) -> Result<DocumentPage, InstanceError> {
+        self.document_page(cursor, modified_from).await
+    }
+
+    async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError> {
+        self.document_ids().await
     }
 }
 

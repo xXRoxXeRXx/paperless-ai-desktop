@@ -97,11 +97,27 @@ pub trait UploadTasks: Send + Sync {
     async fn upload_outcome(&self, task_id: &str) -> Result<UploadResult, InstanceError>;
 }
 
-/// The Paperless-AI API: session, signing in and out, uploads, and the Document list the remote
-/// checksum index is built from. The sync engine reaches it through
+/// The Document list the remote checksum index is built from ([`crate::remote_index`]).
+#[async_trait]
+pub trait DocumentList: Send + Sync {
+    /// One page of the Documents the credentials can read, from `cursor`, optionally only those
+    /// modified at or after `modified_from`. A Paperless-ngx Instance lists checksums from 3.0
+    /// (API 10); before, this is [`InstanceError::NotSupported`].
+    async fn list_documents(
+        &self,
+        cursor: Option<&str>,
+        modified_from: Option<&str>,
+    ) -> Result<DocumentPage, InstanceError>;
+
+    /// The ids of every Document the credentials can read, ascending.
+    async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError>;
+}
+
+/// The Paperless-AI API: session, signing in and out, uploads, and the Document list
+/// ([`DocumentList`]). The sync engine reaches it through
 /// [`crate::remote_index::PaperlessAiInstance`], which answers checksum lookups from that index.
 #[async_trait]
-pub trait PaperlessAiClient: Send + Sync {
+pub trait PaperlessAiClient: DocumentList {
     /// `GET /api/session`: version, signed-in user and archive mode. Works without an API Key.
     async fn get_session(&self) -> Result<SessionInfo, InstanceError>;
 
@@ -144,23 +160,14 @@ pub trait PaperlessAiClient: Send + Sync {
         filename: &str,
         comment: &str,
     ) -> Result<UploadResult, InstanceError>;
-
-    /// `GET /api/documents?limit=250&count=false`, keyset-paged from `cursor`, optionally only the
-    /// Documents modified at or after `modified_from`.
-    async fn list_documents(
-        &self,
-        cursor: Option<&str>,
-        modified_from: Option<&str>,
-    ) -> Result<DocumentPage, InstanceError>;
-
-    /// `GET /api/documents/ids`: the ids of every Document the API Key can read, ascending.
-    async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError>;
 }
 
 /// The calls only a Paperless-ngx Instance has: negotiating the API version and reading the user
-/// an API Token belongs to.
+/// an API Token belongs to. The sync engine reaches it through
+/// [`crate::remote_index::PaperlessNgxInstance`], which answers many checksum lookups from the
+/// remote checksum index.
 #[async_trait]
-pub trait PaperlessNgxClient: InstanceClient {
+pub trait PaperlessNgxClient: InstanceClient + DocumentList {
     /// Negotiates the API version and reads the Paperless-ngx version (`GET /api/ui_settings/`).
     async fn connect(&self) -> Result<ngx::NgxServer, InstanceError>;
 
