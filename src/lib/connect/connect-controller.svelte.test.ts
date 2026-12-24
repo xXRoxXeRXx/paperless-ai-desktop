@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { InstanceCheck } from "../tauri/desktop-adapter";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { ConnectController, messageFor } from "./connect-controller.svelte";
@@ -34,7 +34,8 @@ describe("ConnectController", () => {
 
     expect(controller.instance).toEqual(builtin);
     expect(controller.canSignIn).toBe(true);
-    expect(controller.message).toEqual({ key: "connect_connected_builtin", tone: "success" });
+    expect(controller.message).toBeNull();
+    expect(controller.atSignIn).toBe(true);
   });
 
   it.each<[InstanceCheck, string]>([
@@ -111,12 +112,30 @@ describe("ConnectController", () => {
     expect(reports).toEqual([null, null, builtin.url, null]);
   });
 
-  it("names the kind of Instance, Companion Mode and the refused host", () => {
-    expect(messageFor(builtin)).toEqual({ key: "connect_connected_builtin", tone: "success" });
-    expect(messageFor({ ...builtin, instanceKind: "paperlessNgx", version: null })).toEqual({
-      key: "connect_connected_ngx",
-      tone: "success",
-    });
+  it("goes back to the address and keeps it", async () => {
+    const controller = controllerWith({ [builtin.url]: builtin });
+    controller.setUrl("paperless.example");
+    expect(controller.atSignIn).toBe(false);
+    await controller.check();
+    controller.changeAddress();
+    expect(controller.atSignIn).toBe(false);
+    expect(controller.url).toBe("paperless.example");
+    expect(controller.canCheck).toBe(true);
+  });
+
+  it("stays at the sign-in for an Account, whatever the check says", async () => {
+    const controller = controllerWith({ [builtin.url]: { kind: "notFound" } });
+    controller.open({ id: 1, kind: "paperlessAi", instanceUrl: builtin.url, userId: "1", displayName: "Anna", name: "Anna" });
+    expect(controller.atSignIn).toBe(true);
+    await vi.waitFor(() => expect(controller.message?.key).toBe("connect_not_found"));
+    controller.changeAddress();
+    expect(controller.atSignIn).toBe(true);
+    expect(controller.message?.key).toBe("connect_not_found");
+    expect(controller.canSignIn).toBe(false);
+  });
+
+  it("names Companion Mode and the refused host", () => {
+    expect(messageFor(builtin)).toBeNull();
     expect(messageFor({ kind: "companionMode" })).toEqual({ key: "connect_companion_mode", tone: "info" });
     expect(messageFor({ kind: "hostNotAllowed", host: "nas" })).toEqual({
       key: "connect_host_not_allowed",
@@ -138,6 +157,6 @@ describe("ConnectController", () => {
   });
 
   it("passes the found version", () => {
-    expect(messageFor({ kind: "versionTooOld", found: "4.8.1" }).values).toEqual({ found: "4.8.1" });
+    expect(messageFor({ kind: "versionTooOld", found: "4.8.1" })?.values).toEqual({ found: "4.8.1" });
   });
 });

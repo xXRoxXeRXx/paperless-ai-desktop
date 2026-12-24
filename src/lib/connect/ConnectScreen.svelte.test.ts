@@ -9,13 +9,13 @@ import ConnectScreen from "./ConnectScreen.svelte";
 import { ConnectController } from "./connect-controller.svelte";
 import { SignInController } from "./sign-in-controller.svelte";
 
-function setup(instances: Record<string, InstanceCheck> = {}) {
+function setup(instances: Record<string, InstanceCheck> = {}, onCancel?: () => void) {
   const fake = new FakeDesktopAdapter({ instances });
   const signedIn = vi.fn();
   const signIn = new SignInController(fake, signedIn);
   // Wired as in +page.svelte: each check result reaches the sign-in form.
   const controller = new ConnectController(fake, (instance) => signIn.setInstance(instance));
-  render(ConnectScreen, { controller, signIn });
+  render(ConnectScreen, { controller, signIn, onCancel });
   return { controller, signIn, signedIn, fake };
 }
 
@@ -27,30 +27,88 @@ async function enterCredentials(username: string, password: string) {
 
 async function checkAddress(address: string) {
   await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: address } });
-  await fireEvent.click(screen.getByRole("button", { name: en.connect_check }));
-  await screen.findByTestId("connect-message");
+  await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+  await vi.waitFor(() => expect(screen.queryByText(en.connect_checking)).not.toBeInTheDocument());
 }
+
+const openOptions = () => fireEvent.click(screen.getByRole("button", { name: en.signin_more_options }));
 
 describe("ConnectScreen", () => {
   beforeEach(async () => {
     await locale.set("en");
   });
 
-  it("keeps the sign-in form disabled until a check succeeds", async () => {
+  it("asks for the address first and then for username and password", async () => {
     setup();
-    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
-    expect(screen.getByRole("button", { name: en.connect_check })).toBeDisabled();
-    expect(screen.getByText(en.signin_check_first)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: en.connect_welcome_title })).toBeInTheDocument();
+    expect(screen.getByLabelText(en.connect_url_label)).toHaveFocus();
+    expect(screen.getByRole("button", { name: en.connect_continue })).toBeDisabled();
+    expect(screen.queryByTestId("sign-in-form")).not.toBeInTheDocument();
 
     await checkAddress("paperless.example.com");
 
-    expect(screen.getByText(en.connect_connected_builtin)).toBeInTheDocument();
-    expect(screen.getByTestId("sign-in-form")).toBeEnabled();
-    expect(screen.queryByText(en.signin_check_first)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(en.connect_url_label)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: en.signin_heading })).toBeInTheDocument();
+    expect(screen.getByTestId("sign-in-instance")).toHaveTextContent("Paperless-AI · paperless.example.com");
+    expect(screen.getByLabelText(en.signin_username)).toHaveFocus();
+    expect(screen.queryByLabelText(en.signin_device_name), "an option").not.toBeInTheDocument();
     expect(screen.queryByTestId("not-encrypted")).not.toBeInTheDocument();
   });
 
-  it("shows the version and the not-encrypted note for a local http address", async () => {
+  it("welcomes only without an Account", () => {
+    setup({}, () => {});
+    expect(screen.getByRole("heading", { name: en.connect_add_title })).toBeInTheDocument();
+    expect(screen.queryByText(en.connect_welcome_title)).not.toBeInTheDocument();
+  });
+
+  it("goes back to the address and keeps it and the username, but not the password", async () => {
+    setup();
+    await checkAddress("paperless.example.com");
+    await fireEvent.input(screen.getByLabelText(en.signin_username), { target: { value: "anna" } });
+    await fireEvent.input(screen.getByLabelText(en.signin_password), { target: { value: FAKE_PASSWORD } });
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_change_label }));
+
+    expect(screen.queryByTestId("sign-in-form")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(en.connect_url_label)).toHaveValue("paperless.example.com");
+    expect(screen.getByLabelText(en.connect_url_label)).toHaveFocus();
+
+    await checkAddress("ngx3.example");
+    expect(screen.getByTestId("sign-in-instance")).toHaveTextContent("Paperless-ngx · ngx3.example");
+    expect(screen.getByLabelText(en.signin_username)).toHaveValue("anna");
+    expect(screen.getByLabelText(en.signin_password)).toHaveValue("");
+    expect(screen.getByLabelText(en.signin_password)).toHaveFocus();
+  });
+
+  it("shows the sign-in for an Account at once and lets the user repeat a failed check", async () => {
+    const instances: Record<string, InstanceCheck> = { "https://nas.example": { kind: "notFound" } };
+    const { controller, fake } = setup(instances, () => {});
+    const answer = fake.holdNext("checkInstance");
+    controller.open({ id: 1, kind: "paperlessNgx", instanceUrl: "https://nas.example", userId: "3", displayName: "Anna", name: "Home" });
+
+    expect(await screen.findByRole("heading", { name: en.connect_again_title })).toBeInTheDocument();
+    expect(screen.getByTestId("sign-in-instance")).toHaveTextContent("Paperless-ngx · nas.example");
+    expect(screen.queryByRole("button", { name: en.connect_change_label })).not.toBeInTheDocument();
+    expect(screen.getByText(en.connect_checking)).toBeInTheDocument();
+    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
+
+    answer();
+    expect(await screen.findByTestId("connect-message")).toHaveTextContent(en.connect_not_found);
+    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
+
+    vi.spyOn(fake, "checkInstance").mockResolvedValue({
+      kind: "connected",
+      url: "https://nas.example",
+      instanceKind: "paperlessNgx",
+      encrypted: true,
+      version: null,
+    });
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_retry }));
+    await vi.waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
+    expect(screen.queryByTestId("connect-message")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(en.signin_username)).toHaveFocus();
+  });
+
+  it("warns next to the password for a local http address", async () => {
     setup({
       "http://nas.local:3000": {
         kind: "connected",
@@ -62,30 +120,29 @@ describe("ConnectScreen", () => {
     });
     await checkAddress("http://nas.local:3000/");
 
-    expect(screen.getByText(en.connect_connected_builtin)).toBeInTheDocument();
-    expect(screen.getByText("Paperless-AI 4.9.1 · http://nas.local:3000")).toBeInTheDocument();
-    expect(screen.getByTestId("not-encrypted")).toHaveTextContent(en.connect_not_encrypted);
+    expect(screen.getByTestId("sign-in-instance")).toHaveTextContent("Paperless-AI · http://nas.local:3000");
+    expect(screen.getByTestId("not-encrypted")).toHaveTextContent(en.signin_not_encrypted);
   });
 
   it("asks for the Paperless-ngx password first and reaches the API token and back", async () => {
     setup();
     await checkAddress("ngx3.example");
 
-    expect(screen.getByText(en.connect_connected_ngx)).toBeInTheDocument();
-    expect(screen.getByText(`${en.connect_ngx_version_later} · https://ngx3.example`)).toBeInTheDocument();
     const form = screen.getByTestId("sign-in-form");
-    expect(form).toBeEnabled();
     expect(within(form).getByLabelText(en.signin_password)).toHaveAccessibleDescription(en.signin_password_ngx_hint);
+    await openOptions();
     expect(within(form).queryByLabelText(en.signin_device_name)).not.toBeInTheDocument();
     expect(within(form).queryByText(en.signin_use_api_key)).not.toBeInTheDocument();
-    expect(within(form).getAllByRole("button", { name: en.signin_submit })).toHaveLength(1);
 
     await fireEvent.click(within(form).getByRole("button", { name: en.signin_use_api_token }));
+    expect(screen.getByRole("heading", { name: en.signin_api_token_heading })).toBeInTheDocument();
     expect(within(form).getByText(en.signin_api_token_hint)).toBeInTheDocument();
     expect(within(form).getByLabelText(en.signin_api_token)).toHaveFocus();
     expect(within(form).queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+    expect(within(form).queryByRole("button", { name: en.signin_more_options })).not.toBeInTheDocument();
     await fireEvent.click(within(form).getByRole("button", { name: en.signin_use_password }));
     expect(within(form).getByLabelText(en.signin_password)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: en.signin_more_options })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("signs in to Paperless-ngx with password and two-factor code", async () => {
@@ -106,6 +163,7 @@ describe("ConnectScreen", () => {
   it("signs in to Paperless-ngx with the API token and shows a refused token", async () => {
     const { signedIn } = setup();
     await checkAddress("ngx3.example");
+    await openOptions();
     await fireEvent.click(screen.getByRole("button", { name: en.signin_use_api_token }));
     const submit = screen.getByRole("button", { name: en.signin_submit });
     expect(submit).toBeDisabled();
@@ -124,8 +182,8 @@ describe("ConnectScreen", () => {
     await locale.set("de");
     setup();
     await fireEvent.input(screen.getByLabelText(de.connect_url_label), { target: { value: "ngxold.example" } });
-    await fireEvent.click(screen.getByRole("button", { name: de.connect_check }));
-    await screen.findByTestId("connect-message");
+    await fireEvent.click(screen.getByRole("button", { name: de.connect_continue }));
+    await fireEvent.click(await screen.findByRole("button", { name: de.signin_more_options }));
     await fireEvent.click(screen.getByRole("button", { name: de.signin_use_api_token }));
     await fireEvent.input(screen.getByLabelText(de.signin_api_token), { target: { value: "ngx_demo_anna" } });
     await fireEvent.click(screen.getByRole("button", { name: de.signin_submit }));
@@ -141,7 +199,7 @@ describe("ConnectScreen", () => {
     const message = screen.getByTestId("connect-message");
     expect(message).toHaveTextContent(en.connect_companion_mode);
     expect(message).toHaveClass("alert-warn");
-    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
+    expect(screen.queryByTestId("sign-in-form")).not.toBeInTheDocument();
   });
 
   it.each<[InstanceCheck, string]>([
@@ -153,22 +211,13 @@ describe("ConnectScreen", () => {
     ],
     [{ kind: "httpRefused" }, en.connect_http_refused],
     [{ kind: "notFound" }, en.connect_not_found],
-  ])("shows the message for %o and keeps sign-in disabled", async (answer, text) => {
+  ])("shows the message for %o and stays at the address", async (answer, text) => {
     setup({ "https://nas.example": answer });
     await checkAddress("nas.example");
 
     expect(screen.getByTestId("connect-message")).toHaveTextContent(text);
-    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
-  });
-
-  it("disables sign-in again when the address changes", async () => {
-    setup();
-    await checkAddress("paperless.example.com");
-    expect(screen.getByTestId("sign-in-form")).toBeEnabled();
-
-    await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: "paperless.example.org" } });
-
-    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
+    expect(screen.queryByTestId("sign-in-form")).not.toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: "other.example" } });
     expect(screen.queryByTestId("connect-message")).not.toBeInTheDocument();
   });
 
@@ -176,6 +225,7 @@ describe("ConnectScreen", () => {
     const { signIn, signedIn } = setup();
     await signIn.load();
     await checkAddress("paperless.example.com");
+    await openOptions();
     expect(screen.getByLabelText(en.signin_device_name)).toHaveValue("Paperless-AI Desktop (fake-pc)");
     expect(screen.getByLabelText(en.signin_device_name)).toHaveAttribute("maxlength", "60");
 
@@ -208,6 +258,8 @@ describe("ConnectScreen", () => {
     expect(screen.getByText(en.signin_code_heading)).toBeInTheDocument();
     expect(code).toHaveFocus();
     expect(screen.queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.signin_more_options })).not.toBeInTheDocument();
+    expect(screen.getByTestId("sign-in-instance")).toBeInTheDocument();
 
     fake.expireTickets();
     await fireEvent.input(code, { target: { value: "123456" } });
@@ -224,15 +276,14 @@ describe("ConnectScreen", () => {
   it("lets nothing discard a sign-in that is still running", async () => {
     const { fake, signedIn } = setup();
     await checkAddress("paperless.example.com");
+    await openOptions();
     const answer = fake.holdNext("signIn");
     await enterCredentials("anna", FAKE_PASSWORD);
-    expect(screen.getByLabelText(en.connect_url_label)).toBeDisabled();
-    expect(screen.getByRole("button", { name: en.connect_check })).toBeDisabled();
+    expect(screen.getByRole("button", { name: en.connect_change_label })).toBeDisabled();
     expect(screen.getByRole("button", { name: en.signin_use_api_key })).toBeDisabled();
 
     answer();
     await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
-    expect(screen.getByLabelText(en.connect_url_label)).toBeEnabled();
   });
 
   it("leaves the code step when the address changes", async () => {
@@ -241,7 +292,8 @@ describe("ConnectScreen", () => {
     await enterCredentials("bob", FAKE_PASSWORD);
     await screen.findByLabelText(en.signin_code);
 
-    await fireEvent.input(screen.getByLabelText(en.connect_url_label), { target: { value: "paperless.example.org" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_change_label }));
+    await checkAddress("paperless.example.org");
 
     expect(screen.queryByLabelText(en.signin_code)).not.toBeInTheDocument();
     expect(screen.getByLabelText(en.signin_password)).toBeInTheDocument();
@@ -270,9 +322,10 @@ describe("ConnectScreen", () => {
     await vi.waitFor(() => expect(signedIn).toHaveBeenCalledWith(expect.objectContaining({ account: expect.objectContaining({ displayName: "Anna" }) })));
   });
 
-  it("reaches the API key from the link under the form and back", async () => {
+  it("reaches the API key from the options and back", async () => {
     setup();
     await checkAddress("paperless.example.com");
+    await openOptions();
     await fireEvent.click(screen.getByRole("button", { name: en.signin_use_api_key }));
     expect(screen.getByLabelText(en.signin_api_key)).toBeInTheDocument();
 
@@ -284,11 +337,11 @@ describe("ConnectScreen", () => {
     await locale.set("de");
     setup();
     await fireEvent.input(screen.getByLabelText(de.connect_url_label), { target: { value: "old.example" } });
-    await fireEvent.click(screen.getByRole("button", { name: de.connect_check }));
+    await fireEvent.click(screen.getByRole("button", { name: de.connect_continue }));
 
     expect(await screen.findByTestId("connect-message")).toHaveTextContent(
       "Paperless-AI 4.9.0 oder neuer ist erforderlich (gefunden: 4.8.2)",
     );
-    expect(screen.getByText(de.connect_title)).toBeInTheDocument();
+    expect(screen.getByText(de.connect_welcome_title)).toBeInTheDocument();
   });
 });

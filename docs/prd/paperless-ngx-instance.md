@@ -116,7 +116,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 **Acceptance Criteria:**
 - [ ] URL normalisation and the HTTP policy are unchanged (US-006 of v1).
 - [ ] The app first calls Paperless-AI's `GET /api/session`. When that does not answer like Paperless-AI, it checks for Paperless-ngx (`GET /api/` answering with Paperless-ngx's headers or its 401 body). New outcomes on the connect screen:
-  - "Connected: Paperless-ngx". The sign-in form then asks for username and password, or an API Token;
+  - Paperless-ngx found. The sign-in step names it and asks for username and password, or an API Token;
   - Paperless-AI in Companion Mode: "This Paperless-AI uses Paperless-ngx as its archive. Connect to your Paperless-ngx address instead." No sign-in is offered.
 - [ ] The version check for Paperless-ngx happens after the token is entered (US-008), because the version headers need an authenticated request.
 - [ ] The fake adapter has demo addresses for Paperless-ngx 2.x, 3.x and too old, and for Companion Mode. They are listed in `docs/development.md`.
@@ -127,7 +127,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 **Acceptance Criteria:**
 - [ ] One field "API Token", with the hint: "In Paperless-ngx, open My Profile and copy or generate the API Auth Token."
-- [ ] The form opens with username and password (added after v1 of this PRD); links lead to the API Token field and back. `POST /api/token/` trades them for the user's API Token, and the app goes on as with a pasted one. The hint says: "Your password is not saved. The app uses it to get your API token from Paperless-ngx." There is no device name: Paperless-ngx keeps one token per user.
+- [ ] The form opens with username and password (added after v1 of this PRD); "More options" leads to the API Token field, and a link leads back. `POST /api/token/` trades them for the user's API Token, and the app goes on as with a pasted one. The hint says: "Your password is not saved. The app uses it to get your API token from Paperless-ngx." There is no device name: Paperless-ngx keeps one token per user.
 - [ ] Two-factor: Paperless-ngx answers 400 "MFA code is required". The app shows the code field and sends username, password and `code` again, because there is no ticket. The form keeps the password in memory until the sign-in succeeds or the user leaves it. The password is never stored or logged.
 - [ ] Refusals (all 400, told apart by `non_field_errors`): "Invalid MFA code" shows "wrong code"; any other text shows "wrong username or password" with a hint for single sign-on users and a button to the API Token field. An unexpected answer offers the button too. 429 (5 attempts a minute by default since 3.0) shows "too many attempts".
 - [ ] Still open: verify the password and two-factor sign-in against a real 2.x and 3.x server. The texts come from the Paperless-ngx source (2.16.0, 3.0.0, dev).
@@ -243,7 +243,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 ## 7. Design Considerations
 
-- The connect screen stays one screen. After the address check, the sign-in form fits the kind: password and two-factor or API Key for Paperless-AI, password and two-factor or API Token for Paperless-ngx.
+- The connect screen has two steps: the address, then the sign-in (changed after v1 of this PRD). "Continue" checks the address and opens the sign-in; a refused address stays in the first step. The sign-in names the Instance, with "Change" back to the address, and keeps rarely needed fields under "More options". "Sign in again" starts at the sign-in, because the address of an Account is fixed. The sign-in form fits the kind: password and two-factor or API Key for Paperless-AI, password and two-factor or API Token for Paperless-ngx.
 - The Companion Mode message (US-007, US-016) explains the way forward ("connect to your Paperless-ngx"); it is not an error.
 - Wording: "Paperless-ngx" is a product name and stays as it is in both languages. Glossary terms as in GLOSSARY.md.
 

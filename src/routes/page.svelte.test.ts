@@ -23,7 +23,7 @@ describe("app shell", () => {
     await storePreferences({ language: "en" });
     await locale.set("en");
     render(Page);
-    expect(await screen.findByText(en.home_tagline)).toBeInTheDocument();
+    expect(await screen.findByText(en.connect_intro)).toBeInTheDocument();
     expect(screen.getByTestId("app-root")).toBeInTheDocument();
   });
 
@@ -31,14 +31,14 @@ describe("app shell", () => {
     await storePreferences({ language: "de" });
     await locale.set("en");
     render(Page);
-    expect(await screen.findByText(de.home_tagline)).toBeInTheDocument();
+    expect(await screen.findByText(de.connect_intro)).toBeInTheDocument();
     expect(document.documentElement.lang).toBe("de");
   });
 
   it("applies the stored theme and accent at start", async () => {
     await storePreferences({ language: "en", theme: "dark", accent: "blue" });
     render(Page);
-    await screen.findByText(en.home_tagline);
+    await screen.findByText(en.connect_intro);
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.dataset.accent).toBe("blue");
   });
@@ -49,13 +49,13 @@ describe("app shell", () => {
     render(Page);
     const signIn = async (url: string, apiKey: string) => {
       await fireEvent.input(await screen.findByLabelText(en.connect_url_label), { target: { value: url } });
-      await fireEvent.click(screen.getByRole("button", { name: en.connect_check }));
-      await screen.findByText(en.connect_connected_builtin);
-      await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+      await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+      await fireEvent.click(await screen.findByRole("button", { name: en.signin_more_options }));
+      await fireEvent.click(screen.getByRole("button", { name: en.signin_use_api_key }));
       await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: apiKey } });
       await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
     };
-    await screen.findByText(en.home_tagline);
+    await screen.findByText(en.connect_intro);
     expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
     await signIn("paperless.example", "pai_demo_anna");
     await fireEvent.click(await screen.findByRole("button", { name: en.setup_continue }));
@@ -94,23 +94,22 @@ describe("app shell", () => {
     await fireEvent.click(screen.getByTestId("account-page-details"));
     await fireEvent.click(screen.getByTestId("account-sign-out"));
     await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
-    const address = screen.getByLabelText(en.connect_url_label);
-    expect(address).toHaveValue("https://paperless.example");
-    expect(address).toHaveAttribute("readonly");
-    await fireEvent.input(address, { target: { value: "https://other.example" } });
-    expect(await screen.findByText(en.connect_connected_builtin)).toBeInTheDocument();
-    expect(screen.getByText(/· https:\/\/paperless\.example$/)).toBeInTheDocument();
+    expect(screen.getByTestId("sign-in-instance")).toHaveTextContent("Paperless-AI · paperless.example");
+    expect(screen.queryByLabelText(en.connect_url_label), "the address is fixed").not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.connect_change_label })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
     await fireEvent.click(screen.getByTestId("connect-cancel"));
     expect(screen.getByTestId("account-name")).toHaveTextContent("Anna");
     expect(screen.getAllByTestId("account-tab"), "the Account stays").toHaveLength(2);
 
     const signInAgain = async (apiKey: string) => {
+      await fireEvent.click(await screen.findByRole("button", { name: en.signin_more_options }));
       await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
       await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: apiKey } });
       await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
     };
     await fireEvent.click(screen.getByRole("button", { name: en.status_sign_in_again }));
-    await screen.findByText(en.connect_connected_builtin);
+    await waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
     await signInAgain("pai_demo_bob");
     const question = await screen.findByRole("alertdialog");
     expect(question).toHaveTextContent("“Bob at home”");
@@ -131,7 +130,9 @@ describe("app shell", () => {
         // The sign-in just before must not leave its address in the connect screen.
         await fireEvent.click(screen.getByTestId("account-sign-out"));
         await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));
-        await fireEvent.click(await screen.findByRole("button", { name: en.signin_use_api_key }));
+        await waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
+        await fireEvent.click(screen.getByRole("button", { name: en.signin_more_options }));
+        await fireEvent.click(screen.getByRole("button", { name: en.signin_use_api_key }));
         await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_bob" } });
         await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
         await fireEvent.click(await screen.findByTestId("account-page-details"));
@@ -141,7 +142,6 @@ describe("app shell", () => {
     }
     const address = await screen.findByLabelText(en.connect_url_label);
     expect(address).toHaveValue("");
-    expect(address).not.toHaveAttribute("readonly");
     expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
   });
 });

@@ -112,7 +112,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
   - "Paperless-AI 4.9.0 or newer is required (found X)" when `version` < 4.9.0;
   - "The archive of this Instance is not set up yet" when `archive` is `null`;
   - "No Paperless-AI found at this address" for any other answer or a network error.
-- [ ] The sign-in form is enabled only after a successful check.
+- [ ] The sign-in form is shown only after a successful check.
 - [ ] Verify in the running app against a real or fake Instance.
 
 #### US-007: Sign in with password and two-factor authentication

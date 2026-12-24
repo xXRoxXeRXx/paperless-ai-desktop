@@ -119,8 +119,8 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 
 1. Enter the address of your server. The app finds out whether it is Paperless-AI or Paperless-ngx and checks the version.
 2. Sign in:
-   - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key (Paperless-AI → Settings → API keys).
-   - **Paperless-ngx:** with your user name and password (and the two-factor code, if you use one), or paste your API Token. If you use single sign-on, you need the token: in Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
+   - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key under **More options** (Paperless-AI → Settings → API keys).
+   - **Paperless-ngx:** with your user name and password (and the two-factor code, if you use one), or paste your API Token under **More options**. If you use single sign-on, you need the token: in Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
 
    The app keeps only the API Key or API Token, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
 3. Add one or more Watched Folders. The first scan uploads what is not in the archive yet; after that, new and changed files are picked up within seconds.

@@ -1,10 +1,11 @@
 <script lang="ts">
   // One module per icon: the package barrel would make Vite and Vitest load every icon.
-  import CircleCheck from "lucide-svelte/icons/circle-check";
+  import ChevronDown from "lucide-svelte/icons/chevron-down";
   import CircleX from "lucide-svelte/icons/circle-x";
   import Info from "lucide-svelte/icons/info";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import LockOpen from "lucide-svelte/icons/lock-open";
+  import { untrack } from "svelte";
   import { _ } from "svelte-i18n";
   import type { ConnectController } from "./connect-controller.svelte";
   import OtherUserDialog from "./OtherUserDialog.svelte";
@@ -21,20 +22,70 @@
     onCancel?: () => void;
   } = $props();
 
+  let urlInput = $state<HTMLInputElement | null>(null);
+  let usernameInput = $state<HTMLInputElement | null>(null);
+  let passwordInput = $state<HTMLInputElement | null>(null);
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
   let apiTokenInput = $state<HTMLInputElement | null>(null);
+  let optionsOpen = $state(false);
 
   /** The Account the user signs in to again; its address cannot be changed. */
   const account = $derived(controller.account);
 
-  const alertClass = { success: "alert-success", info: "alert-warn", danger: "alert-danger" } as const;
-
-  $effect(() => {
-    if (signIn.step === "code") codeInput?.focus();
-    else if (signIn.step === "apiKey") apiKeyInput?.focus();
-    else if (signIn.step === "apiToken") apiTokenInput?.focus();
+  /** The Instance the sign-in goes to; for an Account it is known before the check answers. */
+  const target = $derived.by(() => {
+    const instance = controller.instance;
+    if (instance) return { kind: instance.instanceKind, url: instance.url };
+    return account ? { kind: account.kind, url: account.instanceUrl } : null;
   });
+
+  const title = $derived.by(() => {
+    if (!controller.atSignIn) return onCancel ? "connect_add_title" : "connect_welcome_title";
+    switch (signIn.step) {
+      case "password":
+        return account ? "connect_again_title" : "signin_heading";
+      case "code":
+        return "signin_code_heading";
+      case "apiKey":
+        return "signin_api_key_heading";
+      case "apiToken":
+        return "signin_api_token_heading";
+    }
+  });
+
+  // Each step starts in its first empty field. A disabled form cannot take the focus, so for an
+  // Account this waits for the check.
+  $effect(() => {
+    if (!controller.atSignIn) {
+      urlInput?.focus();
+      return;
+    }
+    if (!controller.canSignIn) return;
+    const step = signIn.step;
+    untrack(() => {
+      // The question about another user keeps the focus.
+      if (signIn.otherUser) return;
+      if (step === "code") codeInput?.focus();
+      else if (step === "apiKey") apiKeyInput?.focus();
+      else if (step === "apiToken") apiTokenInput?.focus();
+      else if (signIn.username === "") usernameInput?.focus();
+      else passwordInput?.focus();
+    });
+  });
+
+  /** Back to the address: it and the username stay, a password, API Key or API Token does not. */
+  function changeAddress() {
+    signIn.backToPassword();
+    optionsOpen = false;
+    controller.changeAddress();
+  }
+
+  function useKeyOrToken() {
+    optionsOpen = false;
+    if (signIn.isNgx) signIn.useApiToken();
+    else signIn.useApiKey();
+  }
 
   function submitAddress(event: SubmitEvent) {
     event.preventDefault();
@@ -47,33 +98,48 @@
   }
 </script>
 
+{#snippet checkMessage()}
+  {#if controller.message}
+    {@const message = controller.message}
+    <div class="alert {message.tone === 'info' ? 'alert-warn' : 'alert-danger'}" role="status" data-testid="connect-message">
+      {#if message.tone === "info"}
+        <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      {:else}
+        <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      {/if}
+      <div class="min-w-0 flex-1 font-medium text-fg">{$_(message.key, { values: message.values })}</div>
+    </div>
+  {/if}
+{/snippet}
+
 <!-- Top-aligned so the form does not jump when a message appears. -->
 <main class="relative flex min-h-screen justify-center overflow-hidden bg-canvas px-6 pt-[12vh] pb-10" data-testid="app-root">
   <div class="aurora pointer-events-none absolute inset-0 opacity-60" aria-hidden="true"></div>
 
   <div class="relative w-full max-w-[380px]">
     <header class="mb-8">
-      <p class="text-[13px] font-medium text-muted">{$_("app_name")}</p>
-      <h1 class="mt-1 text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg">
-        {$_(account ? "connect_again_title" : "connect_title")}
-      </h1>
-      <p class="mt-2 text-[15px] break-words text-muted">
-        {account
-          ? $_("connect_again_hint", { values: { name: account.name, user: account.displayName } })
-          : $_("home_tagline")}
-      </p>
+      <!-- The welcome names the app itself. -->
+      {#if title !== "connect_welcome_title"}
+        <p class="mb-1 text-[13px] font-medium text-muted">{$_("app_name")}</p>
+      {/if}
+      <h1 class="text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg" id="connect-title">{$_(title)}</h1>
+      {#if !controller.atSignIn}
+        <p class="mt-2 text-[15px] text-muted">{$_("connect_intro")}</p>
+      {:else if account && signIn.step !== "code"}
+        <p class="mt-2 text-[15px] break-words text-muted">
+          {$_("connect_again_hint", { values: { name: account.name, user: account.displayName } })}
+        </p>
+      {/if}
     </header>
 
-    <!-- Nothing here may discard a running sign-in: the backend would finish it unseen. -->
-    <form class="space-y-3" onsubmit={submitAddress} novalidate>
-      <div>
-        <label class="label" for="instance-url">{$_("connect_url_label")}</label>
-        <div class="flex gap-2">
+    {#if !controller.atSignIn}
+      <form class="space-y-4" onsubmit={submitAddress} novalidate>
+        <div>
+          <label class="label" for="instance-url">{$_("connect_url_label")}</label>
           <input
             id="instance-url"
-            class="input read-only:bg-surface-2 read-only:text-muted"
+            class="input"
             type="text"
-            readonly={account !== null}
             inputmode="url"
             autocomplete="url"
             autocapitalize="off"
@@ -81,219 +147,229 @@
             placeholder={$_("connect_url_placeholder")}
             aria-describedby="instance-url-hint"
             value={controller.url}
-            disabled={signIn.busy}
+            bind:this={urlInput}
             oninput={(event) => controller.setUrl(event.currentTarget.value)}
           />
-          <button class="btn btn-secondary h-10" type="submit" disabled={!controller.canCheck || signIn.busy}>
-            {#if controller.checking}
-              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-              {$_("connect_checking")}
-            {:else}
-              {$_("connect_check")}
-            {/if}
-          </button>
+          <p class="hint" id="instance-url-hint">{$_("connect_url_hint")}</p>
         </div>
-        <p class="hint" id="instance-url-hint">
-          {$_(account ? "connect_url_fixed_hint" : "connect_url_hint")}
-        </p>
-      </div>
-
-      <div aria-live="polite">
-        {#if controller.message}
-          {@const message = controller.message}
-          <div class="alert {alertClass[message.tone]}" role="status" data-testid="connect-message">
-            {#if message.tone === "success"}
-              <CircleCheck class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {:else if message.tone === "info"}
-              <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {:else}
-              <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div aria-live="polite">{@render checkMessage()}</div>
+        <button class="btn btn-primary w-full" type="submit" disabled={!controller.canCheck}>
+          {#if controller.checking}
+            <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+            {$_("connect_checking")}
+          {:else}
+            {$_("connect_continue")}
+          {/if}
+        </button>
+      </form>
+    {:else}
+      <div class="mb-6 space-y-3">
+        {#if target}
+          <div class="flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-sm" data-testid="sign-in-instance">
+            <p class="min-w-0 flex-1 break-words text-muted">
+              <span class="font-medium text-fg">
+                {$_(target.kind === "paperlessNgx" ? "instance_name_paperless_ngx" : "instance_name_paperless_ai")}
+              </span>
+              · {target.url.replace(/^https:\/\//, "")}
+            </p>
+            <!-- Nothing may discard a running sign-in: the backend would finish it unseen. -->
+            {#if !account}
+              <button
+                class="link-button shrink-0"
+                type="button"
+                aria-label={$_("connect_change_label")}
+                disabled={signIn.busy}
+                onclick={changeAddress}
+              >
+                {$_("connect_change")}
+              </button>
             {/if}
-            <div class="min-w-0 flex-1 text-fg/90">
-              <div class="font-medium text-fg">{$_(message.key, { values: message.values })}</div>
-              {#if controller.instance}
-                {@const instance = controller.instance}
-                <div class="mt-0.5 text-[0.83rem] text-muted">
-                  {#if instance.version === null}
-                    {$_("connect_ngx_version_later")}
-                  {:else}
-                    {$_("connect_version", { values: { version: instance.version } })}
-                  {/if}
-                  · {instance.url}
-                </div>
-              {/if}
-            </div>
           </div>
         {/if}
-
         {#if controller.instance && !controller.instance.encrypted}
-          <div class="alert alert-warn mt-3" data-testid="not-encrypted">
-            <LockOpen class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <div class="min-w-0 flex-1 text-fg/90">
-              <div class="font-medium text-fg">{$_("connect_not_encrypted")}</div>
-              <div class="mt-0.5 text-[0.83rem] leading-relaxed">{$_("connect_not_encrypted_hint")}</div>
-            </div>
-          </div>
+          <p class="flex gap-2 text-[13px] text-warn" data-testid="not-encrypted">
+            <LockOpen class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            {$_("signin_not_encrypted")}
+          </p>
         {/if}
-      </div>
-    </form>
-
-    <form class="mt-8 border-t border-border pt-6" onsubmit={submitSignIn} novalidate>
-      <fieldset class="space-y-4" disabled={!controller.canSignIn} data-testid="sign-in-form">
-        {#if signIn.step === "apiToken"}
-          <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_token_heading")}</legend>
-          <p class="mb-4 text-[0.9rem] leading-relaxed text-muted" id="api-token-hint">{$_("signin_api_token_hint")}</p>
-          <div>
-            <label class="label" for="api-token">{$_("signin_api_token")}</label>
-            <input
-              id="api-token"
-              class="input font-mono"
-              type="password"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              aria-describedby="api-token-hint"
-              bind:this={apiTokenInput}
-              bind:value={signIn.apiToken}
-            />
-          </div>
-        {:else if signIn.step === "password"}
-          <legend class="mb-4 text-[15px] font-semibold text-fg">{$_("signin_heading")}</legend>
-          <div>
-            <label class="label" for="username">{$_("signin_username")}</label>
-            <input id="username" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" bind:value={signIn.username} />
-          </div>
-          <div>
-            <label class="label" for="password">{$_("signin_password")}</label>
-            <input
-              id="password"
-              class="input"
-              type="password"
-              autocomplete="current-password"
-              aria-describedby={signIn.isNgx ? "password-hint" : undefined}
-              bind:value={signIn.password}
-            />
-            {#if signIn.isNgx}<p class="hint" id="password-hint">{$_("signin_password_ngx_hint")}</p>{/if}
-          </div>
-          <!-- Paperless-ngx has one API Token per user, not one per device. -->
-          {#if !signIn.isNgx}
-            <div>
-              <label class="label" for="device-name">{$_("signin_device_name")}</label>
-              <input
-                id="device-name"
-                class="input"
-                type="text"
-                autocomplete="off"
-                spellcheck="false"
-                maxlength={DEVICE_NAME_MAX_LENGTH}
-                aria-describedby="device-name-hint"
-                value={signIn.deviceName}
-                oninput={(event) => signIn.setDeviceName(event.currentTarget.value)}
-              />
-              <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
-            </div>
+        <!-- Only for an Account: without one, a failed check stays at the address. -->
+        <div class="space-y-3" aria-live="polite">
+          {#if controller.checking}
+            <p class="flex items-center gap-2 text-[13px] text-muted">
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+              {$_("connect_checking")}
+            </p>
           {/if}
-        {:else if signIn.step === "apiKey"}
-          <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_api_key_heading")}</legend>
-          <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_key_hint")}</p>
-          <div>
-            <label class="label" for="api-key">{$_("signin_api_key")}</label>
-            <input
-              id="api-key"
-              class="input font-mono"
-              type="password"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              bind:this={apiKeyInput}
-              bind:value={signIn.apiKey}
-            />
-          </div>
-        {:else}
-          <legend class="mb-1 text-[15px] font-semibold text-fg">{$_("signin_code_heading")}</legend>
-          <p class="mb-4 text-[0.9rem] text-muted">{$_("signin_code_hint")}</p>
-          <div>
-            <label class="label" for="two-factor-code">{$_("signin_code")}</label>
-            <input
-              id="two-factor-code"
-              class="input font-mono tracking-[0.2em]"
-              type="text"
-              inputmode="numeric"
-              autocomplete="one-time-code"
-              spellcheck="false"
-              bind:this={codeInput}
-              bind:value={signIn.code}
-            />
-          </div>
-        {/if}
-
-        <div aria-live="polite">
-          {#if signIn.message}
-            {@const message = signIn.message}
-            <div class="alert alert-danger" role="alert" data-testid="sign-in-message">
-              <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <div class="min-w-0 flex-1">
-                <div class="font-medium text-fg">{"text" in message ? message.text : $_(message.key, { values: message.values })}</div>
-                {#if signIn.offersApiKey}
-                  <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={() => signIn.useApiKey()}>
-                    {$_("signin_use_api_key")}
-                  </button>
-                {:else if signIn.offersApiToken}
-                  <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={() => signIn.useApiToken()}>
-                    {$_("signin_use_api_token")}
-                  </button>
-                {/if}
-              </div>
-            </div>
+          {@render checkMessage()}
+          {#if controller.message}
+            <button class="btn btn-secondary" type="button" onclick={() => void controller.check()}>{$_("connect_retry")}</button>
           {/if}
         </div>
+      </div>
 
-        {#if signIn.step === "password"}
-          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
-            {#if signIn.busy}
-              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-              {$_("signin_signing_in")}
-            {:else}
-              {$_("signin_submit")}
-            {/if}
-          </button>
-          {#if !controller.canSignIn}
-            <p class="hint text-center">{$_("signin_check_first")}</p>
+      <form onsubmit={submitSignIn} novalidate>
+        <fieldset class="space-y-4" disabled={!controller.canSignIn} aria-labelledby="connect-title" data-testid="sign-in-form">
+          {#if signIn.step === "apiToken"}
+            <p class="mb-4 text-[0.9rem] leading-relaxed text-muted" id="api-token-hint">{$_("signin_api_token_hint")}</p>
+            <div>
+              <label class="label" for="api-token">{$_("signin_api_token")}</label>
+              <input
+                id="api-token"
+                class="input font-mono"
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                aria-describedby="api-token-hint"
+                bind:this={apiTokenInput}
+                bind:value={signIn.apiToken}
+              />
+            </div>
+          {:else if signIn.step === "password"}
+            <div>
+              <label class="label" for="username">{$_("signin_username")}</label>
+              <input id="username" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" bind:this={usernameInput} bind:value={signIn.username} />
+            </div>
+            <div>
+              <label class="label" for="password">{$_("signin_password")}</label>
+              <input
+                id="password"
+                class="input"
+                type="password"
+                autocomplete="current-password"
+                aria-describedby={signIn.isNgx ? "password-hint" : undefined}
+                bind:this={passwordInput}
+                bind:value={signIn.password}
+              />
+              {#if signIn.isNgx}<p class="hint" id="password-hint">{$_("signin_password_ngx_hint")}</p>{/if}
+            </div>
+          {:else if signIn.step === "apiKey"}
+            <p class="mb-4 text-[0.9rem] leading-relaxed text-muted">{$_("signin_api_key_hint")}</p>
+            <div>
+              <label class="label" for="api-key">{$_("signin_api_key")}</label>
+              <input
+                id="api-key"
+                class="input font-mono"
+                type="password"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                bind:this={apiKeyInput}
+                bind:value={signIn.apiKey}
+              />
+            </div>
+          {:else}
+            <p class="mb-4 text-[0.9rem] text-muted">{$_("signin_code_hint")}</p>
+            <div>
+              <label class="label" for="two-factor-code">{$_("signin_code")}</label>
+              <input
+                id="two-factor-code"
+                class="input font-mono tracking-[0.2em]"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                spellcheck="false"
+                bind:this={codeInput}
+                bind:value={signIn.code}
+              />
+            </div>
           {/if}
-          <p class="text-center">
-            {#if signIn.isNgx}
-              <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiToken()}>{$_("signin_use_api_token")}</button>
-            {:else}
-              <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.useApiKey()}>{$_("signin_use_api_key")}</button>
+
+          <div aria-live="polite">
+            {#if signIn.message}
+              {@const message = signIn.message}
+              <div class="alert alert-danger" role="alert" data-testid="sign-in-message">
+                <CircleX class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <div class="min-w-0 flex-1">
+                  <div class="font-medium text-fg">{"text" in message ? message.text : $_(message.key, { values: message.values })}</div>
+                  {#if signIn.offersApiKey}
+                    <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={useKeyOrToken}>
+                      {$_("signin_use_api_key")}
+                    </button>
+                  {:else if signIn.offersApiToken}
+                    <button class="btn btn-secondary mt-3 h-8 px-3 text-[0.83rem]" type="button" onclick={useKeyOrToken}>
+                      {$_("signin_use_api_token")}
+                    </button>
+                  {/if}
+                </div>
+              </div>
             {/if}
-          </p>
-        {:else if signIn.step === "apiKey" || signIn.step === "apiToken"}
-          <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
-            {#if signIn.busy}
-              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-              {$_("signin_signing_in")}
-            {:else}
-              {$_("signin_submit")}
-            {/if}
-          </button>
-          <p class="text-center">
-            <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
-          </p>
-        {:else}
-          <div class="flex gap-2">
-            <button class="btn btn-secondary" type="button" disabled={signIn.busy} onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
-            <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmit}>
+          </div>
+
+          {#if signIn.step === "password"}
+            <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
               {#if signIn.busy}
                 <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
                 {$_("signin_signing_in")}
               {:else}
-                {$_("signin_code_submit")}
+                {$_("signin_submit")}
               {/if}
             </button>
-          </div>
-        {/if}
-      </fieldset>
-    </form>
+            <div>
+              <button
+                class="link-button flex items-center gap-1"
+                type="button"
+                aria-expanded={optionsOpen}
+                aria-controls="sign-in-options"
+                onclick={() => (optionsOpen = !optionsOpen)}
+              >
+                {$_("signin_more_options")}
+                <ChevronDown class="size-4 transition-transform {optionsOpen ? 'rotate-180' : ''}" aria-hidden="true" />
+              </button>
+              {#if optionsOpen}
+                <div class="mt-3 space-y-4 rounded-xl border border-border bg-surface p-4" id="sign-in-options">
+                  <!-- Paperless-ngx has one API Token per user, not one per device. -->
+                  {#if !signIn.isNgx}
+                    <div>
+                      <label class="label" for="device-name">{$_("signin_device_name")}</label>
+                      <input
+                        id="device-name"
+                        class="input"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        maxlength={DEVICE_NAME_MAX_LENGTH}
+                        aria-describedby="device-name-hint"
+                        value={signIn.deviceName}
+                        oninput={(event) => signIn.setDeviceName(event.currentTarget.value)}
+                      />
+                      <p class="hint" id="device-name-hint">{$_("signin_device_name_hint")}</p>
+                    </div>
+                  {/if}
+                  <button class="link-button" type="button" disabled={signIn.busy} onclick={useKeyOrToken}>
+                    {$_(signIn.isNgx ? "signin_use_api_token" : "signin_use_api_key")}
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {:else if signIn.step === "apiKey" || signIn.step === "apiToken"}
+            <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
+              {#if signIn.busy}
+                <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                {$_("signin_signing_in")}
+              {:else}
+                {$_("signin_submit")}
+              {/if}
+            </button>
+            <p class="text-center">
+              <button class="link-button" type="button" disabled={signIn.busy} onclick={() => signIn.usePassword()}>{$_("signin_use_password")}</button>
+            </p>
+          {:else}
+            <div class="flex gap-2">
+              <button class="btn btn-secondary" type="button" disabled={signIn.busy} onclick={() => signIn.backToPassword()}>{$_("signin_back")}</button>
+              <button class="btn btn-primary flex-1" type="submit" disabled={!signIn.canSubmit}>
+                {#if signIn.busy}
+                  <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                  {$_("signin_signing_in")}
+                {:else}
+                  {$_("signin_code_submit")}
+                {/if}
+              </button>
+            </div>
+          {/if}
+        </fieldset>
+      </form>
+    {/if}
 
     {#if onCancel}
       <p class="mt-4 text-center">

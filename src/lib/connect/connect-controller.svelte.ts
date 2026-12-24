@@ -3,13 +3,13 @@ import type { Account, AccountPort, InstanceCheck } from "../tauri/desktop-adapt
 export type ConnectedInstance = Extract<InstanceCheck, { kind: "connected" }>;
 
 /**
- * What the connect screen says about the last check: an i18n key, its values and a tone. `info`
+ * Why the last check does not lead to the sign-in: an i18n key, its values and a tone. `info`
  * explains the way forward (Companion Mode) and is not an error.
  */
 export interface ConnectMessage {
   key: string;
   values?: Record<string, string>;
-  tone: "success" | "info" | "danger";
+  tone: "info" | "danger";
 }
 
 /** The desktop adapter ports ConnectController uses. */
@@ -54,6 +54,14 @@ export class ConnectController {
     return !this.checking && this.instance !== null;
   }
 
+  /**
+   * The screen shows the sign-in instead of the address: the address is checked, or it is fixed
+   * because the user signs in to an Account again.
+   */
+  get atSignIn(): boolean {
+    return this.account !== null || this.instance !== null;
+  }
+
   get message(): ConnectMessage | null {
     return this.result ? messageFor(this.result) : null;
   }
@@ -68,6 +76,11 @@ export class ConnectController {
     this.#request += 1;
     this.checking = false;
     this.#setResult(null);
+  }
+
+  /** Goes back from the sign-in to the address, which stays as typed and is checked again. */
+  changeAddress(): void {
+    if (this.account === null) this.#setResult(null);
   }
 
   /** Starts afresh, to add an Account or to sign in to `account` again. Its address is checked at once. */
@@ -101,13 +114,10 @@ export class ConnectController {
   }
 }
 
-export function messageFor(result: InstanceCheck): ConnectMessage {
+export function messageFor(result: InstanceCheck): ConnectMessage | null {
   switch (result.kind) {
     case "connected":
-      return {
-        key: result.instanceKind === "paperlessNgx" ? "connect_connected_ngx" : "connect_connected_builtin",
-        tone: "success",
-      };
+      return null;
     case "companionMode":
       return { key: "connect_companion_mode", tone: "info" };
     case "versionTooOld":
