@@ -13,7 +13,7 @@ use crate::account::{
 };
 use crate::background::BackgroundWork;
 use crate::credentials::{on_keyring, CredentialError, StoredAccount};
-use crate::db::{self, accounts, accounts::Account, DbError};
+use crate::db::{self, accounts, accounts::Account, accounts::Identity, DbError};
 use crate::hashing::Hasher;
 use crate::instance::ngx::NgxServer;
 use crate::instance::PaperlessAiClient;
@@ -26,7 +26,7 @@ use crate::remote_index::RemoteIndex;
 use crate::removable::{self, ActiveRemovableVolumes, RemovableVolumeCoordinator};
 use crate::scanner;
 use crate::sync::progress::{ProgressSink, SyncProgress};
-use crate::sync::{self, SyncEngine, SyncStatus};
+use crate::sync::{self, SyncEngine, SyncStatus, SIGN_OUT_WAIT};
 use crate::update::{self, UpdateError};
 use crate::watched_folders;
 use crate::watched_folders::availability::{self, ChangeListener, FolderAvailability};
@@ -39,6 +39,7 @@ use sqlx::SqlitePool;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tauri::async_runtime::spawn;
 
 /// Something changed in an Account that the window or the tray may show.
@@ -46,7 +47,8 @@ use tauri::async_runtime::spawn;
 pub enum AccountEvent {
     Status(SyncStatus),
     Progress(SyncProgress),
-    /// A Watched Folder became available or unavailable, or moved to another drive letter.
+    /// A Watched Folder became available or unavailable, or moved to another drive letter, or a scan
+    /// changed its Local Files.
     WatchedFoldersChanged,
     /// The Account can read its credentials; sent before each run of the queue runner. The keyring
     /// may have been locked before ([`Accounts::credentials_found`]).
@@ -163,16 +165,21 @@ impl AccountRuntime {
 
     /// Ends everything that works for this Account and closes its database, so its file can be
     /// deleted. Nothing is sent to its Instance any more; a Local File whose upload is running gets
-    /// [`sync::engine::SIGN_OUT_WAIT`] to finish. For good: the Account needs a new runtime to
+    /// [`SIGN_OUT_WAIT`] to finish. For good: the Account needs a new runtime to
     /// synchronize again.
     pub async fn stop(&self) {
-        logging::for_account(self.id, self.end_work()).await;
+        self.stop_within(SIGN_OUT_WAIT).await;
     }
 
-    async fn end_work(&self) {
+    /// [`Self::stop`], but running uploads get only `wait` to finish.
+    async fn stop_within(&self, wait: Duration) {
+        logging::for_account(self.id, self.end_work(wait)).await;
+    }
+
+    async fn end_work(&self, wait: Duration) {
         // Hashing and scanning end early; only uploads are worth waiting for.
         self.cancellations.cancel_all();
-        let _no_new_run = self.engine.stop_run().await;
+        let _no_new_run = self.engine.stop_run_within(wait).await;
         // Before the tasks end: one that is ended while it takes a connection drops it without waiting
         // until SQLite has closed the file.
         self.pool.close().await;
@@ -214,7 +221,7 @@ impl AccountRuntime {
                 self.scans.clone(),
                 self.availability.clone(),
                 self.volumes.clone(),
-                on_change,
+                on_change.clone(),
             )));
         // Queued Synchronization: works through the pending Local Files while signed in.
         let events = shared.events.clone();
@@ -249,6 +256,7 @@ impl AccountRuntime {
             self.pool.clone(),
             self.scans.clone(),
             self.cancellations.clone(),
+            on_change,
         ));
     }
 
@@ -351,6 +359,11 @@ struct Entry {
     runtime: Option<AccountRuntime>,
     /// Whether the keyring held its credentials when it was last read.
     signed_in: bool,
+    /// Its credentials are being removed, so they do not keep a shared API Key in use.
+    signing_out: bool,
+    /// Held while the Account is signed in again, signed out or removed. That can take long (running
+    /// uploads, an Instance that does not answer) and must not hold up the other Accounts.
+    busy: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The Account of a sign-in, with its credentials saved.
@@ -385,8 +398,9 @@ pub struct Accounts {
     /// The id of the current Account: the one signed in last, or at start the first one that is
     /// signed in.
     current: Arc<Mutex<Option<i64>>>,
-    /// Held while an Account is added, signed in, signed out or removed, so two sign-ins do not add it twice,
-    /// and while the keyring is read, so an older answer does not undo such a change.
+    /// Held while the Account list or the keyring changes, so two sign-ins do not add an Account twice,
+    /// and while the keyring is read, so an older answer does not undo such a change. Never held while
+    /// waiting for uploads or an Instance; an Account's `busy` is taken before it, never after.
     changing: Arc<tokio::sync::Mutex<()>>,
     /// The sign-in that waits for the user's answer; at most one.
     held: Arc<Mutex<Option<HeldSignIn>>>,
@@ -550,9 +564,8 @@ impl Accounts {
             return self.complete_sign_in(credentials, refresh).await;
         }
         log::info!("Account {id}: another user signed in; nothing is changed");
-        let existing = lock(&self.entries)
-            .iter()
-            .find(|entry| entry.account.identity() == credentials.identity())
+        let existing = self
+            .find(credentials.identity())
             .map(|entry| Box::new(AccountSummary::from(&entry.account)));
         let display_name = credentials.display_name.clone().unwrap_or_default();
         let refresh = match refresh {
@@ -610,7 +623,8 @@ impl Accounts {
 
     /// Before the app exits: like [`Self::decline_other_user`], but waits for the Instance, at most
     /// [`account::SIGN_OUT_TIMEOUT`]. The held API Key is only in memory, so nobody could revoke it
-    /// from here later.
+    /// from here later. Also right before an update installs: on Windows the installer ends the app
+    /// without its exit event.
     pub async fn decline_before_exit(&self) {
         let decline = async {
             if let Some(client) = self.take_unwanted_key().await {
@@ -662,13 +676,10 @@ impl Accounts {
     /// again, also after an error.
     pub async fn sign_out(&self, id: i64) -> Result<(), CredentialError> {
         // A sign-in meanwhile would save credentials that this then removes.
-        let _changing = self.changing.lock().await;
-        let Some(entry) = self.entry(id) else {
+        let Some((_account, entry)) = self.lock_account(id).await else {
             return Ok(());
         };
-        let result = self.remove_credentials(&entry).await;
-        self.refresh().await;
-        result
+        self.remove_credentials(&entry).await
     }
 
     /// Removes the Account `id`: signs it out as [`Self::sign_out`] does, then forgets it with its
@@ -679,15 +690,13 @@ impl Accounts {
     /// be deleted, or is not because the app ends here, goes at the next start
     /// ([`db::delete_unlisted_accounts`]).
     pub async fn remove(&self, id: i64) -> Result<(), ChangeError> {
-        let _changing = self.changing.lock().await;
-        let Some(entry) = self.entry(id) else {
+        let Some((_account, entry)) = self.lock_account(id).await else {
             return Ok(());
         };
-        let result = self.forget(&entry).await;
-        self.refresh().await;
-        result?;
+        self.forget(&entry).await?;
         if let Some(runtime) = entry.runtime {
-            runtime.stop().await;
+            // Signing out has waited for the running uploads already.
+            runtime.stop_within(Duration::ZERO).await;
         }
         let database = db::account_database_path(&self.shared.data_dir, id);
         if let Err(error) = db::delete_files(&database) {
@@ -697,40 +706,71 @@ impl Accounts {
         Ok(())
     }
 
-    /// Removes the credentials of `entry` and its place in the Account list.
+    /// Waits until nothing else signs the Account `id` in or out or removes it, and keeps it so until
+    /// the guard is dropped. `None` when there is no such Account (any more). Never called while
+    /// `changing` is held.
+    async fn lock_account(&self, id: i64) -> Option<(tokio::sync::OwnedMutexGuard<()>, Entry)> {
+        let guard = self.entry(id)?.busy.lock_owned().await;
+        Some((guard, self.entry(id)?))
+    }
+
+    /// Removes the credentials of `entry` and its place in the Account list. The caller holds the
+    /// Account ([`Self::lock_account`]).
     async fn forget(&self, entry: &Entry) -> Result<(), ChangeError> {
         let id = entry.account.id;
         self.remove_credentials(entry).await?;
+        let _changing = self.changing.lock().await;
         accounts::delete(&self.shared.app_pool, id).await?;
         // From here on no command finds the Account.
         lock(&self.entries).retain(|other| other.account.id != id);
+        self.refresh().await;
         Ok(())
     }
 
     /// Stops the running Synchronization of `entry`, revokes its API Key where possible and removes
     /// its credentials. A key that another Account uses, too, stays valid: the user can paste the same
-    /// one for two addresses of an Instance. The caller holds `changing`.
+    /// one for two addresses of an Instance. The caller holds the Account ([`Self::lock_account`]).
     async fn remove_credentials(&self, entry: &Entry) -> Result<(), CredentialError> {
+        logging::for_account(entry.account.id, async {
+            let change = self.revoke_and_delete(entry);
+            match &entry.runtime {
+                Some(runtime) => runtime.engine.change_credentials(change).await,
+                None => change.await,
+            }
+        })
+        .await
+    }
+
+    /// The part of [`Self::remove_credentials`] once nothing runs any more. `changing` is free while
+    /// the Instance is asked.
+    async fn revoke_and_delete(&self, entry: &Entry) -> Result<(), CredentialError> {
         let id = entry.account.id;
-        let stored = on_keyring(&self.shared.credentials, move |store| store.load(id)).await;
-        let revoke = match stored {
-            Ok(Some(stored)) => !self.is_in_use(&stored, Some(id)).await,
-            _ => false,
-        };
-        let result = match &entry.runtime {
-            Some(runtime) => {
-                let sign_out = runtime.session.sign_out(revoke);
-                logging::for_account(id, runtime.engine.change_credentials(sign_out)).await
-            }
-            None => {
-                let sign_out = instance_session::sign_out(&self.shared.credentials, id, revoke);
-                logging::for_account(id, sign_out).await
+        let unused = {
+            let _changing = self.changing.lock().await;
+            // First, so of two Accounts that share a key and sign out together the second revokes it.
+            self.update_entry(id, |entry| entry.signing_out = true);
+            match on_keyring(&self.shared.credentials, move |store| store.load(id)).await {
+                Ok(Some(stored)) if !self.is_in_use(&stored, Some(id)).await => Some(stored),
+                _ => None,
             }
         };
-        if result.is_ok() {
-            // Also when the keyring cannot be read any more.
-            self.update_entry(id, |entry| entry.signed_in = false);
+        if let Some(stored) = unused {
+            instance_session::revoke(&stored).await;
         }
+        let _changing = self.changing.lock().await;
+        // Revoked above, so only the keyring entry goes.
+        let result = match &entry.runtime {
+            Some(runtime) => runtime.session.sign_out(false).await,
+            None => instance_session::sign_out(&self.shared.credentials, id, false).await,
+        };
+        self.update_entry(id, |entry| {
+            entry.signing_out = false;
+            if result.is_ok() {
+                // Also when the keyring cannot be read any more.
+                entry.signed_in = false;
+            }
+        });
+        self.refresh().await;
         result
     }
 
@@ -846,8 +886,7 @@ impl Accounts {
 
     /// Before an update installs: pauses every Account at once and waits for running uploads. Also
     /// when one fails, it returns only after the others, so none pauses after
-    /// [`Self::abandon_update`]. Then a held sign-in is declined: on Windows the installer ends the
-    /// app without its exit event.
+    /// [`Self::abandon_update`]. A held sign-in stays, since the download can still fail.
     pub async fn prepare_update(&self) -> Result<(), UpdateError> {
         let mut preparing = tokio::task::JoinSet::new();
         for runtime in self.runtimes() {
@@ -858,9 +897,6 @@ impl Accounts {
         let mut result = Ok(());
         while let Some(prepared) = preparing.join_next().await {
             result = result.and(prepared.expect("preparing an update does not panic"));
-        }
-        if result.is_ok() {
-            self.decline_before_exit().await;
         }
         result
     }
@@ -881,65 +917,94 @@ impl Accounts {
     /// The Account of a sign-in, with `credentials` saved: the existing one, or a new entry in the
     /// Account list with an empty database. It becomes the current Account.
     async fn open_for_sign_in(&self, credentials: &StoredAccount) -> Result<Opened, ChangeError> {
+        loop {
+            if let Some(known) = self.find(credentials.identity()) {
+                // Gone when it was removed while this waited: then the sign-in adds it anew.
+                if let Some((_account, entry)) = self.lock_account(known.account.id).await {
+                    return self.reopen(entry, credentials).await;
+                }
+                continue;
+            }
+            let _changing = self.changing.lock().await;
+            // Another sign-in may have added it while this waited.
+            if self.find(credentials.identity()).is_none() {
+                return self.open_new(credentials).await;
+            }
+        }
+    }
+
+    /// Adds the Account of `credentials`. The caller holds `changing`.
+    async fn open_new(&self, credentials: &StoredAccount) -> Result<Opened, ChangeError> {
         let display_name = credentials.display_name.as_deref().unwrap_or_default();
-        let _changing = self.changing.lock().await;
-        let known = lock(&self.entries)
-            .iter()
-            .find(|entry| entry.account.identity() == credentials.identity())
-            .cloned();
-        let added = known.is_none();
-        let (entry, replaced) = match known {
-            Some(mut entry) => {
-                if entry.account.display_name != display_name {
-                    accounts::set_display_name(
-                        &self.shared.app_pool,
-                        entry.account.id,
-                        display_name,
-                    )
-                    .await?;
-                    entry.account.display_name = display_name.to_owned();
-                }
-                let id = entry.account.id;
-                let replaced = match &entry.runtime {
-                    // A run that still works with the old credentials stops first.
-                    Some(runtime) => {
-                        let replacing = runtime.engine.change_credentials(async {
-                            let replaced = self.replace_credentials(id, credentials).await?;
-                            runtime.start_due.store(false, Ordering::SeqCst);
-                            Ok::<_, ChangeError>(replaced)
-                        });
-                        logging::for_account(id, replacing).await?
-                    }
-                    None => self.replace_credentials(id, credentials).await?,
-                };
-                if entry.runtime.is_none() {
-                    entry = start(entry.account, &self.shared).await;
-                }
-                (entry, replaced)
-            }
-            None => {
-                let (account, replaced) = self.insert(credentials, display_name).await?;
-                (start(account, &self.shared).await, replaced)
-            }
-        };
+        let (account, replaced) = self.insert(credentials, display_name).await?;
         let entry = Entry {
             signed_in: true,
-            ..entry
+            ..start(account, &self.shared).await
         };
-        let mut entries = lock(&self.entries);
-        match entries
-            .iter_mut()
-            .find(|other| other.account.id == entry.account.id)
-        {
-            Some(other) => *other = entry.clone(),
-            None => entries.push(entry.clone()),
-        }
-        drop(entries);
+        lock(&self.entries).push(entry.clone());
         *lock(&self.current) = Some(entry.account.id);
         Ok(Opened {
             account: AccountSummary::from(&entry.account),
             runtime: entry.runtime,
-            added,
+            added: true,
+            replaced,
+        })
+    }
+
+    /// Saves new `credentials` for the known Account `entry`; a run that still works with the old ones
+    /// stops first. The caller holds the Account ([`Self::lock_account`]).
+    async fn reopen(
+        &self,
+        entry: Entry,
+        credentials: &StoredAccount,
+    ) -> Result<Opened, ChangeError> {
+        logging::for_account(entry.account.id, async {
+            let change = self.save_for_known(&entry, credentials);
+            match &entry.runtime {
+                Some(runtime) => runtime.engine.change_credentials(change).await,
+                None => change.await,
+            }
+        })
+        .await
+    }
+
+    /// The part of [`Self::reopen`] once nothing runs any more. Changes only its own fields of the
+    /// entry: the Account may have been renamed since `entry` was read.
+    async fn save_for_known(
+        &self,
+        entry: &Entry,
+        credentials: &StoredAccount,
+    ) -> Result<Opened, ChangeError> {
+        let id = entry.account.id;
+        let display_name = credentials.display_name.as_deref().unwrap_or_default();
+        let _changing = self.changing.lock().await;
+        if entry.account.display_name != display_name {
+            accounts::set_display_name(&self.shared.app_pool, id, display_name).await?;
+            self.update_entry(id, |entry| {
+                entry.account.display_name = display_name.to_owned();
+            });
+        }
+        let replaced = self.replace_credentials(id, credentials).await?;
+        let mut account = entry.account.clone();
+        if let Some(current) = self.entry(id) {
+            account = current.account;
+        }
+        let runtime = match &entry.runtime {
+            Some(runtime) => {
+                runtime.start_due.store(false, Ordering::SeqCst);
+                Some(runtime.clone())
+            }
+            None => start(account.clone(), &self.shared).await.runtime,
+        };
+        self.update_entry(id, |entry| {
+            entry.runtime = runtime.clone();
+            entry.signed_in = true;
+        });
+        *lock(&self.current) = Some(id);
+        Ok(Opened {
+            account: AccountSummary::from(&account),
+            runtime,
+            added: false,
             replaced,
         })
     }
@@ -993,12 +1058,12 @@ impl Accounts {
     }
 
     /// Whether the keyring holds the API Key or API Token of `credentials` for any Account other than
-    /// `except`.
+    /// `except` that is not being signed out.
     async fn is_in_use(&self, credentials: &StoredAccount, except: Option<i64>) -> bool {
         let ids: Vec<i64> = lock(&self.entries)
             .iter()
+            .filter(|entry| !entry.signing_out && Some(entry.account.id) != except)
             .map(|entry| entry.account.id)
-            .filter(|id| Some(*id) != except)
             .collect();
         let credential = credentials.credential.clone();
         on_keyring(&self.shared.credentials, move |store| {
@@ -1069,6 +1134,13 @@ impl Accounts {
             .cloned()
     }
 
+    fn find(&self, identity: Identity<'_>) -> Option<Entry> {
+        lock(&self.entries)
+            .iter()
+            .find(|entry| entry.account.identity() == identity)
+            .cloned()
+    }
+
     fn signed_in_runtimes(&self) -> Vec<AccountRuntime> {
         lock(&self.entries)
             .iter()
@@ -1102,6 +1174,8 @@ async fn start(account: Account, shared: &Shared) -> Entry {
         account,
         runtime,
         signed_in: false,
+        signing_out: false,
+        busy: Arc::default(),
     }
 }
 
@@ -1125,7 +1199,6 @@ mod tests {
     use crate::instance::{FakeInstance, InstanceKind};
     use crate::instance_session::HttpConnector;
     use std::path::Path;
-    use std::time::Duration;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2020,8 +2093,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_key_is_revoked_when_another_sign_in_an_update_or_the_exit_ends_the_question() {
-        for ended_by in ["sign-in", "update", "exit"] {
+    async fn a_held_key_is_revoked_when_another_sign_in_or_the_exit_ends_the_question() {
+        for ended_by in ["sign-in", "exit"] {
             let server = revoking_server().await;
             let app = App::new();
             let accounts = app.start().await;
@@ -2034,7 +2107,6 @@ mod tests {
                 "sign-in" => {
                     app.sign_in(&accounts, "3").await;
                 }
-                "update" => accounts.prepare_update().await.unwrap(),
                 _ => {
                     accounts.decline_before_exit().await;
                     let requests = server.received_requests().await.unwrap();
@@ -2049,6 +2121,141 @@ mod tests {
             );
             quit(accounts).await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_sign_in_survives_an_update_that_does_not_install() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        let fake = FakeInstance::builtin();
+        accounts
+            .sign_in_again(1, credentials("2"), signed_in_with(&fake, true))
+            .await;
+        accounts.prepare_update().await.unwrap();
+        accounts.abandon_update().await.unwrap();
+        assert!(matches!(
+            accounts.accept_other_user().await,
+            SignInOutcome::SignedIn { added: true, .. }
+        ));
+        quit(accounts).await;
+    }
+
+    /// One Account that waits for an upload while it is signed out or removed does not hold up the
+    /// others, nor the list.
+    #[tokio::test]
+    async fn ending_one_account_does_not_hold_up_the_others() {
+        for remove in [true, false] {
+            let app = App::new();
+            let accounts = app.start().await;
+            app.sign_in(&accounts, "1").await;
+            app.sign_in(&accounts, "2").await;
+            let upload = accounts.get(1).unwrap().engine.track_file();
+            let ending = tokio::spawn({
+                let accounts = accounts.clone();
+                async move {
+                    match remove {
+                        true => accounts.remove(1).await.unwrap(),
+                        false => accounts.sign_out(1).await.unwrap(),
+                    }
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                accounts.rename(2, "Company").await.unwrap().unwrap();
+                accounts.rename(1, "Private").await.unwrap().unwrap();
+                assert_eq!(accounts.list().await.len(), 2);
+                accounts.sign_out(2).await.unwrap();
+                app.sign_in(&accounts, "2").await;
+                app.sign_in(&accounts, "3").await;
+            })
+            .await
+            .expect("the others go on");
+            assert!(!ending.is_finished(), "the upload is still running");
+            drop(upload);
+            ending.await.unwrap();
+
+            let names: Vec<_> = accounts
+                .list()
+                .await
+                .into_iter()
+                .map(|e| e.account.name)
+                .collect();
+            let expected: &[&str] = match remove {
+                true => &["Company", "User 3"],
+                false => &["Private", "Company", "User 3"],
+            };
+            assert_eq!(names, expected);
+            quit(accounts).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_during_the_removal_of_its_account_adds_it_anew() {
+        let app = App::new();
+        let accounts = app.start().await;
+        app.sign_in(&accounts, "1").await;
+        let upload = accounts.get(1).unwrap().engine.track_file();
+        let removing = tokio::spawn({
+            let accounts = accounts.clone();
+            async move { accounts.remove(1).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let signing_in = tokio::spawn({
+            let accounts = accounts.clone();
+            async move { sign_in_revoking(&accounts, true).await.0 }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!signing_in.is_finished(), "waits for the removal");
+        drop(upload);
+        removing.await.unwrap().unwrap();
+        assert_eq!(
+            signing_in.await.unwrap(),
+            SignInOutcome::SignedIn {
+                account: summary(2, "1"),
+                added: true
+            }
+        );
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
+        assert!(app.store.raw(1).is_none());
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn two_sign_ins_of_a_new_user_add_one_account() {
+        let app = App::new();
+        let accounts = app.start().await;
+        let (first, second) =
+            tokio::join!(app.sign_in(&accounts, "1"), app.sign_in(&accounts, "1"));
+        let added = [first, second]
+            .iter()
+            .filter(|outcome| matches!(outcome, SignInOutcome::SignedIn { added: true, .. }))
+            .count();
+        assert_eq!(added, 1);
+        assert_eq!(accounts.states().await, [AccountState::SignedIn]);
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn a_shared_key_is_revoked_once_when_both_accounts_sign_out_together() {
+        let server = revoking_server().await;
+        let app = App::new();
+        let accounts = app.start().await;
+        let fake = FakeInstance::builtin();
+        for user_id in ["1", "2"] {
+            accounts
+                .complete_sign_in(
+                    at(&server, user_id, "pai_shared"),
+                    signed_in_with(&fake, false),
+                )
+                .await;
+        }
+        let (first, second) = tokio::join!(accounts.sign_out(1), accounts.sign_out(2));
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(revoked_keys(&server).await, ["pai_shared"]);
+        quit(accounts).await;
     }
 
     #[tokio::test]

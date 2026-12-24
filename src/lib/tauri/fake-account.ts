@@ -258,6 +258,16 @@ export class FakeAccount implements AccountPorts {
     const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
     if (!folder || folder.available === available) return;
     folder.available = available;
+    this.#foldersChanged();
+  }
+
+  /** Test and demo hook: a scan forgot the Local Files behind these Failed Synchronizations. */
+  forgetFailedSynchronizations(ids: number[]): void {
+    this.state.failedSynchronizations = this.state.failedSynchronizations.filter((item) => !ids.includes(item.id));
+    this.#foldersChanged();
+  }
+
+  #foldersChanged(): void {
     for (const listener of this.#folderListeners) listener();
   }
 

@@ -177,12 +177,17 @@ impl SyncEngine {
     /// running files get [`SIGN_OUT_WAIT`] to finish. No run starts until the returned guard is
     /// dropped.
     pub async fn stop_run(&self) -> SigningOut {
+        self.stop_run_within(SIGN_OUT_WAIT).await
+    }
+
+    /// Like [`Self::stop_run`], with a caller-chosen wait.
+    pub async fn stop_run_within(&self, wait: Duration) -> SigningOut {
         let stopping = self.control.begin_sign_out();
-        if !self.control.wait_until_idle(SIGN_OUT_WAIT).await {
+        if !self.control.wait_until_idle(wait).await {
             log::warn!(
                 "stopping Synchronization: {} Local File(s) still running after {} s",
                 self.control.running_files(),
-                SIGN_OUT_WAIT.as_secs()
+                wait.as_secs()
             );
         }
         stopping

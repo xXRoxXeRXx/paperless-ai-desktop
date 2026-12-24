@@ -1,4 +1,4 @@
-import type { FailedSynchronization, ProblemsPort, SyncPort } from "../tauri/desktop-adapter";
+import type { FailedSynchronization, ProblemsPort, SyncPort, WatchedFoldersPort } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 
 /** What went wrong in the Problems view itself. */
@@ -9,15 +9,17 @@ export type ProblemsError =
   | { kind: "revealFailed"; fileName: string; message: string };
 
 /** The desktop adapter ports ProblemsController uses. */
-export type ProblemsControllerPorts = ProblemsPort & Pick<SyncPort, "onSyncStatusChanged" | "onSyncProgress">;
+export type ProblemsControllerPorts = ProblemsPort &
+  Pick<SyncPort, "onSyncStatusChanged" | "onSyncProgress"> &
+  Pick<WatchedFoldersPort, "onWatchedFoldersChanged">;
 
 /** How long to wait during a run before reading the list again: many files can finish in a second. */
 export const PROGRESS_RELOAD_MS = 2000;
 
 /**
  * The Problems view: the Failed Synchronizations, retrying one or all, and showing a Local File
- * in the file manager. Reloads whenever the overall Synchronization state changes and now and then
- * during a run, so new failures show up.
+ * in the file manager. Reloads whenever the overall Synchronization state changes, now and then
+ * during a run, and after a scan changed Local Files, so new failures show up and gone ones do not stay.
  */
 export class ProblemsController {
   items = $state<FailedSynchronization[]>([]);
@@ -53,13 +55,14 @@ export class ProblemsController {
   }
 
   /**
-   * Reloads on each change of the overall state, and during a run at most every
-   * `PROGRESS_RELOAD_MS`. Returns a function that stops it.
+   * Reloads on each change of the overall state or of the Watched Folders, and during a run at most
+   * every `PROGRESS_RELOAD_MS`. Returns a function that stops it.
    */
   watch(): () => void {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const stop = subscribeAll([
       this.#adapter.onSyncStatusChanged(() => void this.load()),
+      this.#adapter.onWatchedFoldersChanged(() => void this.load()),
       this.#adapter.onSyncProgress(() => {
         timer ??= setTimeout(() => {
           timer = null;

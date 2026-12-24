@@ -121,6 +121,19 @@ describe("ProblemsController", () => {
   });
 });
 
+describe("ProblemsController after a scan", () => {
+  it("drops the files the scan forgot, although the overall state stays the same", async () => {
+    const fake = demo();
+    const controller = new ProblemsController(fake);
+    onTestFinished(controller.watch());
+    await controller.load();
+    const [gone, ...left] = controller.items.map((item) => item.id);
+    fake.forgetFailedSynchronizations([gone]);
+    await tick();
+    expect(controller.items.map((item) => item.id)).toEqual(left);
+  });
+});
+
 describe("helpers", () => {
   it("joins the sub-folder of a file to its Watched Folder", () => {
     const item = DEMO_FAILED_SYNCHRONIZATIONS[0];

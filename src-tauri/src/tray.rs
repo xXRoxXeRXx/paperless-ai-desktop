@@ -480,8 +480,17 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut TrayInput)) {
     apply(app);
 }
 
-/// Shows the current state in the current language.
+/// Shows the current state in the current language. Always on the main thread, and the state is read
+/// there: calls from several threads run one after the other, so the last one shows the newest state.
+/// (A lock instead could deadlock, since the setters of the menu items wait for the main thread.)
 fn apply(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || apply_now(&handle)) {
+        log::warn!("the tray cannot be updated: {error}");
+    }
+}
+
+fn apply_now(app: &AppHandle) {
     let Some(tray) = app.try_state::<Tray>() else {
         return;
     };

@@ -197,6 +197,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   signInWithApiToken: true,
   acceptOtherUser: true,
   declineOtherUser: true,
+  onOtherUserDeclined: true,
   signOut: true,
   removeAccount: true,
   renameAccount: true,
@@ -622,6 +623,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#current.recordFailedSynchronizations(items);
   }
 
+  forgetFailedSynchronizations(ids: number[]): void {
+    this.#current.forgetFailedSynchronizations(ids);
+  }
+
   setFolderCounts(id: number, counts: StateCounts): void {
     this.#current.setFolderCounts(id, counts);
   }
@@ -714,6 +719,13 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#held = null;
   }
 
+  readonly #declinedListeners = new Set<() => void>();
+
+  async onOtherUserDeclined(handler: () => void): Promise<() => void> {
+    this.#declinedListeners.add(handler);
+    return () => this.#declinedListeners.delete(handler);
+  }
+
   /** The sign-in of another user than the one expected, until the user decides. */
   #held: (() => SignInOutcome) | null = null;
 
@@ -768,7 +780,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       this.#resumeAfterUpdate.push(entry);
       await entry.pauseSync();
     }
-    this.#held = null;
   }
 
   /** Plays a download of 3 chunks of 1 MB, then installs. */
@@ -782,6 +793,8 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       if (this.state.updateInstallFails && index === 1) throw new Error("signature mismatch");
     }
     onEvent({ kind: "finished" });
+    this.#held = null;
+    for (const listener of this.#declinedListeners) listener();
     await this.delay();
     this.state.updateSteps.push("installed");
   }

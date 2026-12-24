@@ -1,4 +1,5 @@
 import type { Account, AccountPort, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import { subscribeAll } from "../tauri/subscriptions";
 import type { ConnectedInstance } from "./connect-controller.svelte";
 
 /** A finished sign-in; `unavailable` when the Account's database cannot be opened. */
@@ -68,6 +69,7 @@ export type SignInControllerPorts = Pick<
   | "signInWithApiToken"
   | "acceptOtherUser"
   | "declineOtherUser"
+  | "onOtherUserDeclined"
 >;
 
 /**
@@ -102,6 +104,14 @@ export class SignInController {
   constructor(adapter: SignInControllerPorts, onSignedIn: (status: SignedIn) => void = () => {}) {
     this.#adapter = adapter;
     this.#onSignedIn = onSignedIn;
+  }
+
+  /**
+   * Closes the question about another user when the backend declined them, because an update
+   * installs. Returns the function that stops listening.
+   */
+  watchDeclined(): () => void {
+    return subscribeAll([this.#adapter.onOtherUserDeclined(() => (this.otherUser = null))]);
   }
 
   /** Prefills the device name with `Paperless-AI Desktop (<host name>)`. */

@@ -108,6 +108,7 @@ pub fn run() {
             commands::open_repository,
             commands::open_log_folder,
             commands::prepare_update,
+            commands::before_update_install,
             commands::abandon_update,
             commands::list_failed_synchronizations,
             commands::retry_failed_synchronizations,
@@ -151,7 +152,8 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
         AccountEvent::Progress(progress) => {
             tray::on_progress(app, id, progress);
         }
-        AccountEvent::WatchedFoldersChanged => {}
+        // A scan may have forgotten Failed Synchronizations.
+        AccountEvent::WatchedFoldersChanged => tray::refresh_failed(app, id),
     }
     if let Some((name, payload)) = window_events::window_event(id, &event) {
         let _ = app.emit(name, payload);

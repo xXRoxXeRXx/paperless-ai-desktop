@@ -31,6 +31,10 @@ pub struct AppDatabase(pub SqlitePool);
 /// did not give out at start can be read now, or an Account was renamed, signed out or removed.
 pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
 
+/// The frontend event that tells the window that the sign-in held since `otherUser` is gone without
+/// the user's answer, so it closes the question.
+pub const OTHER_USER_DECLINED: &str = "other-user-declined";
+
 /// The Account a command names. An unknown id is an error, never a fallback to another Account.
 fn account(app: &AppHandle, id: i64) -> Result<AccountRuntime, String> {
     app.state::<Accounts>()
@@ -235,6 +239,16 @@ pub async fn prepare_update(app: AppHandle) -> Result<(), String> {
         .prepare_update()
         .await
         .map_err(|error| error.to_string())
+}
+
+/// The update is downloaded and installs next, which may end the app at once: declines a held sign-in
+/// and waits for the Instance to revoke its API Key.
+#[tauri::command]
+pub async fn before_update_install(app: AppHandle) {
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts.decline_before_exit().await;
+    // The install can still fail; then nothing is left to answer the question with.
+    let _ = app.emit(OTHER_USER_DECLINED, ());
 }
 
 /// The update did not install: resumes the Accounts `prepare_update` paused.

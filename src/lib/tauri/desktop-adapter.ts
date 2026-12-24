@@ -355,6 +355,11 @@ export interface AccountPort {
   /** After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort). */
   declineOtherUser(): Promise<void>;
   /**
+   * Calls `handler` when the backend declined the user of `otherUser` on its own, because an update
+   * installs. Resolves to a function that stops it.
+   */
+  onOtherUserDeclined(handler: () => void): Promise<() => void>;
+  /**
    * Signs the Account `accountId` out: revokes its API Key (best effort, works offline) and removes
    * it from the keyring.
    */
@@ -398,7 +403,8 @@ export interface WatchedFoldersPort {
   removeWatchedFolder(id: number): Promise<void>;
   /**
    * Calls `handler` whenever the backend changed a Watched Folder on its own (it became available
-   * or not available, or moved to another drive letter). Resolves to a function that stops it.
+   * or not available, or moved to another drive letter) or a scan changed its Local Files. Resolves
+   * to a function that stops it.
    */
   onWatchedFoldersChanged(handler: () => void): Promise<() => void>;
   /**
@@ -441,7 +447,10 @@ export interface UpdatesPort {
    * five minutes). Remembers whether it ran, so the restarted app resumes it.
    */
   prepareUpdate(): Promise<void>;
-  /** Downloads and installs the update found by the last `checkForUpdate`. */
+  /**
+   * Downloads and installs the update found by the last `checkForUpdate`. Once it is downloaded, the
+   * backend declines an open `otherUser`, since the install may end the app.
+   */
   installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void>;
   /** The update did not install: resumes Synchronization if `prepareUpdate` paused it. */
   abandonUpdate(): Promise<void>;
@@ -554,6 +563,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<void>("decline_other_user");
   }
 
+  onOtherUserDeclined(handler: () => void): Promise<() => void> {
+    return listen("other-user-declined", () => handler());
+  }
+
   openRepository(): Promise<void> {
     return invoke<void>("open_repository");
   }
@@ -576,12 +589,15 @@ export class TauriDesktopAdapter implements DesktopAdapter {
   }
 
   async installUpdate(onEvent: (event: UpdateDownloadEvent) => void): Promise<void> {
-    if (!this.#pendingUpdate) throw new Error("no update to install: check for updates first");
-    await this.#pendingUpdate.downloadAndInstall((event) => {
+    const update = this.#pendingUpdate;
+    if (!update) throw new Error("no update to install: check for updates first");
+    await update.download((event) => {
       if (event.event === "Started") onEvent({ kind: "started", contentLength: event.data.contentLength ?? null });
       else if (event.event === "Progress") onEvent({ kind: "progress", chunkLength: event.data.chunkLength });
       else onEvent({ kind: "finished" });
     });
+    await invoke<void>("before_update_install");
+    await update.install();
   }
 
   abandonUpdate(): Promise<void> {

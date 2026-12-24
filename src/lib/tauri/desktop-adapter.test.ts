@@ -275,6 +275,15 @@ describe("TauriDesktopAdapter", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
+  it("listens for the backend's other-user-declined event", async () => {
+    tauri.listen.mockResolvedValue(vi.fn());
+    const handler = vi.fn();
+    await new TauriDesktopAdapter().onOtherUserDeclined(handler);
+    expect(tauri.listen).toHaveBeenCalledWith("other-user-declined", expect.any(Function));
+    tauri.listen.mock.calls[0][1]({ event: "other-user-declined", id: 1, payload: null });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it("reads the sync status and listens for the sync-status event", async () => {
     const adapter = new TauriDesktopAdapter().forAccount(4);
     tauri.invoke.mockResolvedValue("offline");
@@ -312,17 +321,22 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.installUpdate(() => {})).rejects.toThrow("check for updates first");
 
     const close = vi.fn().mockResolvedValue(undefined);
-    const downloadAndInstall = vi.fn(async (onEvent: (event: unknown) => void) => {
+    const steps: string[] = [];
+    const download = vi.fn(async (onEvent: (event: unknown) => void) => {
       onEvent({ event: "Started", data: { contentLength: 10 } });
       onEvent({ event: "Progress", data: { chunkLength: 10 } });
       onEvent({ event: "Finished" });
+      steps.push("download");
     });
-    tauri.check.mockResolvedValueOnce({ version: "0.2.0", body: " Notes \n", date: undefined, downloadAndInstall, close });
+    const install = vi.fn(async () => void steps.push("install"));
+    tauri.invoke.mockImplementation(async (command: string) => void steps.push(command));
+    tauri.check.mockResolvedValueOnce({ version: "0.2.0", body: " Notes \n", date: undefined, download, install, close });
     await expect(adapter.checkForUpdate()).resolves.toEqual({ version: "0.2.0", notes: "Notes", date: null });
 
     const events: unknown[] = [];
     await adapter.installUpdate((event) => events.push(event));
     expect(events).toEqual([{ kind: "started", contentLength: 10 }, { kind: "progress", chunkLength: 10 }, { kind: "finished" }]);
+    expect(steps).toEqual(["download", "before_update_install", "install"]);
 
     tauri.check.mockResolvedValueOnce(null);
     await adapter.checkForUpdate();

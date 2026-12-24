@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Account, DesktopAdapter, SignInOutcome } from "../tauri/desktop-adapter";
 import {
   FAKE_PASSWORD,
@@ -142,6 +142,21 @@ describe("SignInController for an Account the user signs in to again", () => {
       controller.reset();
       expect(decline).toHaveBeenCalledOnce();
     }
+  });
+
+  it("keeps the question when an update cannot be downloaded, and closes it once one installs", async () => {
+    const { fake, controller } = await signInAgain([account(1, "1", "Anna")], "pai_demo_bob");
+    onTestFinished(controller.watchDeclined());
+    fake.state.availableUpdate = { version: "9.9.9", notes: "", date: null };
+    fake.state.updateInstallFails = true;
+    await fake.prepareUpdate();
+    await expect(fake.installUpdate(() => {})).rejects.toThrow();
+    await fake.abandonUpdate();
+    expect(controller.otherUser).not.toBeNull();
+
+    fake.state.updateInstallFails = false;
+    await fake.installUpdate(() => {});
+    expect(controller.otherUser).toBeNull();
   });
 
   it("says why when the other user cannot be added", async () => {

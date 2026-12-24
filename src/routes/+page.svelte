@@ -54,12 +54,14 @@
     });
     const stopThemeWatch = settings.watchSystemTheme();
     const stopAccountWatch = app.watchChanges();
+    const stopDeclinedWatch = signIn.watchDeclined();
     void app.load();
     void signIn.load();
     return () => {
       stopped = true;
       stopThemeWatch();
       stopAccountWatch();
+      stopDeclinedWatch();
       stopUpdates();
     };
   });

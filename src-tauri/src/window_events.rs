@@ -5,8 +5,9 @@ use crate::accounts::AccountEvent;
 use crate::sync::{progress::SYNC_PROGRESS_EVENT, SYNC_STATUS_EVENT};
 use serde_json::{json, Value};
 
-/// A Watched Folder became available or unavailable, or moved to another drive letter: the window
-/// reloads the Watched Folders of that Account.
+/// A Watched Folder became available or unavailable, or moved to another drive letter, or a scan
+/// changed its Local Files: the window reloads the Watched Folders and the Failed Synchronizations of
+/// that Account.
 pub const WATCHED_FOLDERS_CHANGED: &str = "watched-folders-changed";
 
 /// The name and payload of the event the window gets for `event` of the Account `id`; `None` when it
