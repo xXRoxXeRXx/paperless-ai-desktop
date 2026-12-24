@@ -34,7 +34,11 @@ pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 /// Starts the Tauri application.
 pub fn run() {
     tauri::Builder::default()
-        // First, so the other plugins' and the setup's lines reach the log file.
+        // First: a second start ends in here, before it opens the log file or a database.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            on_second_start(app, &args);
+        }))
+        // Before the rest, so the other plugins' and the setup's lines reach the log file.
         .plugin(logging::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -129,6 +133,17 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// The app was started again while it runs. The second copy ends itself; this one
+/// shows its window, unless the login item started the second copy.
+fn on_second_start(app: &tauri::AppHandle, args: &[String]) {
+    let by_system = autostart::is_system_start(args);
+    log::info!("started again while running (by the system: {by_system})");
+    if !by_system {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || tray::show_main_window(&handle));
+    }
 }
 
 /// Shows an Account's event in the tray and tells the window.

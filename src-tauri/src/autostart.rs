@@ -38,10 +38,15 @@ pub fn set_enabled(item: &impl LoginItem, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the login item started the app with these arguments, rather than the user.
+pub fn is_system_start<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    args.iter().any(|arg| arg.as_ref() == HIDDEN_ARGUMENT)
+}
+
 /// Whether this launch keeps the window hidden: started by the login item, and signed in. Without
 /// an Account there is nothing to do in the background, so the window shows.
 pub fn should_start_hidden(args: &[OsString], signed_in: bool) -> bool {
-    signed_in && args.iter().any(|arg| arg == OsStr::new(HIDDEN_ARGUMENT))
+    signed_in && is_system_start(args)
 }
 
 /// Whether the login item is made to follow the setting at start. Only for release builds: a
@@ -151,6 +156,14 @@ mod tests {
             ..FakeLoginItem::default()
         };
         assert!(set_enabled(&item, true).is_err());
+    }
+
+    #[test]
+    fn tells_a_start_by_the_system_from_one_by_the_user() {
+        assert!(is_system_start(&["paperless-ai-desktop", HIDDEN_ARGUMENT]));
+        assert!(!is_system_start(&["paperless-ai-desktop"]));
+        assert!(!is_system_start(&["paperless-ai-desktop", "--hidden-not"]));
+        assert!(!is_system_start::<&str>(&[]));
     }
 
     #[test]

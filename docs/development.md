@@ -27,6 +27,16 @@ The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` 
 - API Keys and API Tokens are in the OS keyring: service `paperless-ai-desktop`, entry `account-<id>`.
 - `paperless-ai-desktop.db` is from builds before several Accounts. Nothing reads or deletes it.
 
+## One running copy
+
+`tauri-plugin-single-instance` ends a second start and shows the window of the running copy. The lock is named after the app identifier, so a build with the same identifier does not start while the installed app runs: it only brings that one to the front. To run a build next to it, with its own data directory, set another identifier: `TAURI_CONFIG='{"identifier":"io.github.xxroxxerxx.paperless-ai-desktop.dev"}'`. The keyring entries are still shared: do not sign in or remove an Account there.
+
+The plugin does not find the running copy in these cases, and a second one starts:
+
+- Linux without a D-Bus session bus.
+- macOS, for a second OS user while another one runs the app: the socket in `/tmp` belongs to the first user.
+- Windows, for the same user in two sessions, such as a local and a Remote Desktop one.
+
 ## Tests
 
 - Do not combine `#[tokio::test(start_paused = true)]` with `db::test_pool()`: the auto-advanced time fires the pool's acquire timeout. Make the period a parameter and test in real time.
