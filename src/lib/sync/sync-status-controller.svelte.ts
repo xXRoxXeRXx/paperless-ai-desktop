@@ -101,7 +101,8 @@ export class SyncStatusController {
         if (this.status === "paused") this.status = "synchronized";
       } else {
         await this.#adapter.pauseSync();
-        this.status = "paused";
+        // A sign-in that became necessary meanwhile stays visible, as in the backend.
+        if (this.status !== "signInRequired" && this.status !== "companionMode") this.status = "paused";
       }
     } catch {
       this.toggleFailed = true;

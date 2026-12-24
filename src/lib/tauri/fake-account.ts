@@ -255,12 +255,17 @@ export class FakeAccount implements AccountPorts {
 
   async pauseSync(): Promise<void> {
     this.state.syncPaused = true;
-    this.setSyncStatus("paused");
+    if (!this.#needsSignIn()) this.setSyncStatus("paused");
   }
 
   async resumeSync(): Promise<void> {
     this.state.syncPaused = false;
-    this.setSyncStatus("synchronized");
+    if (!this.#needsSignIn()) this.setSyncStatus("synchronized");
+  }
+
+  /** Like the backend: pausing and resuming do not hide that the user has to sign in. */
+  #needsSignIn(): boolean {
+    return this.state.syncStatus === "signInRequired" || this.state.syncStatus === "companionMode";
   }
 
   async getSyncStatus(): Promise<SyncStatus> {

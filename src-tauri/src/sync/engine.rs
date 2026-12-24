@@ -100,10 +100,11 @@ impl SyncEngine {
         self.status.get()
     }
 
-    /// Pauses Synchronization: stored first, then the in-memory flag; status becomes `Paused`.
+    /// Pauses Synchronization: stored first, then the in-memory flag. The status becomes `Paused`,
+    /// unless the user has to sign in first ([`SyncStatusBoard::set_paused`]).
     pub async fn pause(&self) -> Result<(), sqlx::Error> {
         self.control.pause(&self.pool).await?;
-        self.status.set(SyncStatus::Paused);
+        self.status.set_paused();
         Ok(())
     }
 
@@ -124,7 +125,7 @@ impl SyncEngine {
     pub async fn prepare_update_within(&self, wait: Duration) -> Result<(), UpdateError> {
         let result = update::prepare(&self.pool, &self.control, wait).await;
         if self.control.is_paused() {
-            self.status.set(SyncStatus::Paused);
+            self.status.set_paused();
         }
         result
     }
@@ -281,6 +282,37 @@ mod tests {
         assert!(!engine.is_paused());
         assert_eq!(engine.status(), SyncStatus::Offline);
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pause_does_not_hide_that_the_user_has_to_sign_in() {
+        for blocked in [SyncStatus::SignInRequired, SyncStatus::CompanionMode] {
+            let pool = db::test_pool().await;
+            let control = SyncControl::load(&pool).await.unwrap();
+            let (listener, seen) = recording_listener();
+            let status = SyncStatusBoard::with_initial(blocked, listener);
+            let engine = SyncEngine::from_parts(pool, control, status);
+
+            engine.pause().await.unwrap();
+            assert!(engine.is_paused());
+            assert_eq!(engine.status(), blocked);
+            engine.resume().await.unwrap();
+            assert!(!engine.is_paused());
+            assert_eq!(engine.status(), blocked);
+
+            engine.prepare_update_within(SHORT).await.unwrap();
+            assert!(engine.is_paused());
+            assert_eq!(engine.status(), blocked);
+            assert!(engine.abandon_update().await.unwrap());
+            assert_eq!(engine.status(), blocked);
+            assert!(seen.lock().unwrap().is_empty());
+
+            // Signed in again, the pause holds and shows.
+            engine.pause().await.unwrap();
+            let changed: Result<(), &str> = engine.change_credentials(async { Ok(()) }).await;
+            changed.unwrap();
+            assert_eq!(engine.status(), SyncStatus::Paused);
+        }
     }
 
     #[tokio::test]
