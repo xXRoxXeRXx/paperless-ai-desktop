@@ -26,7 +26,7 @@
 
 <!-- The Account page: who is signed in where, the Account's own settings, signing out and removing it. -->
 <section aria-label={$_("nav_account")} data-testid="account-details">
-  <div class="rounded-xl border border-border bg-sheet shadow-card">
+  <div class="rounded-xl border border-border bg-sheet">
     <dl class="divide-y divide-border">
       <div class={row}>
         <dt class={term}>{$_("settings_account_name")}</dt>
@@ -46,7 +46,7 @@
       </div>
       <div class={row}>
         <dt class={term}>{$_("settings_account_instance")}</dt>
-        <dd class="{value} truncate font-mono text-[0.83rem]" data-testid="settings-account-instance">
+        <dd class="{value} truncate text-[0.83rem]" data-testid="settings-account-instance">
           {account.instanceUrl}
         </dd>
       </div>
@@ -73,7 +73,7 @@
       {#if account.kind === "paperlessAi"}
         <div class={row}>
           <dt class={term}>{$_("settings_account_version")}</dt>
-          <dd class="{value} font-mono tabular-nums" data-testid="settings-account-version">
+          <dd class="{value} tabular-nums" data-testid="settings-account-version">
             {instance.loaded ? (instance.info?.version ?? $_("settings_about_unknown")) : "…"}
           </dd>
         </div>
@@ -108,7 +108,7 @@
       {/if}
     </div>
   </div>
-  <div class="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-sheet px-4 py-3 shadow-card">
+  <div class="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-sheet px-4 py-3">
     <p class="hint min-w-0 flex-1 basis-64">{$_("remove_account_hint")}</p>
     <RemoveAccountButton {session} />
   </div>

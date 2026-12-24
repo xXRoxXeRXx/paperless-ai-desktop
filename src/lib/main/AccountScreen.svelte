@@ -41,7 +41,7 @@
       {session.account.name}
     </h1>
     {#if session.state === "unavailable"}
-      <p class="truncate pt-0.5 pb-3 font-mono text-[0.8rem] text-muted">{session.account.instanceUrl}</p>
+      <p class="truncate pt-0.5 pb-3 text-[0.8rem] text-muted">{session.account.instanceUrl}</p>
     {:else}
       <nav class="mt-2 -mb-px flex gap-5" aria-label={$_("account_nav_label")}>
         {#each ACCOUNT_PAGES as { page: target, label } (target)}

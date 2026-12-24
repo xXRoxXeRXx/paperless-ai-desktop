@@ -591,7 +591,6 @@
  ],
  "npm": [
   {"name":"@fontsource-variable/geist","version":"5.3.0","license":"OFL-1.1","repository":"https://github.com/fontsource/font-files"},
-  {"name":"@fontsource-variable/geist-mono","version":"5.3.0","license":"OFL-1.1","repository":"https://github.com/fontsource/font-files"},
   {"name":"@formatjs/ecma402-abstract","version":"2.3.6","license":"MIT","repository":"git@github.com:formatjs/formatjs"},
   {"name":"@formatjs/fast-memoize","version":"2.2.7","license":"MIT","repository":"formatjs/formatjs"},
   {"name":"@formatjs/icu-messageformat-parser","version":"2.11.4","license":"MIT","repository":"https://github.com/formatjs/formatjs"},

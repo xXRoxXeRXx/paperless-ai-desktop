@@ -75,7 +75,7 @@
       <p class="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">{$_("folders_empty", { values: { instance } })}</p>
     </div>
   {:else}
-    <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet shadow-card">
+    <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet">
       {#each controller.folders as folder (folder.id)}
         <li class="flex items-start gap-3 p-4" data-testid="watched-folder">
           <div
@@ -93,7 +93,7 @@
           <div class="min-w-0 flex-1">
             <div class="flex min-w-0 items-center gap-2">
               <p
-                class="min-w-0 truncate font-mono text-[0.83rem] font-medium {folder.available ? 'text-fg' : 'text-muted'}"
+                class="min-w-0 truncate text-[0.83rem] font-medium {folder.available ? 'text-fg' : 'text-muted'}"
                 title={folder.path}
                 data-testid="folder-path"
               >
@@ -148,7 +148,7 @@
                   <ul class="mt-2 flex flex-wrap gap-1.5">
                     {#each folder.exclusionPatterns as pattern (pattern)}
                       <li
-                        class="inline-flex items-center gap-1 rounded-md border border-border bg-surface py-0.5 pr-0.5 pl-2 font-mono text-[0.78rem] text-fg"
+                        class="inline-flex items-center gap-1 rounded-md border border-border bg-surface py-0.5 pr-0.5 pl-2 text-[0.78rem] text-fg"
                         data-testid="exclusion-pattern"
                       >
                         {pattern}
@@ -175,7 +175,7 @@
                   <label class="sr-only" for="exclusion-input-{folder.id}">{$_("exclusions_input_label")}</label>
                   <input
                     id="exclusion-input-{folder.id}"
-                    class="input h-9 flex-1 font-mono text-[0.8rem]"
+                    class="input h-9 flex-1 text-[0.8rem]"
                     type="text"
                     placeholder="*.draft.pdf"
                     autocapitalize="off"

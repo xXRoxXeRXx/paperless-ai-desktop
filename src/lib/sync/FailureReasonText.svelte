@@ -12,7 +12,7 @@
 {#if view?.key}
   {$_(view.key)}
   {#if view.detail}
-    <span class="mt-0.5 block font-mono text-[0.75rem] text-muted" data-testid="failure-detail">{view.detail}</span>
+    <span class="mt-0.5 block text-[0.75rem] text-muted" data-testid="failure-detail">{view.detail}</span>
   {/if}
 {:else if view?.text}
   {view.text}

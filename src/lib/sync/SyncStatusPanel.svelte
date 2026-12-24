@@ -76,7 +76,7 @@
 
     {#if view.kind === "synchronizing"}
       {#if view.currentFile}
-        <p class="mt-0.5 truncate font-mono text-[0.8rem] text-fg" title={view.currentFile} data-testid="sync-current-file">
+        <p class="mt-0.5 truncate text-[0.8rem] text-fg" title={view.currentFile} data-testid="sync-current-file">
           {view.currentFile}
         </p>
       {/if}

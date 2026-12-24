@@ -74,7 +74,7 @@
     {/if}
 
     {#if controller.items.length > 0}
-      <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet shadow-card">
+      <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet">
         {#each controller.items as item (item.id)}
           <li class="flex items-start gap-3 p-4" data-testid="failed-synchronization">
             <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-danger-soft text-danger" aria-hidden="true">
@@ -93,7 +93,7 @@
                   {formatFailedAt(item.failedAt, $locale ?? "en")}
                 </time>
               </div>
-              <p class="truncate font-mono text-[0.78rem] text-muted" title={locationOf(item)} data-testid="failed-folder">
+              <p class="truncate text-[0.78rem] text-muted" title={locationOf(item)} data-testid="failed-folder">
                 {locationOf(item)}
               </p>
               <p class="mt-1.5 text-[0.83rem] leading-relaxed break-words text-fg" data-testid="failed-reason">

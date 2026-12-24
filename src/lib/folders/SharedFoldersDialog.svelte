@@ -36,7 +36,7 @@
     <ul class="max-h-[35vh] space-y-2 overflow-y-auto">
       {#each shared as { path, accountName, existingPath }, index (index)}
         <li data-testid="shared-folder">
-          <span class="block font-mono text-[0.8rem] break-all text-fg">{path}</span>
+          <span class="block text-[0.8rem] break-all text-fg">{path}</span>
           <span class="block text-[0.8rem] break-words">
             {path === existingPath
               ? $_("shared_folders_same", { values: { name: accountName } })

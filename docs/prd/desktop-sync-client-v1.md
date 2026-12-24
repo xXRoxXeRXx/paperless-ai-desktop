@@ -62,7 +62,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 
 **Acceptance Criteria:**
 - [ ] All CSS variables from Paperless-AI `src/web/styles.css` are ported: surfaces, text, borders, status colours, shadows, and the accents (iris as default, plus blue, green, orange), each for light and dark.
-- [ ] Geist and Geist Mono variable fonts are bundled (no network font loading).
+- [ ] The Geist variable font is bundled (no network font loading).
 - [ ] Theme setting: System (default), Light, Dark. Accent setting: the accents above. Both persist across restarts.
 - [ ] A small token preview page (dev builds only) shows every surface, text colour and accent.
 

@@ -22,7 +22,7 @@
 
 <Modal role="alertdialog" {busy} {onCancel} describedBy="remove-folder-text" testid="remove-folder-dialog">
   {#snippet title()}{$_("folders_remove_title")}{/snippet}
-  <p class="mt-2 font-mono text-[0.8rem] break-all text-fg">{folder.path}</p>
+  <p class="mt-2 text-[0.8rem] break-all text-fg">{folder.path}</p>
   <p id="remove-folder-text" class="mt-3 text-sm leading-relaxed text-muted">{$_("folders_remove_text", { values: { instance } })}</p>
   {#snippet footer()}
     <!-- Keeping the folder is the safe answer, so it has the focus. -->

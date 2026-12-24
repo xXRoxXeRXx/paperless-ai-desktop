@@ -99,7 +99,7 @@
         >
           {#each setup.sources as { account, folders } (account.id)}
             <label
-              class="flex cursor-pointer items-start gap-3 rounded-xl border bg-sheet p-4 shadow-card transition-colors {setup.sourceId ===
+              class="flex cursor-pointer items-start gap-3 rounded-xl border bg-sheet p-4 transition-colors {setup.sourceId ===
               account.id
                 ? 'border-accent'
                 : 'border-border hover:border-border-strong'}"
@@ -117,7 +117,7 @@
                 <span class="block truncate text-[0.9rem] font-semibold text-fg" title={account.name}>{account.name}</span>
                 <span class="block truncate text-[0.8rem] text-muted" title={account.instanceUrl}>{account.instanceUrl}</span>
                 {#each folders as folder (folder.id)}
-                  <span class="mt-1.5 block font-mono text-[0.78rem] break-all text-fg">
+                  <span class="mt-1.5 block text-[0.78rem] break-all text-fg">
                     {folder.path}
                     {#if folder.exclusionPatterns.length > 0}
                       <span class="block font-sans text-muted">

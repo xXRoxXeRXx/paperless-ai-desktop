@@ -8,7 +8,6 @@
  */
 @import 'tailwindcss';
 @import '@fontsource-variable/geist/wght.css';
-@import '@fontsource-variable/geist-mono/wght.css';
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
@@ -180,9 +179,7 @@
   --color-success-soft: var(--success-soft);
   --color-backdrop: var(--backdrop);
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --shadow-xs: var(--shadow-sm);
-  --shadow-card: var(--shadow);
   --shadow-pop: var(--shadow-lg);
 }
 
@@ -254,7 +251,7 @@
     @apply mt-1.5 text-xs leading-relaxed text-muted;
   }
   .kbd {
-    @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border bg-surface px-1 font-mono text-[10.5px] font-medium text-muted shadow-xs;
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border bg-surface px-1 text-[10.5px] font-medium text-muted shadow-xs;
   }
   /* Buttons, ported from buttonClass() in the web UI's components/ui.tsx (size md). */
   .btn {

@@ -37,11 +37,11 @@
     </div>
   {/if}
 
-  <div class="mt-6 rounded-xl border border-border bg-sheet shadow-card">
+  <div class="mt-6 rounded-xl border border-border bg-sheet">
     <dl class="divide-y divide-border">
       <div class={row}>
         <dt class={term}>{$_("settings_about_app_version")}</dt>
-        <dd class="{value} font-mono tabular-nums" data-testid="settings-app-version">
+        <dd class="{value} tabular-nums" data-testid="settings-app-version">
           {about.loaded ? (about.appVersion ?? $_("settings_about_unknown")) : "…"}
         </dd>
       </div>
@@ -93,7 +93,7 @@
     </div>
   </div>
 
-  <section class="mt-6 rounded-xl border border-border bg-sheet shadow-card" aria-labelledby="logs-files" data-testid="logs-files">
+  <section class="mt-6 rounded-xl border border-border bg-sheet" aria-labelledby="logs-files" data-testid="logs-files">
     <div class="flex flex-wrap items-center gap-3 px-4 py-3">
       <div class="min-w-0 flex-1 basis-64">
         <h2 id="logs-files" class="text-[0.88rem] font-medium text-fg">{$_("logs_files")}</h2>

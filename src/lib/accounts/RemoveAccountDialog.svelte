@@ -26,7 +26,7 @@
   {/snippet}
   <div id="remove-account-text" class="mt-2 space-y-2 text-sm leading-relaxed text-muted">
     <!-- Two Accounts may have the same name. -->
-    <p class="font-mono text-[0.8rem] break-all text-fg">{account.instanceUrl}</p>
+    <p class="text-[0.8rem] break-all text-fg">{account.instanceUrl}</p>
     <p>{$_("remove_account_text")}</p>
     <p>{$_("remove_account_keeps", { values: { instance } })}</p>
     {#if account.kind === "paperlessNgx"}<p>{$_("sign_out_ngx_text")}</p>{/if}

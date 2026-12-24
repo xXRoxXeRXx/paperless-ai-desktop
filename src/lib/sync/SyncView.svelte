@@ -28,9 +28,9 @@
 <!-- Synchronization: the overall state of the Instance, the Failed Synchronizations when there are any,
      then the Watched Folders. -->
 <div data-testid="sync-view">
-  <section class="rounded-xl border border-border bg-sheet shadow-card" data-testid="account-header">
+  <section class="rounded-xl border border-border bg-sheet" data-testid="account-header">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-4 py-3">
-      <p class="min-w-0 flex-1 truncate font-mono text-[0.8rem] text-muted" data-testid="account-instance">
+      <p class="min-w-0 flex-1 truncate text-[0.8rem] text-muted" data-testid="account-instance">
         {account.instanceUrl}
       </p>
       <div class="flex flex-wrap gap-1.5">

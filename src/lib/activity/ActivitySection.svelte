@@ -76,7 +76,7 @@
       {$_("activity_empty")}
     </p>
   {:else if controller.items.length > 0}
-    <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet shadow-card">
+    <ul class="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-sheet">
       {#each controller.visible as entry (entry.id)}
         {@const kind = KINDS[entry.kind]}
         {@const fileName = fileNameOf(entry)}
@@ -105,7 +105,7 @@
                 <span class="tabular-nums">{$_("activity_document", { values: { id: entry.documentId } })}</span>
               {/if}
             </p>
-            <p class="truncate font-mono text-[0.75rem] text-faint" title={locationOf(entry)}>{locationOf(entry)}</p>
+            <p class="truncate text-[0.75rem] text-faint" title={locationOf(entry)}>{locationOf(entry)}</p>
             {#if ngx && entry.duplicateCopyDocumentId != null}
               <p class="mt-1 text-[0.8rem] leading-relaxed break-words text-fg" data-testid="activity-duplicate-copy">
                 {$_("activity_duplicate_copy", { values: { id: entry.duplicateCopyDocumentId } })}

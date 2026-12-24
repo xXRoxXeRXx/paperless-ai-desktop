@@ -49,9 +49,9 @@
           <li class="flex items-baseline gap-3 px-3 py-1.5 text-[0.8rem]">
             <span class="min-w-0 flex-1 truncate">
               <span class="font-medium text-fg">{component.name}</span>
-              <span class="ml-1 font-mono text-[0.75rem] text-faint">{component.version}</span>
+              <span class="ml-1 text-[0.75rem] text-faint">{component.version}</span>
             </span>
-            <span class="shrink-0 text-right font-mono text-[0.72rem] text-muted">{component.license}</span>
+            <span class="shrink-0 text-right text-[0.72rem] text-muted">{component.license}</span>
           </li>
         {/each}
       </ul>

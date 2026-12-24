@@ -34,7 +34,7 @@
     <h2 id="settings-appearance" class="text-[15px] font-semibold tracking-tight text-fg">
       {$_("settings_appearance")}
     </h2>
-    <div class="mt-3 divide-y divide-border rounded-xl border border-border bg-sheet shadow-card">
+    <div class="mt-3 divide-y divide-border rounded-xl border border-border bg-sheet">
       <fieldset class="p-4">
         <legend class="label float-left mb-2 w-full">{$_("settings_language")}</legend>
         <div class="{group} clear-both grid-cols-3" data-testid="settings-language">
@@ -107,7 +107,7 @@
 
   <section class="mt-8" aria-labelledby="settings-sync">
     <h2 id="settings-sync" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_sync")}</h2>
-    <div class="mt-3 rounded-xl border border-border bg-sheet shadow-card">
+    <div class="mt-3 rounded-xl border border-border bg-sheet">
       <fieldset class="p-4">
         <legend class="label float-left mb-2 w-full">{$_("settings_parallelism")}</legend>
         <div class="{group} clear-both grid-cols-8" data-testid="settings-parallelism">
@@ -140,7 +140,7 @@
 
   <section class="mt-8" aria-labelledby="settings-updates" data-testid="settings-updates">
     <h2 id="settings-updates" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_updates")}</h2>
-    <div class="mt-3 rounded-xl border border-border bg-sheet shadow-card">
+    <div class="mt-3 rounded-xl border border-border bg-sheet">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
         <span class="min-w-0 flex-1 text-[0.88rem] text-muted" aria-live="polite" data-testid="settings-updates-status">
           {#if updates.lastCheck === "available" && updates.available}

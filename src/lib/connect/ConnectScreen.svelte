@@ -215,7 +215,7 @@
               <label class="label" for="api-token">{$_("signin_api_token")}</label>
               <input
                 id="api-token"
-                class="input font-mono"
+                class="input"
                 type="password"
                 autocomplete="off"
                 autocapitalize="off"
@@ -249,7 +249,7 @@
               <label class="label" for="api-key">{$_("signin_api_key")}</label>
               <input
                 id="api-key"
-                class="input font-mono"
+                class="input"
                 type="password"
                 autocomplete="off"
                 autocapitalize="off"
@@ -264,7 +264,7 @@
               <label class="label" for="two-factor-code">{$_("signin_code")}</label>
               <input
                 id="two-factor-code"
-                class="input font-mono tracking-[0.2em]"
+                class="input tracking-[0.2em]"
                 type="text"
                 inputmode="numeric"
                 autocomplete="one-time-code"
