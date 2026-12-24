@@ -8,5 +8,8 @@ HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
   this.open = true;
 };
 
+// jsdom has no layout and so does not scroll.
+Element.prototype.scrollIntoView ??= () => {};
+
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
 afterEach(() => cleanup());

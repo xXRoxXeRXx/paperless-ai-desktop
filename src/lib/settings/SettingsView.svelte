@@ -1,12 +1,12 @@
 <script lang="ts">
-  import Check from "lucide-svelte/icons/check";
   import CircleX from "lucide-svelte/icons/circle-x";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import Monitor from "lucide-svelte/icons/monitor";
   import Moon from "lucide-svelte/icons/moon";
   import Sun from "lucide-svelte/icons/sun";
   import { _ } from "svelte-i18n";
-  import type { AccentSetting, LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
+  import type { LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
+  import Dropdown from "../ui/Dropdown.svelte";
   import type { UpdateController } from "../update/update-controller.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import { ACCENT_OPTIONS, LANGUAGE_OPTIONS, PARALLELISM_OPTIONS, THEME_OPTIONS } from "./preferences";
@@ -76,57 +76,44 @@
         </div>
       </fieldset>
 
-      <fieldset class="p-4">
-        <legend class="label float-left mb-2 w-full">{$_("settings_accent")}</legend>
-        <div class="clear-both flex flex-wrap gap-2" data-testid="settings-accent">
-          {#each ACCENT_OPTIONS as value (value)}
-            <label
-              class="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface py-1.5 pr-3 pl-1.5 text-[0.83rem] font-medium text-muted transition-colors hover:text-fg has-[:checked]:border-accent has-[:checked]:text-fg has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent"
-              data-accent={value}
-            >
-              <input
-                class="sr-only"
-                type="radio"
-                name="accent"
-                {value}
-                checked={controller.preferences.accent === value}
-                onchange={() => controller.update({ accent: value as AccentSetting })}
-              />
-              <span class="grid size-6 place-items-center rounded-md bg-accent text-on-accent" aria-hidden="true">
-                {#if controller.preferences.accent === value}
-                  <Check class="size-3.5" />
-                {/if}
-              </span>
-              {$_(`settings_accent_${value}`)}
-            </label>
-          {/each}
-        </div>
-      </fieldset>
+      <div class="flex items-center gap-4 p-4">
+        <span class="label mb-0 min-w-0 flex-1" id="settings-accent-title">{$_("settings_accent")}</span>
+        <Dropdown
+          class="w-40 shrink-0"
+          value={controller.preferences.accent}
+          options={ACCENT_OPTIONS}
+          label={(accent) => $_(`settings_accent_${accent}`)}
+          onChange={(accent) => controller.update({ accent })}
+          labelledBy="settings-accent-title"
+          testid="settings-accent"
+        >
+          {#snippet leading(accent)}
+            <span class="size-4 shrink-0 rounded-[5px] bg-accent" data-accent={accent} aria-hidden="true"></span>
+          {/snippet}
+        </Dropdown>
+      </div>
     </div>
   </section>
 
   <section class="mt-8" aria-labelledby="settings-sync">
     <h2 id="settings-sync" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_sync")}</h2>
     <div class="mt-3 rounded-xl border border-border bg-sheet">
-      <fieldset class="p-4">
-        <legend class="label float-left mb-2 w-full">{$_("settings_parallelism")}</legend>
-        <div class="{group} clear-both grid-cols-8" data-testid="settings-parallelism">
-          {#each PARALLELISM_OPTIONS as value (value)}
-            <label class="{segment} px-0 tabular-nums">
-              <input
-                class="sr-only"
-                type="radio"
-                name="parallelism"
-                {value}
-                checked={controller.preferences.uploadParallelism === value}
-                onchange={() => controller.update({ uploadParallelism: value })}
-              />
-              {value}
-            </label>
-          {/each}
+      <div class="flex items-start gap-4 p-4">
+        <div class="min-w-0 flex-1">
+          <span class="label" id="settings-parallelism-title">{$_("settings_parallelism")}</span>
+          <p class="hint mt-1" id="settings-parallelism-hint">{$_("settings_parallelism_hint")}</p>
         </div>
-        <p class="hint mt-2">{$_("settings_parallelism_hint")}</p>
-      </fieldset>
+        <Dropdown
+          class="w-40 shrink-0 tabular-nums"
+          value={controller.preferences.uploadParallelism}
+          options={PARALLELISM_OPTIONS}
+          label={String}
+          onChange={(uploadParallelism) => controller.update({ uploadParallelism })}
+          labelledBy="settings-parallelism-title"
+          describedBy="settings-parallelism-hint"
+          testid="settings-parallelism"
+        />
+      </div>
       <SwitchRow
         class="border-t border-border"
         id="settings-start-with-system"

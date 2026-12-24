@@ -174,6 +174,11 @@ describe("SettingsView", () => {
     return { element, controller };
   }
 
+  async function pick(field: string, option: string) {
+    await fireEvent.click(screen.getByRole("combobox", { name: field }));
+    await fireEvent.click(screen.getByRole("option", { name: option }));
+  }
+
   it("shows every option in English with the stored values checked", async () => {
     await renderWith(new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "en" } }));
     expect(screen.getByRole("heading", { name: en.settings_appearance })).toBeInTheDocument();
@@ -190,15 +195,33 @@ describe("SettingsView", () => {
     expect(theme.getAllByRole("radio")).toHaveLength(3);
     expect(theme.getByRole("radio", { name: en.settings_theme_system })).toBeChecked();
 
-    const accent = within(screen.getByRole("group", { name: en.settings_accent }));
-    expect(accent.getAllByRole("radio")).toHaveLength(4);
-    expect(accent.getByRole("radio", { name: en.settings_accent_iris })).toBeChecked();
+    const accent = screen.getByRole("combobox", { name: en.settings_accent });
+    expect(accent).toHaveTextContent(en.settings_accent_iris);
+    expect(accent.querySelector("[data-accent]")).toHaveAttribute("data-accent", "iris");
+    await fireEvent.click(accent);
+    const accents = screen.getAllByRole("option");
+    expect(accents.map((option) => option.textContent?.trim())).toEqual([
+      en.settings_accent_iris,
+      en.settings_accent_blue,
+      en.settings_accent_green,
+      en.settings_accent_orange,
+    ]);
+    expect(accents.map((option) => option.querySelector<HTMLElement>("[data-accent]")?.dataset.accent)).toEqual([
+      "iris",
+      "blue",
+      "green",
+      "orange",
+    ]);
+    await fireEvent.click(accent);
 
-    const parallelism = within(screen.getByRole("group", { name: en.settings_parallelism }));
-    expect(parallelism.getAllByRole("radio").map((radio) => (radio as HTMLInputElement).value)).toEqual(
+    const parallelism = screen.getByRole("combobox", { name: en.settings_parallelism });
+    expect(parallelism).toHaveTextContent("3");
+    expect(parallelism).toHaveAccessibleDescription(en.settings_parallelism_hint);
+    await fireEvent.click(parallelism);
+    expect(screen.getAllByRole("option").map((option) => option.textContent?.trim())).toEqual(
       ["1", "2", "3", "4", "5", "6", "7", "8"],
     );
-    expect(parallelism.getByRole("radio", { name: "3" })).toBeChecked();
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("3");
   });
 
   it("changes and stores each setting, switching the UI to German at once", async () => {
@@ -207,8 +230,8 @@ describe("SettingsView", () => {
     const { element, controller } = await renderWith(fake);
 
     await fireEvent.click(screen.getByRole("radio", { name: en.settings_theme_dark }));
-    await fireEvent.click(screen.getByRole("radio", { name: en.settings_accent_green }));
-    await fireEvent.click(screen.getByRole("radio", { name: "6" }));
+    await pick(en.settings_accent, en.settings_accent_green);
+    await pick(en.settings_parallelism, "6");
     await fireEvent.click(screen.getByRole("radio", { name: en.settings_language_de }));
     await controller.update({});
 
@@ -223,10 +246,10 @@ describe("SettingsView", () => {
     const fake = new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "de" } });
     fake.failAlways("setPreferences", new Error("disk full"));
     const { controller } = await renderWith(fake);
-    await fireEvent.click(screen.getByRole("radio", { name: de.settings_accent_orange }));
+    await pick(de.settings_accent, de.settings_accent_orange);
     await controller.update({});
     expect(await screen.findByTestId("settings-save-failed")).toHaveTextContent(de.settings_save_failed);
-    expect(screen.getByRole("radio", { name: de.settings_accent_iris })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: de.settings_accent })).toHaveTextContent(de.settings_accent_iris);
   });
 
   it("turns starting with the system off and on, on by default", async () => {
