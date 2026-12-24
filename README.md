@@ -13,7 +13,7 @@ Pick your folders once. The app uploads every supported file in them to your arc
 ![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-informational)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 
-[Screenshots](#screenshots) · [Features](#features) · [Requirements](#requirements) · [Install](#install) · [Getting started](#getting-started) · [Duplicates](#duplicates-on-paperless-ngx) · [Development](#for-developers)
+[Screenshots](#screenshots) · [Features](#features) · [Requirements](#requirements) · [Install](#install) · [Getting started](#getting-started) · [Several Accounts](#several-accounts) · [Duplicates](#duplicates-on-paperless-ngx) · [Development](#for-developers)
 
 </div>
 
@@ -37,6 +37,7 @@ Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXR
 - **Your files stay untouched**: The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
 - **No double uploads**: Before uploading, the app asks the archive whether it already holds the file. If it does, the file is recorded as a Duplicate and not uploaded. This also holds after crashes, network drops and restarts, with [one gap on Paperless-ngx](#duplicates-on-paperless-ngx).
 - **Document Versions**: A changed file becomes a new Document Version of the Document it was uploaded as (Paperless-AI, and Paperless-ngx 3.0 or newer).
+- **Several Accounts**: Use a private Paperless-AI and a company Paperless-ngx side by side, in any mix. Every Account has its own Watched Folders and synchronizes independently of the others. [More](#several-accounts)
 - **Clear status**: See what is synchronized, what failed and why, and open each Document from the activity list. Retry failed files, or pause Synchronization at any time.
 - **Runs in the background**: Lives in the system tray, starts with your computer and checks for updates. An update installs only when you confirm it.
 - **Safe sign-in**: The API Key or API Token is kept in your system's keyring, and your password is never stored.
@@ -58,7 +59,7 @@ One of these servers (the "Instance"):
 ### Supported files
 
 - **Paperless-AI:** PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP), text (TXT, Markdown, CSV, TSV), HTML and e-mail (EML). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) are uploaded when the server has Office documents turned on.
-- **Paperless-ngx:** PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP, HEIC) and text (TXT, Markdown, CSV). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) and e-mail (EML) need Tika in Paperless-ngx (`PAPERLESS_TIKA_ENABLED`); turn on **Settings → Account → Tika is enabled in Paperless-ngx** in the app to have them uploaded.
+- **Paperless-ngx:** PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP, HEIC) and text (TXT, Markdown, CSV). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) and e-mail (EML) need Tika in Paperless-ngx (`PAPERLESS_TIKA_ENABLED`); turn on **Tika is enabled in Paperless-ngx** on the **Account** page in the app to have them uploaded.
 
 Hidden and temporary files (`~$*`, `*.tmp`, `*.part`, `Thumbs.db`) are skipped, and each Watched Folder can exclude more with Exclusion Patterns.
 
@@ -124,15 +125,43 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
    The app keeps only the API Key or API Token, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
 3. Add one or more Watched Folders. The first scan uploads what is not in the archive yet; after that, new and changed files are picked up within seconds.
 
-The main window shows the sync status, files that could not be synchronized (with the reason, **Retry** and **Show in folder**) and the activity of the last 500 files, with a link to each Document. Synchronization can be paused from the window or the tray icon.
+For each Account, the main window shows the sync status, files that could not be synchronized (with the reason, **Retry** and **Show in folder**) and the activity of the last 500 files, with a link to each Document. Synchronization can be paused from the window or the tray icon.
 
 On Paperless-ngx, a file counts as synchronized only once Paperless-ngx has reported that it stored the file. Until then it stays in the queue; if Paperless-ngx refuses it, the reason appears among the files that could not be synchronized.
 
-Signing out of Paperless-ngx removes the API Token from this computer, but the token stays valid in Paperless-ngx. To revoke it, generate a new one in **My Profile**.
+## Several Accounts
+
+An Account is one user on one server. **Add account** in the sidebar signs you in to another one: a different server, or another user on the same server. You then give it a name, such as "Private" or "Company", and can copy the Watched Folders of an Account you already have, including their Exclusion Patterns. After that, each Account's folders are independent.
+
+All Accounts synchronize at the same time. If one is offline, paused or needs a new sign-in, the others carry on. The sidebar shows the state of each. **Pause** in the window stops only that Account; **Pause all** in the tray menu stops all of them.
+
+### The same folder in two Accounts
+
+A folder can be watched by several Accounts, and its files are then uploaded for each of them.
+
+- **On different servers**, each server gets its own Document.
+- **On the same server**, two users would be uploading the same files, so the app asks before it adds the folder:
+  - **Paperless-ngx** may recognize the files as duplicates of Documents that this user can't open, or keep them twice.
+  - **Paperless-AI** keeps the files twice, unless both users upload to the same Library. There it recognizes them as duplicates.
+
+Within one Account, Watched Folders cannot overlap.
+
+### Sign out or remove an Account
+
+Both are on the **Account** page. Neither changes your files or the Documents in the archive.
+
+| | **Sign out** | **Remove account** |
+|---|---|---|
+| Account in the sidebar | Stays, shown as "Sign-in required" | Gone |
+| Watched Folders and sync history | Kept | Forgotten |
+| API Key or API Token on this computer | Deleted | Deleted |
+| Afterwards | **Sign in again** as the same user continues where it stopped | Adding the Account again starts from the beginning: every file is checked, and files already in the archive are recorded as Duplicates |
+
+In both cases the app also revokes the API Key in Paperless-AI if the server can be reached and no other Account in the app uses the key. An API Token stays valid in Paperless-ngx; to revoke it, generate a new one in **My Profile**.
 
 ### Moving from Paperless-AI in Companion Mode
 
-If the Paperless-AI you are signed in to switches to Companion Mode, the app stops synchronizing and asks you to sign in to your Paperless-ngx. That is a new Account, which starts without Watched Folders: add them again. Every file is then checked: files already in Paperless-ngx are recorded as Duplicates, not uploaded a second time.
+If a Paperless-AI you are signed in to switches to Companion Mode, the app stops synchronizing that Account and offers **Add Paperless-ngx account**. Sign in to your Paperless-ngx there and copy the Watched Folders of the old Account. Every file is then checked: files already in Paperless-ngx are recorded as Duplicates, not uploaded a second time. You can remove the old Account afterwards.
 
 ## Duplicates on Paperless-ngx
 
@@ -152,7 +181,7 @@ Tauri 2 with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + Tailwind
 
 - [GLOSSARY.md](GLOSSARY.md): the words used in code, UI and docs (Instance, Watched Folder, Local File, Duplicate, Duplicate Copy, Document Version, …).
 - [docs/adr/](docs/adr/): architecture decisions; [ADR-0004](docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) explains why the app talks to Paperless-ngx directly instead of through Paperless-AI in Companion Mode.
-- [docs/prd/paperless-ngx-instance.md](docs/prd/paperless-ngx-instance.md) and [docs/prd/desktop-sync-client-v1.md](docs/prd/desktop-sync-client-v1.md): scope and acceptance criteria.
+- [docs/prd/multiple-accounts.md](docs/prd/multiple-accounts.md), [docs/prd/paperless-ngx-instance.md](docs/prd/paperless-ngx-instance.md) and [docs/prd/desktop-sync-client-v1.md](docs/prd/desktop-sync-client-v1.md): scope and acceptance criteria.
 - [docs/development.md](docs/development.md): pitfalls, demo addresses of the fake, how to release.
 - Companion Mode gaps upstream, which led to ADR-0004: [clusterzx/paperless-ai#1080](https://github.com/clusterzx/paperless-ai/issues/1080) (no checksums), [#1081](https://github.com/clusterzx/paperless-ai/issues/1081) (no outcome of forwarded uploads), [#1082](https://github.com/clusterzx/paperless-ai/issues/1082) (no Document Versions).
 

@@ -11,7 +11,21 @@ What the code does not tell you. Setup and commands are in the [README](../READM
 - There is no Prettier. Keep the existing style of about 120 columns by hand.
 - After adding a dependency run `npm run licenses`, otherwise a test fails.
 - `cargo test` and `clippy --all-targets` also enable the features of the dev-dependencies. Run a plain `cargo clippy -- -D warnings` too.
-- Never edit a migration that has shipped: sqlx checks its checksum. Add a new one.
+- Never edit a migration that has shipped: sqlx checks its checksum. Add a new one, in the directory of its database (see below).
+
+## Local data
+
+The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` on Windows, `~/Library/Application Support/io.github.xxroxxerxx.paperless-ai-desktop` on macOS and `~/.local/share/io.github.xxroxxerxx.paperless-ai-desktop` on Linux. It holds two kinds of SQLite databases ([ADR-0006](adr/0006-one-database-file-per-account.md)):
+
+| File | Content | Migrations |
+|---|---|---|
+| `app.db` | The Account list and the app settings | `src-tauri/migrations/app/` |
+| `accounts/<id>.db` | Everything of one Account: Watched Folders, Local Files, Activity, remote checksums, pause state, Instance settings | `src-tauri/migrations/account/` |
+
+- The databases run in WAL mode: copy or delete a file together with its `-wal` and `-shm` files, and only while the app is closed.
+- At start the app deletes every `accounts/<id>.db` whose id is not in the Account list. Deleting `app.db` therefore loses all Accounts.
+- API Keys and API Tokens are in the OS keyring: service `paperless-ai-desktop`, entry `account-<id>`.
+- `paperless-ai-desktop.db` is from builds before several Accounts. Nothing reads or deletes it.
 
 ## Tests
 
