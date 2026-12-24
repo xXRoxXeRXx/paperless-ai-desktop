@@ -1,12 +1,15 @@
 //! The background work of one Account: tasks that run until the Account stops.
 
+use crate::logging;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::async_runtime::{self, JoinHandle};
 
-/// Every task working for one Account, so they can be ended together. Cheap to clone.
-#[derive(Clone, Default)]
+/// Every task working for one Account, so they can be ended together. Their log lines name the
+/// Account. Cheap to clone.
+#[derive(Clone)]
 pub struct BackgroundWork {
+    account_id: i64,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -17,6 +20,13 @@ struct Inner {
 }
 
 impl BackgroundWork {
+    pub fn new(account_id: i64) -> Self {
+        Self {
+            account_id,
+            inner: Arc::default(),
+        }
+    }
+
     /// Runs `work` in the background; does nothing after [`Self::stop`].
     pub fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
         let mut inner = self.lock();
@@ -24,6 +34,7 @@ impl BackgroundWork {
             return;
         }
         inner.tasks.retain(|task| !task.inner().is_finished());
+        let work = logging::for_account(self.account_id, work);
         inner.tasks.push(async_runtime::spawn(work));
     }
 
@@ -61,7 +72,7 @@ mod tests {
             let _held = held;
             std::future::pending::<()>().await;
         };
-        let work = BackgroundWork::default();
+        let work = BackgroundWork::new(1);
         work.spawn(forever(held.clone()));
         work.spawn(forever(held.clone()));
 

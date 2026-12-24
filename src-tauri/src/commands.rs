@@ -12,6 +12,7 @@ use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient, NgxInsta
 use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
 use crate::locale::{self, CurrentLocale};
+use crate::logging;
 use crate::preferences;
 use crate::problems;
 use crate::sync::SyncStatus;
@@ -106,14 +107,18 @@ pub async fn add_watched_folder(
 ) -> Result<WatchedFolderSummary, AddFolderError> {
     let account =
         account(&app, account_id).map_err(|message| AddFolderError::Database { message })?;
-    let folder = watched_folders::add_on_volumes(&account.pool, &account.volumes, &path).await?;
-    if let Some(path) = FolderPath::parse(&folder.path) {
-        if let Err(error) = account.watcher.watch(&path) {
-            log::warn!("cannot watch '{path}': {error}");
+    logging::for_account(account_id, async {
+        let folder =
+            watched_folders::add_on_volumes(&account.pool, &account.volumes, &path).await?;
+        if let Some(path) = FolderPath::parse(&folder.path) {
+            if let Err(error) = account.watcher.watch(&path) {
+                log::warn!("cannot watch '{path}': {error}");
+            }
         }
-    }
-    account.scans.request(folder.id);
-    Ok(folder)
+        account.scans.request(folder.id);
+        Ok(folder)
+    })
+    .await
 }
 
 /// Where other Accounts of the same Instance synchronize the files of `path` already; the window asks
@@ -156,8 +161,7 @@ pub async fn copy_watched_folders(
 ) -> Result<(), String> {
     let target = account(&app, account_id)?;
     let source = account(&app, source_account_id)?;
-    target
-        .copy_watched_folders(&source)
+    logging::for_account(account_id, target.copy_watched_folders(&source))
         .await
         .map_err(|error| error.to_string())
 }
@@ -207,9 +211,7 @@ pub fn get_sync_paused(app: AppHandle, account_id: i64) -> Result<bool, String> 
 #[tauri::command]
 pub async fn pause_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
     let account = account(&app, account_id)?;
-    account
-        .engine
-        .pause()
+    logging::for_account(account_id, account.engine.pause())
         .await
         .map_err(|error| error.to_string())
 }
@@ -218,9 +220,7 @@ pub async fn pause_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
 #[tauri::command]
 pub async fn resume_sync(app: AppHandle, account_id: i64) -> Result<(), String> {
     let account = account(&app, account_id)?;
-    account
-        .engine
-        .resume()
+    logging::for_account(account_id, account.engine.resume())
         .await
         .map_err(|error| error.to_string())
 }
@@ -392,11 +392,14 @@ pub async fn set_tika_enabled(
     file_types::set_tika_enabled(&account.pool, enabled)
         .await
         .map_err(|error| error.to_string())?;
-    log::info!(
-        "Tika in Paperless-ngx: {}",
-        if enabled { "on" } else { "off" }
-    );
-    account.scan_all().await;
+    logging::for_account(account_id, async {
+        log::info!(
+            "Tika in Paperless-ngx: {}",
+            if enabled { "on" } else { "off" }
+        );
+        account.scan_all().await;
+    })
+    .await;
     Ok(())
 }
 

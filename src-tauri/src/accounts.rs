@@ -21,6 +21,7 @@ use crate::instance_session::{
     self, InstanceConnector, InstanceSession, SharedCredentialStore, SignInRefresh,
 };
 use crate::instance_settings;
+use crate::logging;
 use crate::remote_index::RemoteIndex;
 use crate::removable::{self, ActiveRemovableVolumes, RemovableVolumeCoordinator};
 use crate::scanner;
@@ -125,7 +126,7 @@ impl AccountRuntime {
         let pool = db::open_account(&db::account_database_path(&shared.data_dir, id)).await?;
         // A sync paused only to install an update resumes now; any other pause survives.
         if let Err(error) = update::resume_after_restart(&pool).await {
-            log::warn!("Account {id}: resume after update: {error}");
+            log::warn!("resume after update: {error}");
         }
         let events = shared.events.clone();
         let engine = SyncEngine::load(
@@ -151,7 +152,7 @@ impl AccountRuntime {
             availability: FolderAvailability::default(),
             volumes: ActiveRemovableVolumes::default(),
             remote_index: RemoteIndex::default(),
-            background: BackgroundWork::default(),
+            background: BackgroundWork::new(id),
             start_due: Arc::default(),
             rescan_due: Arc::default(),
         };
@@ -165,6 +166,10 @@ impl AccountRuntime {
     /// [`sync::engine::SIGN_OUT_WAIT`] to finish. For good: the Account needs a new runtime to
     /// synchronize again.
     pub async fn stop(&self) {
+        logging::for_account(self.id, self.end_work()).await;
+    }
+
+    async fn end_work(&self) {
         // Hashing and scanning end early; only uploads are worth waiting for.
         self.cancellations.cancel_all();
         let _no_new_run = self.engine.stop_run().await;
@@ -175,7 +180,7 @@ impl AccountRuntime {
         self.watcher.unwatch_all();
         // A connection returned just as the pool closed may still be idle in it.
         self.pool.close().await;
-        log::info!("Account {}: stopped", self.id);
+        log::info!("stopped");
     }
 
     fn spawn_background_work(&self, id: i64, shared: &Shared) {
@@ -317,8 +322,7 @@ impl AccountRuntime {
     pub async fn copy_watched_folders(&self, source: &Self) -> Result<(), sqlx::Error> {
         let added = watched_folders::copy(&source.pool, &self.pool).await?;
         log::info!(
-            "Account {}: {} Watched Folders copied from Account {}",
-            self.id,
+            "{} Watched Folders copied from Account {}",
             added.len(),
             source.id
         );
@@ -508,14 +512,20 @@ impl Accounts {
             // The user may have pasted the same key again, or it was left over from a lost Account
             // list and another Account uses it by now: then it stays valid.
             if !self.is_in_use(&replaced, None).await {
-                spawn(async move { instance_session::revoke(&replaced).await });
+                let id = opened.account.id;
+                spawn(logging::for_account(id, async move {
+                    instance_session::revoke(&replaced).await;
+                }));
             }
         }
         let Opened { account, added, .. } = opened;
         match opened.runtime {
             Some(runtime) => {
-                runtime.session.refresh_after_sign_in(refresh).await;
-                runtime.start_sync().await;
+                logging::for_account(runtime.id, async {
+                    runtime.session.refresh_after_sign_in(refresh).await;
+                    runtime.start_sync().await;
+                })
+                .await;
                 SignInOutcome::SignedIn { account, added }
             }
             None => SignInOutcome::Unavailable { account, added },
@@ -710,9 +720,12 @@ impl Accounts {
         let result = match &entry.runtime {
             Some(runtime) => {
                 let sign_out = runtime.session.sign_out(revoke);
-                runtime.engine.change_credentials(sign_out).await
+                logging::for_account(id, runtime.engine.change_credentials(sign_out)).await
             }
-            None => instance_session::sign_out(&self.shared.credentials, id, revoke).await,
+            None => {
+                let sign_out = instance_session::sign_out(&self.shared.credentials, id, revoke);
+                logging::for_account(id, sign_out).await
+            }
         };
         if result.is_ok() {
             // Also when the keyring cannot be read any more.
@@ -817,11 +830,14 @@ impl Accounts {
     pub async fn toggle_pause_all(&self) {
         let resume = self.all_paused() == Some(true);
         for runtime in self.signed_in_runtimes() {
-            let result = if resume {
-                runtime.engine.resume().await
-            } else {
-                runtime.engine.pause().await
-            };
+            let result = logging::for_account(runtime.id, async {
+                if resume {
+                    runtime.engine.resume().await
+                } else {
+                    runtime.engine.pause().await
+                }
+            })
+            .await;
             if let Err(error) = result {
                 log::warn!("Account {}: pause/resume failed: {error}", runtime.id);
             }
@@ -835,7 +851,9 @@ impl Accounts {
     pub async fn prepare_update(&self) -> Result<(), UpdateError> {
         let mut preparing = tokio::task::JoinSet::new();
         for runtime in self.runtimes() {
-            preparing.spawn(async move { runtime.engine.prepare_update().await });
+            preparing.spawn(logging::for_account(runtime.id, async move {
+                runtime.engine.prepare_update().await
+            }));
         }
         let mut result = Ok(());
         while let Some(prepared) = preparing.join_next().await {
@@ -851,7 +869,9 @@ impl Accounts {
     pub async fn abandon_update(&self) -> Result<(), UpdateError> {
         let mut result = Ok(());
         for runtime in self.runtimes() {
-            if let Err(error) = runtime.engine.abandon_update().await {
+            if let Err(error) =
+                logging::for_account(runtime.id, runtime.engine.abandon_update()).await
+            {
                 result = Err(error);
             }
         }
@@ -883,14 +903,12 @@ impl Accounts {
                 let replaced = match &entry.runtime {
                     // A run that still works with the old credentials stops first.
                     Some(runtime) => {
-                        runtime
-                            .engine
-                            .change_credentials(async {
-                                let replaced = self.replace_credentials(id, credentials).await?;
-                                runtime.start_due.store(false, Ordering::SeqCst);
-                                Ok::<_, ChangeError>(replaced)
-                            })
-                            .await?
+                        let replacing = runtime.engine.change_credentials(async {
+                            let replaced = self.replace_credentials(id, credentials).await?;
+                            runtime.start_due.store(false, Ordering::SeqCst);
+                            Ok::<_, ChangeError>(replaced)
+                        });
+                        logging::for_account(id, replacing).await?
                     }
                     None => self.replace_credentials(id, credentials).await?,
                 };
@@ -1068,7 +1086,12 @@ impl Accounts {
 }
 
 async fn start(account: Account, shared: &Shared) -> Entry {
-    let runtime = match AccountRuntime::start(account.clone(), shared).await {
+    let runtime = match logging::for_account(
+        account.id,
+        AccountRuntime::start(account.clone(), shared),
+    )
+    .await
+    {
         Ok(runtime) => Some(runtime),
         Err(error) => {
             log::error!("Account {} cannot be opened: {error}", account.id);

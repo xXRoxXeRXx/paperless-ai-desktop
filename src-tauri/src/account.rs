@@ -381,7 +381,7 @@ pub async fn sign_out(
         revoke(client).await;
     }
     on_keyring(store, move |store| store.delete(id)).await?;
-    log::info!("Account {id} signed out");
+    log::info!("signed out");
     Ok(())
 }
 

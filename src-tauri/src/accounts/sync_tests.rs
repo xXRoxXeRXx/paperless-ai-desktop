@@ -268,6 +268,45 @@ async fn a_directory_of_both_accounts_reaches_both_instances() {
     two.quit().await;
 }
 
+/// FR-8: two Accounts log the same paths, so only the id tells their lines apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn log_lines_about_synchronization_name_the_account() {
+    logging::capture::install();
+    let two = TwoAccounts::new(FakeInstance::builtin(), FakeInstance::ngx(10)).await;
+    let shared = two.directory("logged", 3);
+    two.ai.watch(&shared).await;
+    two.ngx.watch(&shared).await;
+    tokio::join!(two.ai.synchronized(3), two.ngx.synchronized(3));
+    let ids = [two.ai.runtime.id, two.ngx.runtime.id];
+    // Unique to this test. The app may log the whole path in another spelling.
+    let directory = two.dir.path().file_name().unwrap().to_owned();
+    two.quit().await;
+
+    let lines = logging::capture::lines_with(directory.to_str().unwrap());
+    let of = |id: i64| {
+        let name = format!(" Account {id}: ");
+        lines.iter().filter(move |line| line.contains(&name))
+    };
+    for id in ids {
+        for n in 0..3 {
+            let file = format!("logged-{n:02}.pdf");
+            assert!(
+                of(id).any(|line| line.contains(&file)),
+                "no line of Account {id} about {file} in {lines:#?}"
+            );
+        }
+        for step in ["started", "finished"] {
+            let run = format!(" Account {id}: Synchronization {step}: ");
+            assert!(!logging::capture::lines_with(&run).is_empty(), "{run}");
+        }
+    }
+    assert_eq!(
+        ids.map(|id| of(id).count()).iter().sum::<usize>(),
+        lines.len(),
+        "a line without its Account in {lines:#?}"
+    );
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Trouble {
     Offline,

@@ -36,6 +36,7 @@ use crate::instance::{
     UploadResult, UploadTasks,
 };
 use crate::instance_settings;
+use crate::logging;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{availability::FolderAvailability, cancel::FolderCancellations};
 use sqlx::SqlitePool;
@@ -401,7 +402,7 @@ async fn run_block(
             let context = context.clone();
             let progress = progress.clone();
             let tracked = context.control.track_file();
-            running.spawn(async move {
+            running.spawn(logging::in_same_account(async move {
                 let _tracked = tracked;
                 progress.started(&file.relative_path);
                 let outcome = process_file(&context, capabilities, &folder_path, &file).await;
@@ -415,7 +416,7 @@ async fn run_block(
                 };
                 progress.finished(&file.relative_path, uploaded);
                 outcome
-            });
+            }));
         }
         let Some(joined) = running.join_next().await else {
             break;
