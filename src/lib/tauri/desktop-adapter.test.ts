@@ -453,6 +453,12 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.addWatchedFolder("/")).rejects.toBe("ipc broke");
 
     tauri.invoke.mockResolvedValue(true);
+    const shared = [{ path: "/scans", accountName: "Private", existingPath: "/" }];
+    tauri.invoke.mockResolvedValue(shared);
+    await expect(adapter.findSharedFolders("/scans")).resolves.toEqual(shared);
+    expect(tauri.invoke).toHaveBeenCalledWith("find_shared_folders", { accountId: 4, path: "/scans" });
+    await expect(adapter.findSharedFoldersToCopy(9)).resolves.toEqual(shared);
+    expect(tauri.invoke).toHaveBeenCalledWith("find_shared_folders_to_copy", { accountId: 4, sourceAccountId: 9 });
     await adapter.copyWatchedFoldersFrom(9);
     expect(tauri.invoke).toHaveBeenCalledWith("copy_watched_folders", { accountId: 4, sourceAccountId: 9 });
     await adapter.removeWatchedFolder(3);

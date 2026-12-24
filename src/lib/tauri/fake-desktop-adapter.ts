@@ -20,6 +20,7 @@ import type {
   PasswordSignIn,
   Preferences,
   RevealOutcome,
+  SharedFolder,
   SignInOutcome,
   StateCounts,
   SyncProgress,
@@ -348,6 +349,12 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       pickedFolder: () => this.state.pickedFolder,
       fileManagerFailure: () => this.state.fileManagerFailure,
       watchedFoldersOf: async (accountId) => structuredClone(await this.forAccount(accountId).listWatchedFolders()),
+      othersOnInstanceOf: ({ id, kind, instanceUrl }) =>
+        this.#accounts.flatMap(({ state }) => {
+          const { account } = state;
+          if (!account || account.id === id || isBroken(account)) return [];
+          return account.kind === kind && account.instanceUrl === instanceUrl ? [state] : [];
+        }),
       call: (name, method, args) => this.#call(name, method, args),
     };
     const seeds = accounts ?? [{ ...single, signedIn: account !== null, account }];
@@ -529,6 +536,14 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   addWatchedFolder(path: string): Promise<AddFolderOutcome> {
     return this.#current.addWatchedFolder(path);
+  }
+
+  findSharedFolders(path: string): Promise<SharedFolder[]> {
+    return this.#current.findSharedFolders(path);
+  }
+
+  findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]> {
+    return this.#current.findSharedFoldersToCopy(sourceAccountId);
   }
 
   copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {

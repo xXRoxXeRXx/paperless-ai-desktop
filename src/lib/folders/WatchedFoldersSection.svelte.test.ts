@@ -3,6 +3,7 @@ import { locale } from "svelte-i18n";
 import { describe, expect, it } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
+import { DEMO_ACCOUNTS } from "../tauri/demo-accounts";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import type { InstanceKind, WatchedFolder } from "../tauri/desktop-adapter";
 import { WatchedFoldersController } from "./watched-folders-controller.svelte";
@@ -46,6 +47,42 @@ describe("WatchedFoldersSection", () => {
     expect(within(row).getByTestId("folder-count-duplicate")).toHaveTextContent(`${en.folders_count_duplicate} 1`);
     expect(within(row).getByTestId("folder-count-failed")).toHaveTextContent(`${en.folders_count_failed} 2`);
     expect(within(row).getByTestId("folder-count-pending")).toHaveTextContent(`${en.folders_count_pending} 3`);
+  });
+
+  it("explains a folder another Account watches in both languages, per kind of Instance", async () => {
+    for (const [lang, copy] of [["de", de], ["en", en]] as const) {
+      await locale.set(lang);
+      for (const [kind, effect, other] of [
+        ["paperlessAi", copy.shared_folders_effect_ai, 1],
+        ["paperlessNgx", copy.shared_folders_effect_ngx, 2],
+      ] as const) {
+        const fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS });
+        if (kind === "paperlessAi") await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_bob" });
+        else await fake.signInWithApiToken({ url: "https://ngx.example.com", apiToken: "ngx_demo_bob" });
+        const [{ path }] = await fake.forAccount(other).listWatchedFolders();
+        fake.setPickedFolder(path);
+        const { unmount } = render(WatchedFoldersSection, {
+          controller: new WatchedFoldersController(fake.forAccount(5)),
+          instanceKind: kind,
+        });
+
+        await fireEvent.click(await screen.findByRole("button", { name: copy.folders_add }));
+        const dialog = await screen.findByRole("alertdialog", { name: copy.shared_folders_title });
+        expect(dialog).toHaveTextContent(effect);
+        expect(within(dialog).getByTestId("shared-folder")).toHaveTextContent(path);
+        const cancel = within(dialog).getByRole("button", { name: copy.shared_folders_cancel });
+        expect(cancel).toHaveFocus();
+        await fireEvent.click(cancel);
+        expect(screen.queryByTestId("shared-folders-dialog")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("watched-folder")).not.toBeInTheDocument();
+
+        await fireEvent.click(screen.getByRole("button", { name: copy.folders_add }));
+        await fireEvent.click(await screen.findByRole("button", { name: copy.shared_folders_add }));
+        expect(await screen.findByTestId("folder-path")).toHaveTextContent(path);
+        await waitFor(() => expect(screen.queryByTestId("shared-folders-dialog")).not.toBeInTheDocument());
+        unmount();
+      }
+    }
   });
 
   it("shows an empty state naming the kind of Instance", async () => {

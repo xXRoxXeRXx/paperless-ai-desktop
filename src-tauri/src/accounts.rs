@@ -30,7 +30,9 @@ use crate::update::{self, UpdateError};
 use crate::watched_folders;
 use crate::watched_folders::availability::{self, ChangeListener, FolderAvailability};
 use crate::watched_folders::cancel::FolderCancellations;
+use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::scan_requests::ScanRequests;
+use crate::watched_folders::SharedFolder;
 use crate::watcher::{self, FolderWatch, FolderWatcher};
 use sqlx::SqlitePool;
 use std::path::PathBuf;
@@ -733,6 +735,85 @@ impl Accounts {
         result
     }
 
+    /// Where other Accounts of the same Instance synchronize the files of the folder at `path`
+    /// already, before `target` adds it. That is allowed, but the user should know. Empty for a
+    /// folder that cannot be added: adding it says why.
+    pub async fn shared_folders(
+        &self,
+        target: &AccountRuntime,
+        path: &str,
+    ) -> Result<Vec<SharedFolder>, sqlx::Error> {
+        match watched_folders::resolve(path).await {
+            Ok(path) => self.shared_with_others(target, vec![path]).await,
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// [`Self::shared_folders`] for the Watched Folders `target` would copy from `source`.
+    pub async fn shared_folders_to_copy(
+        &self,
+        target: &AccountRuntime,
+        source: &AccountRuntime,
+    ) -> Result<Vec<SharedFolder>, sqlx::Error> {
+        let folders = db::folders::get_folders(&source.pool).await?;
+        let paths = folders.iter().filter_map(|folder| folder.folder_path());
+        self.shared_with_others(target, paths.collect()).await
+    }
+
+    async fn shared_with_others(
+        &self,
+        target: &AccountRuntime,
+        mut candidates: Vec<FolderPath>,
+    ) -> Result<Vec<SharedFolder>, sqlx::Error> {
+        let Some(Entry { account, .. }) = self.entry(target.id) else {
+            return Ok(Vec::new());
+        };
+        // What overlaps within the Account is not added at all.
+        let own: Vec<String> = db::folders::get_folders(&target.pool)
+            .await?
+            .into_iter()
+            .map(|folder| folder.path)
+            .collect();
+        candidates.retain(|path| watched_folders::check_overlap(path, &own).is_ok());
+
+        // Also the signed-out ones: their Documents are on the Instance.
+        let others: Vec<(String, AccountRuntime)> = lock(&self.entries)
+            .iter()
+            .filter(|other| {
+                other.account.id != account.id
+                    && other.account.kind == account.kind
+                    && other.account.instance_url == account.instance_url
+            })
+            .filter_map(|other| Some((other.account.name.clone(), other.runtime.clone()?)))
+            .collect();
+        let mut shared = Vec::new();
+        for (account_name, runtime) in others {
+            let folders = match db::folders::get_folders(&runtime.pool).await {
+                Ok(folders) => folders,
+                Err(error) => {
+                    // Trouble with another Account must not keep this one from adding folders.
+                    log::warn!("Account {}: cannot read its folders: {error}", runtime.id);
+                    continue;
+                }
+            };
+            for folder in folders {
+                let Some(existing) = folder.folder_path() else {
+                    continue;
+                };
+                for path in &candidates {
+                    if path.overlap_with(&existing).is_some() {
+                        shared.push(SharedFolder {
+                            path: path.to_string(),
+                            account_name: account_name.clone(),
+                            existing_path: folder.path.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(shared)
+    }
+
     /// Lets every Account's queue runner look for work now.
     pub fn wake(&self) {
         for runtime in self.runtimes() {
@@ -1279,6 +1360,78 @@ mod tests {
             2,
             "signing in again adds nothing"
         );
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn folders_another_account_of_the_instance_watches_are_reported_before_adding() {
+        let app = App::new();
+        let accounts = app.start().await;
+        let scans = app.path().join("scans");
+        std::fs::create_dir_all(scans.join("2026")).unwrap();
+        std::fs::create_dir(app.path().join("other")).unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+
+        app.sign_in(&accounts, "1").await;
+        let first = accounts.current().unwrap();
+        let watched = watched_folders::add(&first.pool, &text(&scans))
+            .await
+            .unwrap()
+            .path;
+        accounts.rename(first.id, "Private").await.unwrap();
+        // Signed out, its Documents are still on the Instance.
+        sign_out_current(&accounts).await.unwrap();
+
+        app.sign_in(&accounts, "2").await;
+        let second = accounts.current().unwrap();
+        for (path, overlaps) in [
+            (scans.clone(), true),
+            (scans.join("2026"), true),
+            (app.path().to_owned(), true),
+            (app.path().join("other"), false),
+            (app.path().join("missing"), false),
+        ] {
+            let shared = accounts.shared_folders(&second, &text(&path)).await;
+            let expected = match watched_folders::resolve(&text(&path)).await {
+                Ok(path) if overlaps => vec![SharedFolder {
+                    path: path.to_string(),
+                    account_name: "Private".into(),
+                    existing_path: watched.clone(),
+                }],
+                _ => Vec::new(),
+            };
+            assert_eq!(shared.unwrap(), expected, "{}", path.display());
+        }
+        let own = accounts.shared_folders(&first, &text(&scans)).await;
+        assert!(own.unwrap().is_empty(), "adding it is refused");
+
+        // Copying asks as well, until the folder is there. Across Accounts it may be added.
+        let to_copy = accounts.shared_folders_to_copy(&second, &first).await;
+        assert_eq!(to_copy.unwrap().len(), 1);
+        second.copy_watched_folders(&first).await.unwrap();
+        assert_eq!(folders::get_folders(&second.pool).await.unwrap().len(), 1);
+        let to_copy = accounts.shared_folders_to_copy(&second, &first).await;
+        assert!(to_copy.unwrap().is_empty());
+
+        // Another address or another kind is another Instance.
+        for (kind, instance_url) in [
+            (InstanceKind::PaperlessAi, "http://127.0.0.1:10"),
+            (InstanceKind::PaperlessNgx, URL),
+        ] {
+            let elsewhere = StoredAccount {
+                kind,
+                instance_url: instance_url.into(),
+                ..credentials("3")
+            };
+            let fake = FakeInstance::builtin();
+            accounts
+                .complete_sign_in(elsewhere, signed_in_with(&fake, false))
+                .await;
+            let third = accounts.current().unwrap();
+            assert!(third.id > second.id);
+            let shared = accounts.shared_folders(&third, &text(&scans)).await;
+            assert!(shared.unwrap().is_empty(), "{kind:?} {instance_url}");
+        }
         quit(accounts).await;
     }
 

@@ -35,6 +35,18 @@ pub struct WatchedFolderSummary {
     pub available: bool,
 }
 
+/// A folder about to be added whose files another Account of the same Instance synchronizes, too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedFolder {
+    /// The folder about to be added.
+    pub path: String,
+    /// The Account Name of the other Account.
+    pub account_name: String,
+    /// Its Watched Folder that is the same as, lies inside or contains `path`.
+    pub existing_path: String,
+}
+
 /// Why a folder could not be added. Serialized as `{kind, path, …}` for the frontend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(
@@ -101,13 +113,7 @@ pub async fn add_on_volumes(
     volumes: &ActiveRemovableVolumes,
     path: &str,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
-    let requested = path.to_owned();
-    let candidate = tokio::task::spawn_blocking(move || resolve_folder(&requested))
-        .await
-        .map_err(|error| AddFolderError::Unreadable {
-            path: path.to_owned(),
-            message: error.to_string(),
-        })??;
+    let candidate = resolve(path).await?;
 
     let existing: Vec<String> = folders::get_folders(pool)
         .await?
@@ -218,6 +224,17 @@ pub fn check_overlap(candidate: &FolderPath, existing: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// [`resolve_folder`] off the async threads: a network drive may take long to answer.
+pub async fn resolve(path: &str) -> Result<FolderPath, AddFolderError> {
+    let requested = path.to_owned();
+    tokio::task::spawn_blocking(move || resolve_folder(&requested))
+        .await
+        .map_err(|error| AddFolderError::Unreadable {
+            path: path.to_owned(),
+            message: error.to_string(),
+        })?
 }
 
 /// Checks that `path` is an existing folder and returns its canonical form.

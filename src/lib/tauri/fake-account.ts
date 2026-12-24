@@ -10,6 +10,7 @@ import type {
   InstanceInfo,
   InstanceKind,
   RevealOutcome,
+  SharedFolder,
   StateCounts,
   SyncProgress,
   SyncStatus,
@@ -59,6 +60,8 @@ export interface FakeAccountHost {
   fileManagerFailure(): string | null;
   /** The Watched Folders of another Account; fails when there is no usable one. */
   watchedFoldersOf(accountId: number): Promise<WatchedFolder[]>;
+  /** The other usable Accounts on the Instance of `account`. */
+  othersOnInstanceOf(account: Account): FakeAccountState[];
   /** Runs a method, unless a test makes it fail or wait. */
   call(name: keyof AccountPorts, method: (...args: unknown[]) => Promise<unknown>, args: unknown[]): Promise<unknown>;
 }
@@ -74,6 +77,8 @@ export const ACCOUNT_METHODS: Record<keyof AccountPorts, { needsDatabase: boolea
   onSyncProgress: { needsDatabase: false },
   listWatchedFolders: { needsDatabase: true },
   addWatchedFolder: { needsDatabase: true },
+  findSharedFolders: { needsDatabase: true },
+  findSharedFoldersToCopy: { needsDatabase: true },
   copyWatchedFoldersFrom: { needsDatabase: true },
   removeWatchedFolder: { needsDatabase: true },
   setExclusionPatterns: { needsDatabase: true },
@@ -196,6 +201,30 @@ export class FakeAccount implements AccountPorts {
     };
     this.state.watchedFolders.push(folder);
     return { kind: "added", folder: structuredClone(folder) };
+  }
+
+  async findSharedFolders(path: string): Promise<SharedFolder[]> {
+    await this.#host.delay();
+    return this.#sharedWithOthers([trimFolderPath(path)]);
+  }
+
+  async findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]> {
+    const source = await this.#host.watchedFoldersOf(sourceAccountId);
+    return this.#sharedWithOthers(source.map((folder) => folder.path));
+  }
+
+  /** Like the Rust `Accounts::shared_with_others`: what overlaps within the Account is not added. */
+  #sharedWithOthers(paths: string[]): SharedFolder[] {
+    const { account, watchedFolders } = this.state;
+    if (!account) return [];
+    const candidates = paths.filter((path) => watchedFolders.every((own) => !folderRelation(path, own.path)));
+    return this.#host.othersOnInstanceOf(account).flatMap((other) =>
+      other.watchedFolders.flatMap((existing) =>
+        candidates
+          .filter((path) => folderRelation(path, existing.path))
+          .map((path) => ({ path, accountName: other.account!.name, existingPath: existing.path })),
+      ),
+    );
   }
 
   /** Like the backend: leaves out what overlaps, so copying twice changes nothing. */

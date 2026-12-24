@@ -17,7 +17,7 @@ use crate::problems;
 use crate::sync::SyncStatus;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{
-    self, exclusions::ExclusionError, AddFolderError, WatchedFolderSummary,
+    self, exclusions::ExclusionError, AddFolderError, SharedFolder, WatchedFolderSummary,
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -114,6 +114,36 @@ pub async fn add_watched_folder(
     }
     account.scans.request(folder.id);
     Ok(folder)
+}
+
+/// Where other Accounts of the same Instance synchronize the files of `path` already; the window asks
+/// the user before it adds such a folder.
+#[tauri::command]
+pub async fn find_shared_folders(
+    app: AppHandle,
+    account_id: i64,
+    path: String,
+) -> Result<Vec<SharedFolder>, String> {
+    let target = account(&app, account_id)?;
+    app.state::<Accounts>()
+        .shared_folders(&target, &path)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// [`find_shared_folders`] for the Watched Folders [`copy_watched_folders`] would add.
+#[tauri::command]
+pub async fn find_shared_folders_to_copy(
+    app: AppHandle,
+    account_id: i64,
+    source_account_id: i64,
+) -> Result<Vec<SharedFolder>, String> {
+    let target = account(&app, account_id)?;
+    let source = account(&app, source_account_id)?;
+    app.state::<Accounts>()
+        .shared_folders_to_copy(&target, &source)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Copies the Watched Folders of another Account with their Exclusion Patterns and starts to

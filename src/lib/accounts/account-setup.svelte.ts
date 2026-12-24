@@ -1,4 +1,4 @@
-import type { Account, AccountPort, AccountPorts, WatchedFolder } from "../tauri/desktop-adapter";
+import type { Account, AccountPort, AccountPorts, SharedFolder, WatchedFolder } from "../tauri/desktop-adapter";
 import type { AccountSession } from "./account-session.svelte";
 
 /** The desktop adapter ports AccountSetup uses. */
@@ -25,6 +25,8 @@ export class AccountSetup {
   sources = $state.raw<CopySource[]>([]);
   /** The Account to copy from; nothing is preselected. */
   sourceId = $state<number | null>(null);
+  /** Folders to copy that another Account of the same Instance watches, too: the question is open. */
+  shared = $state.raw<SharedFolder[]>([]);
   busy = $state(false);
   /** The current step did not work; the user can try it again or go on without it. */
   failed = $state(false);
@@ -74,14 +76,43 @@ export class AccountSetup {
     else this.step = "folders";
   }
 
-  /** Copies the Watched Folders of the selected Account. */
+  /**
+   * Copies the Watched Folders of the selected Account. When another Account of the same Instance
+   * watches their files already, `shared` asks first.
+   */
   async copyFolders(): Promise<void> {
     const sourceId = this.sourceId;
     if (sourceId === null) return;
+    let shared: SharedFolder[] = [];
     await this.#run(async () => {
-      await this.#adapter.forAccount(this.session.id).copyWatchedFoldersFrom(sourceId);
-      this.#onDone();
+      shared = await this.#adapter.forAccount(this.session.id).findSharedFoldersToCopy(sourceId);
+      if (shared.length === 0) await this.#copy(sourceId);
     });
+    // Only now that nothing runs: a busy dialog cannot take the focus.
+    if (shared.length > 0) this.shared = shared;
+  }
+
+  /** The user wants the folders although another Account watches them, too. */
+  async confirmShared(): Promise<void> {
+    const sourceId = this.sourceId;
+    if (sourceId === null || this.shared.length === 0) return;
+    await this.#run(async () => {
+      try {
+        await this.#copy(sourceId);
+      } finally {
+        this.shared = [];
+      }
+    });
+  }
+
+  /** Back to the choice; nothing was copied. */
+  cancelShared(): void {
+    if (!this.busy) this.shared = [];
+  }
+
+  async #copy(sourceId: number): Promise<void> {
+    await this.#adapter.forAccount(this.session.id).copyWatchedFoldersFrom(sourceId);
+    this.#onDone();
   }
 
   /** Goes on without copying. */

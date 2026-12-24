@@ -2,6 +2,7 @@
   import CircleX from "lucide-svelte/icons/circle-x";
   import LoaderCircle from "lucide-svelte/icons/loader-circle";
   import { _ } from "svelte-i18n";
+  import SharedFoldersDialog from "../folders/SharedFoldersDialog.svelte";
   import type { AccountSetup } from "./account-setup.svelte";
 
   let { setup }: { setup: AccountSetup } = $props();
@@ -143,3 +144,14 @@
     {/if}
   </div>
 </main>
+
+{#if setup.shared.length > 0}
+  <SharedFoldersDialog
+    shared={setup.shared}
+    instanceKind={setup.session.account.kind}
+    confirmLabel={$_("shared_folders_copy")}
+    busy={setup.busy}
+    onConfirm={() => setup.confirmShared()}
+    onCancel={() => setup.cancelShared()}
+  />
+{/if}

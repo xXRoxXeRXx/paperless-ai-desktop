@@ -94,6 +94,8 @@ pub fn run() {
             commands::rename_account,
             commands::list_watched_folders,
             commands::add_watched_folder,
+            commands::find_shared_folders,
+            commands::find_shared_folders_to_copy,
             commands::copy_watched_folders,
             commands::remove_watched_folder,
             commands::set_exclusion_patterns,

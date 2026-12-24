@@ -173,6 +173,19 @@ export type AddFolderOutcome =
   | { kind: "refused"; refusal: AddFolderRefusal };
 
 /**
+ * A folder about to be added whose files another Account of the same Instance synchronizes, too
+ * (Rust `SharedFolder`).
+ */
+export interface SharedFolder {
+  /** The folder about to be added. */
+  path: string;
+  /** The Account Name of the other Account. */
+  accountName: string;
+  /** Its Watched Folder that is the same as, lies inside or contains `path`. */
+  existingPath: string;
+}
+
+/**
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
  * again with back-off; `httpRefused`: the address is `http://` and its host is outside the user's
  * network now, so nothing is sent until it is local again; `signInRequired`: the Instance answered 401 and nothing runs until the
@@ -369,6 +382,13 @@ export interface WatchedFoldersPort {
   listWatchedFolders(): Promise<WatchedFolder[]>;
   /** Adds a Watched Folder; refused when it equals, lies inside or contains an existing one. */
   addWatchedFolder(path: string): Promise<AddFolderOutcome>;
+  /**
+   * Where other Accounts of the same Instance synchronize the files of `path` already: allowed, but
+   * the user is asked first. Empty for a folder `addWatchedFolder` refuses.
+   */
+  findSharedFolders(path: string): Promise<SharedFolder[]>;
+  /** `findSharedFolders` for the folders `copyWatchedFoldersFrom` would add. */
+  findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]>;
   /**
    * Adds the Watched Folders of the Account `sourceAccountId` with their Exclusion Patterns and
    * starts to synchronize them. The two lists are independent afterwards.
@@ -617,6 +637,14 @@ class TauriAccountPorts implements AccountPorts {
       if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
       throw error;
     }
+  }
+
+  findSharedFolders(path: string): Promise<SharedFolder[]> {
+    return invoke<SharedFolder[]>("find_shared_folders", { accountId: this.#accountId, path });
+  }
+
+  findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]> {
+    return invoke<SharedFolder[]>("find_shared_folders_to_copy", { accountId: this.#accountId, sourceAccountId });
   }
 
   copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {

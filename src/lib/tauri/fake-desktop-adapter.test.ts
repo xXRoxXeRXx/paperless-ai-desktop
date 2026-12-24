@@ -201,6 +201,25 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     await expect(fake.forAccount(5).copyWatchedFoldersFrom(99)).rejects.toMatch("no usable Account 99");
   });
 
+  it("finds folders another Account of the same Instance watches", async () => {
+    const fake = demo();
+    await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_bob" });
+    const bob = fake.forAccount(5);
+    const existingPath = "/home/anna/Documents/Paperless";
+    for (const path of [existingPath, `${existingPath}/2026`, "/home/anna"]) {
+      await expect(bob.findSharedFolders(path)).resolves.toEqual([{ path, accountName: "Private", existingPath }]);
+    }
+    await expect(bob.findSharedFolders("/home/anna/Scans")).resolves.toEqual([]);
+    await expect(bob.findSharedFoldersToCopy(1)).resolves.toHaveLength(2);
+    await expect(bob.findSharedFoldersToCopy(3)).resolves.toEqual([]);
+    // Refused within the Account, and allowed on another Instance.
+    await expect(fake.forAccount(1).findSharedFolders(existingPath)).resolves.toEqual([]);
+    await expect(fake.forAccount(2).findSharedFolders(existingPath)).resolves.toEqual([]);
+
+    await bob.copyWatchedFoldersFrom(1);
+    await expect(bob.findSharedFoldersToCopy(1)).resolves.toEqual([]);
+  });
+
   it("resumes after an update only the Accounts that were running", async () => {
     const fake = demo();
     const paused = () => Promise.all([1, 2, 3].map((id) => fake.forAccount(id).getSyncPaused()));

@@ -10,9 +10,12 @@ import { AccountSetup } from "./account-setup.svelte";
 import AccountSetupScreen from "./AccountSetupScreen.svelte";
 
 /** A user who has just added an Account to those of `fake`. */
-async function added(fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS })) {
+async function added(
+  fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS }),
+  signIn = { url: "https://new.example", apiKey: "pai_demo_anna" },
+) {
   const others = (await fake.listAccounts()).map((entry) => new AccountSession(fake, entry));
-  const outcome = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
+  const outcome = await fake.signInWithApiKey(signIn);
   if (outcome.kind !== "signedIn") throw new Error("not signed in");
   const session = new AccountSession(fake, { account: outcome.account, state: "signedIn", signedIn: true });
   const onDone = vi.fn();
@@ -83,6 +86,55 @@ describe("AccountSetup", () => {
     expect(onDone).toHaveBeenCalledOnce();
     const copied = (await folders()).map((folder) => folder.path);
     expect(copied).toEqual((await fake.forAccount(1).listWatchedFolders()).map((folder) => folder.path));
+  });
+});
+
+/** Adds bob on the Instance of Account 1. */
+const sameInstance = () => added(undefined, { url: "https://paperless.example.com", apiKey: "pai_demo_bob" });
+
+describe("copying from an Account of the same Instance", () => {
+  it("asks first, and copies nothing when the user cancels", async () => {
+    const { fake, setup, onDone, folders } = await sameInstance();
+    await setup.saveName();
+    setup.sourceId = 1;
+    await setup.copyFolders();
+    expect(setup.shared.map(({ accountName }) => accountName)).toEqual(["Private", "Private"]);
+    setup.cancelShared();
+    expect([setup.shared, setup.step]).toEqual([[], "folders"]);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(await folders()).toEqual([]);
+
+    await setup.copyFolders();
+    fake.failNext("copyWatchedFoldersFrom");
+    await setup.confirmShared();
+    expect([setup.shared, setup.failed]).toEqual([[], true]);
+
+    await setup.copyFolders();
+    await setup.confirmShared();
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(await folders()).toHaveLength(2);
+  });
+
+  it("does not ask for the folders of an Account elsewhere", async () => {
+    const { setup, onDone } = await sameInstance();
+    await setup.saveName();
+    setup.sourceId = 2;
+    await setup.copyFolders();
+    expect(setup.shared).toEqual([]);
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it("shows the question", async () => {
+    await locale.set("en");
+    const { setup, onDone } = await sameInstance();
+    render(AccountSetupScreen, { setup });
+    await setup.saveName();
+    setup.sourceId = 1;
+    await fireEvent.click(await screen.findByRole("button", { name: en.setup_folders_copy }));
+    expect(await screen.findByTestId("shared-folders-dialog")).toHaveTextContent(en.shared_folders_effect_ai);
+    expect(screen.getByRole("button", { name: en.shared_folders_cancel })).toHaveFocus();
+    await fireEvent.click(screen.getByRole("button", { name: en.shared_folders_copy }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
   });
 });
 

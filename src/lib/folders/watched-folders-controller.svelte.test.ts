@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
+import { DEMO_ACCOUNTS } from "../tauri/demo-accounts";
 import { DEMO_PICKED_FOLDER, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import type { AddFolderRefusal, ExclusionRefusal, WatchedFolder } from "../tauri/desktop-adapter";
 import {
@@ -52,6 +53,49 @@ describe("WatchedFoldersController", () => {
     expect(controller.folders[1].counts).toEqual({ pending: 0, synchronized: 0, duplicate: 0, failed: 0 });
     expect(controller.adding).toBe(false);
     expect(controller.problem).toBeNull();
+  });
+
+  it("asks before it adds a folder another Account of the same Instance watches", async () => {
+    const fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS });
+    await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_bob" });
+    fake.setPickedFolder("/home/anna/Documents");
+    const controller = new WatchedFoldersController(fake.forAccount(5));
+
+    await controller.add("Choose");
+    expect(controller.sharedCandidate).toEqual({
+      path: "/home/anna/Documents",
+      shared: [{ path: "/home/anna/Documents", accountName: "Private", existingPath: paperless.path }],
+    });
+    expect(controller.adding).toBe(false);
+    controller.cancelShared();
+    expect(controller.sharedCandidate).toBeNull();
+    await expect(fake.forAccount(5).listWatchedFolders()).resolves.toEqual([]);
+
+    await controller.add("Choose");
+    fake.failNext("addWatchedFolder");
+    await controller.confirmShared();
+    expect(controller.sharedCandidate).toBeNull();
+    expect(controller.problem).toEqual({ kind: "addFailed" });
+
+    await controller.add("Choose");
+    await controller.confirmShared();
+    expect(controller.sharedCandidate).toBeNull();
+    expect(controller.problem).toBeNull();
+    expect(controller.folders.map((folder) => folder.path)).toEqual(["/home/anna/Documents"]);
+  });
+
+  it("does not ask on another Instance, and refuses an overlap within the Account", async () => {
+    const fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS });
+    fake.setPickedFolder(paperless.path);
+    const company = new WatchedFoldersController(fake.forAccount(2));
+    await company.add("Choose");
+    expect(company.sharedCandidate).toBeNull();
+    expect(company.folders.map((folder) => folder.path)).toContain(paperless.path);
+
+    const own = new WatchedFoldersController(fake.forAccount(1));
+    await own.add("Choose");
+    expect(own.sharedCandidate).toBeNull();
+    expect(own.problem).toMatchObject({ kind: "refused", refusal: { kind: "alreadyWatched" } });
   });
 
   it("does nothing when the picker is cancelled", async () => {
