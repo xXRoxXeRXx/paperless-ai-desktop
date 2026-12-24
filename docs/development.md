@@ -33,6 +33,8 @@ The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` 
 
 A start with `--send <path>…` hands the files to the running copy, or keeps them until its own window is ready ([sent_files.rs](../src-tauri/src/sent_files.rs)). The "Send to" entry of Windows does this. The installer creates it ([installer-hooks.nsh](../src-tauri/windows/installer-hooks.nsh)), so `npx tauri dev` has none: start the built `.exe` with `--send` instead. The entry is named after `productName`; to test an installer next to the installed app, also change `productName` and `mainBinaryName`, because the installer closes every running program with the same `.exe` name.
 
+On macOS the entry is a Service, declared in [Info.plist](../src-tauri/Info.plist) and answered by [finder_service.rs](../src-tauri/src/finder_service.rs). It needs no installer and no notarization, and it goes away with the app; a Quick Action would be a file of its own in `~/Library/Services` that stays behind. macOS passes the files as a call to the running app, not as `--send`. Only a bundled app has the entry, so test it with `npx tauri build --bundles app` and the app in `/Applications`. macOS caches Services: after a change run `/System/Library/CoreServices/pbs -update` and restart the Finder. `NSPortName` has to be the name of the app, so change it together with `productName`.
+
 The plugin does not find the running copy in these cases, and a second one starts:
 
 - Linux without a D-Bus session bus.
@@ -57,11 +59,11 @@ To add or change a string:
 3. A count that can exceed 999 is `{count, number}` or, in a plural, `#`, so it gets the separators of the language. Polish needs `one`, `few`, `many` and `other`; Chinese and Japanese only `other`.
 4. An apostrophe directly before a brace (`l'{name}`) switches the placeholder off. Rephrase.
 
-The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys.
+The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys. The title of the Finder entry is in `src-tauri/macos/<language>.lproj/ServicesMenu.strings`, because macOS reads it from the app bundle.
 
 The system language is mapped to a UI language twice: `resolveLocale` in the frontend and `Locale::from_tag` in the backend. Both are tested with `language-tags.json`. Every `pt-*` is Portuguese (Brazil); Traditional Chinese falls back to English.
 
-To add a language, extend `index.ts`, the `Language` and `Locale` enums, the tray texts, `language-tags.json`, `terms.md` and the README. If Geist lacks its characters, name system fonts for it in `app.css`, as for Chinese and Japanese.
+To add a language, extend `index.ts`, the `Language` and `Locale` enums, the tray texts, the Finder entry (also in `tauri.conf.json`), `language-tags.json`, `terms.md` and the README. If Geist lacks its characters, name system fonts for it in `app.css`, as for Chinese and Japanese.
 
 To see a language, start the browser with it as its language, or choose it in Settings. Check long texts at the minimum window size of 800 × 560.
 

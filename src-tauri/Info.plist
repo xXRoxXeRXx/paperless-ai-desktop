@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the Info.plist that Tauri writes for the macOS app. -->
+<plist version="1.0">
+<dict>
+	<!-- Tauri writes "English"; this is the name of its folder in macos/. -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<!-- The entry in the Finder (#68), answered by src/finder_service.rs. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<!-- Also the key of the translations in macos/*.lproj/ServicesMenu.strings. -->
+				<key>default</key>
+				<string>Send to Paperless-AI Desktop</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>sendFiles</string>
+			<!-- The name of the app, not of its executable. -->
+			<key>NSPortName</key>
+			<string>Paperless-AI Desktop</string>
+			<!-- Empty, but there: without it macOS may leave the entry turned off. -->
+			<key>NSRequiredContext</key>
+			<dict/>
+			<!-- Every file, but no folder. The app names the files it cannot send. -->
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

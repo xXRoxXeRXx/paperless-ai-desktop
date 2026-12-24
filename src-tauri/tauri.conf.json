@@ -54,6 +54,20 @@
         "installerHooks": "./windows/installer-hooks.nsh"
       }
     },
+    "macOS": {
+      "files": {
+        "Resources/de.lproj": "./macos/de.lproj",
+        "Resources/en.lproj": "./macos/en.lproj",
+        "Resources/es.lproj": "./macos/es.lproj",
+        "Resources/fr.lproj": "./macos/fr.lproj",
+        "Resources/it.lproj": "./macos/it.lproj",
+        "Resources/ja.lproj": "./macos/ja.lproj",
+        "Resources/nl.lproj": "./macos/nl.lproj",
+        "Resources/pl.lproj": "./macos/pl.lproj",
+        "Resources/pt-BR.lproj": "./macos/pt-BR.lproj",
+        "Resources/zh-Hans.lproj": "./macos/zh-Hans.lproj"
+      }
+    },
     "publisher": "xXRoxXeRXx",
     "copyright": "Copyright © 2026 xXRoxXeRXx"
   }

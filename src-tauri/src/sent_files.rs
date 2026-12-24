@@ -1,7 +1,8 @@
 //! Sent Files: files the user sends to one Account from the file manager, without a Watched Folder.
 //!
 //! - The entry in the file manager starts the app with [`SEND_ARGUMENT`] and the paths. A copy that is
-//!   running already gets them from the second start. They wait in [`FilesToSend`] until the window
+//!   running already gets them from the second start. On macOS the Finder hands them to the running
+//!   app instead (`finder_service.rs`). They wait in [`FilesToSend`] until the window
 //!   takes them, because the user may have to choose the Account.
 //! - [`send`] queues each file as a row of `local_files` without a Watched Folder. From there it goes
 //!   through Queued Synchronization like every Local File: checksum lookup first, then the upload.

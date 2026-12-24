@@ -7,6 +7,8 @@ pub mod credentials;
 pub mod db;
 pub mod failure;
 pub mod file_types;
+#[cfg(target_os = "macos")]
+mod finder_service;
 pub mod hashing;
 pub mod instance;
 pub mod instance_session;
@@ -82,6 +84,15 @@ pub fn run() {
                     &std::env::args_os().collect::<Vec<_>>(),
                     &std::env::current_dir().unwrap_or_default(),
                 ));
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                finder_service::register(move |files| {
+                    log::info!("{} files sent from the Finder", files.len());
+                    tray::show_main_window(&handle);
+                    hand_to_window(&handle, files);
+                });
+            }
             // The tray reads the Accounts and the locale managed above.
             tray::setup(app)?;
             show_window_unless_hidden(app.handle(), stored.start_with_system);
@@ -156,7 +167,12 @@ fn on_second_start(app: &tauri::AppHandle, args: &[String], directory: &std::pat
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || tray::show_main_window(&handle));
     }
-    let files = sent_files::paths_to_send(args, directory);
+    hand_to_window(app, sent_files::paths_to_send(args, directory));
+}
+
+/// Keeps the files the user sent until the window takes them, and tells it. A window that is still
+/// loading misses that, but asks for them itself.
+fn hand_to_window(app: &tauri::AppHandle, files: Vec<String>) {
     if !files.is_empty() {
         app.state::<sent_files::FilesToSend>().add(files);
         let _ = app.emit(sent_files::FILES_TO_SEND, ());
@@ -229,6 +245,41 @@ mod tests {
         // Hidden until `show_window_unless_hidden` decides, so a start from the login item
         // never flashes the window.
         assert_eq!(config["app"]["windows"][0]["visible"], false);
+    }
+
+    #[test]
+    fn finder_entry_is_declared_and_translated() {
+        let plist = include_str!("../Info.plist");
+        // The selector in `finder_service` starts with it.
+        assert!(plist.contains("<string>sendFiles</string>"));
+        assert!(plist.contains(&format!("<string>{PRODUCT_NAME}</string>")));
+        let title = format!("Send to {PRODUCT_NAME}");
+        assert!(plist.contains(&format!("<string>{title}</string>")));
+
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let files = config["bundle"]["macOS"]["files"].as_object().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let languages = std::fs::read_dir(root.join("../src/lib/i18n"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "language-tags.json")
+            .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert_eq!(languages.len(), files.len());
+        for language in languages {
+            let source = files[&format!("Resources/{language}.lproj")]
+                .as_str()
+                .unwrap();
+            let strings =
+                std::fs::read_to_string(root.join(source).join("ServicesMenu.strings")).unwrap();
+            let translation = strings
+                .trim()
+                .strip_prefix(&format!("\"{title}\" = \""))
+                .and_then(|rest| rest.strip_suffix("\";"))
+                .unwrap_or_else(|| panic!("{language}: {strings}"));
+            assert!(translation.contains(PRODUCT_NAME), "{language}");
+        }
     }
 
     #[test]
