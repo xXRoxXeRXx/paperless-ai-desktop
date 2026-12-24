@@ -16,7 +16,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 - Synchronization is read-only on disk: Local Files and folders stay byte-for-byte untouched, and a local deletion changes nothing on the Instance.
 - The sync engine depends on the `InstanceClient` trait and is tested against `FakeInstance` for both kinds of Instance, never against HTTP.
 - The frontend reaches the backend only through the desktop adapter (`src/lib/tauri/desktop-adapter.ts`). The fake adapter makes every screen runnable in a plain browser via `npm run dev`.
-- Every visible string lives in `src/lib/i18n/en.json` and `de.json`.
+- Every visible string lives in `src/lib/i18n/`, one file per language with `en.json` as the source; the tray texts are in `src-tauri/src/tray.rs`. A new or changed string goes into all ten languages, with the words from `terms.md` ([how](docs/development.md#languages)).
 - Colours come from the tokens ported from the Paperless-AI web UI (`src/app.css`).
 
 ## Instance facts that are easy to get wrong
@@ -41,4 +41,4 @@ Lymic (https://github.com/xXRoxXeRXx/lymic) is the blueprint for the watcher, qu
 
 ## Done means
 
-`npm run check`, `npm test`, `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` pass. For UI changes, the screen has also been checked in the browser, in light and dark mode, German and English.
+`npm run check`, `npm test`, `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` pass. For UI changes, the screen has also been checked in the browser, in light and dark mode, in English, German and one of the longer languages (French or Polish).

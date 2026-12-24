@@ -9,7 +9,7 @@
   import Plus from "lucide-svelte/icons/plus";
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
-  import { _ } from "svelte-i18n";
+  import { _, number } from "svelte-i18n";
   import { instanceNameKey } from "../instance/instance-name";
   import type { InstanceKind, StateCounts } from "../tauri/desktop-adapter";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
@@ -118,7 +118,7 @@
                 <div class="flex items-center gap-1.5" data-testid="folder-count-{count.key}">
                   <span class="status-dot {count.dot}" aria-hidden="true"></span>
                   <dt class="text-muted">{$_(count.label)}</dt>
-                  <dd class="font-medium text-fg tabular-nums">{folder.counts[count.key]}</dd>
+                  <dd class="font-medium text-fg tabular-nums">{$number(folder.counts[count.key])}</dd>
                 </div>
               {/each}
             </dl>

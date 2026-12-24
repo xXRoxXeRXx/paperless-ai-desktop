@@ -5,7 +5,8 @@
   import Moon from "lucide-svelte/icons/moon";
   import Sun from "lucide-svelte/icons/sun";
   import { _ } from "svelte-i18n";
-  import type { LanguageSetting, ThemeSetting } from "../tauri/desktop-adapter";
+  import { localeNames } from "../i18n/index";
+  import type { ThemeSetting } from "../tauri/desktop-adapter";
   import Dropdown from "../ui/Dropdown.svelte";
   import type { UpdateController } from "../update/update-controller.svelte";
   import SwitchRow from "./SwitchRow.svelte";
@@ -35,25 +36,23 @@
       {$_("settings_appearance")}
     </h2>
     <div class="mt-3 divide-y divide-border rounded-xl border border-border bg-sheet">
-      <fieldset class="p-4">
-        <legend class="label float-left mb-2 w-full">{$_("settings_language")}</legend>
-        <div class="{group} clear-both grid-cols-3" data-testid="settings-language">
-          {#each LANGUAGE_OPTIONS as value (value)}
-            <label class={segment}>
-              <input
-                class="sr-only"
-                type="radio"
-                name="language"
-                {value}
-                checked={controller.preferences.language === value}
-                onchange={() => controller.update({ language: value as LanguageSetting })}
-              />
-              {$_(`settings_language_${value}`)}
-            </label>
-          {/each}
+      <div class="flex items-center gap-4 p-4">
+        <div class="min-w-0 flex-1">
+          <span class="label mb-0" id="settings-language-title">{$_("settings_language")}</span>
+          <p class="hint mt-1" id="settings-language-hint">{$_("settings_language_hint")}</p>
         </div>
-        <p class="hint mt-2">{$_("settings_language_hint")}</p>
-      </fieldset>
+        <Dropdown
+          class="w-48 shrink-0"
+          value={controller.preferences.language}
+          options={LANGUAGE_OPTIONS}
+          label={(language) => (language === "system" ? $_("settings_language_system") : localeNames[language])}
+          lang={(language) => (language === "system" ? undefined : language)}
+          onChange={(language) => controller.update({ language })}
+          labelledBy="settings-language-title"
+          describedBy="settings-language-hint"
+          testid="settings-language"
+        />
+      </div>
 
       <fieldset class="p-4">
         <legend class="label float-left mb-2 w-full">{$_("settings_theme")}</legend>
@@ -79,7 +78,7 @@
       <div class="flex items-center gap-4 p-4">
         <span class="label mb-0 min-w-0 flex-1" id="settings-accent-title">{$_("settings_accent")}</span>
         <Dropdown
-          class="w-40 shrink-0"
+          class="w-48 shrink-0"
           value={controller.preferences.accent}
           options={ACCENT_OPTIONS}
           label={(accent) => $_(`settings_accent_${accent}`)}
@@ -104,7 +103,7 @@
           <p class="hint mt-1" id="settings-parallelism-hint">{$_("settings_parallelism_hint")}</p>
         </div>
         <Dropdown
-          class="w-40 shrink-0 tabular-nums"
+          class="w-48 shrink-0 tabular-nums"
           value={controller.preferences.uploadParallelism}
           options={PARALLELISM_OPTIONS}
           label={String}

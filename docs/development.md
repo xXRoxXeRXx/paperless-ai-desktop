@@ -44,6 +44,25 @@ The plugin does not find the running copy in these cases, and a second one start
 - `cargo test -- --ignored` also runs the tests against the real keyring and against real servers.
 - The Paperless-ngx fixtures are recorded with [scripts/ngx-fixtures](../scripts/ngx-fixtures/README.md). Do not edit them by hand.
 
+## Languages
+
+`src/lib/i18n/` holds one file per language. `en.json` is the source.
+
+To add or change a string:
+
+1. Put it into `en.json` and into **all** other languages, under the same key. Tests fail on missing or extra keys, other placeholders, missing plural categories and translated product names.
+2. Use the words and the form of address from [terms.md](../src/lib/i18n/terms.md).
+3. A count that can exceed 999 is `{count, number}` or, in a plural, `#`, so it gets the separators of the language. Polish needs `one`, `few`, `many` and `other`; Chinese and Japanese only `other`.
+4. An apostrophe directly before a brace (`l'{name}`) switches the placeholder off. Rephrase.
+
+The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys.
+
+The system language is mapped to a UI language twice: `resolveLocale` in the frontend and `Locale::from_tag` in the backend. Both are tested with `language-tags.json`. Every `pt-*` is Portuguese (Brazil); Traditional Chinese falls back to English.
+
+To add a language, extend `index.ts`, the `Language` and `Locale` enums, the tray texts, `language-tags.json`, `terms.md` and the README. If Geist lacks its characters, name system fonts for it in `app.css`, as for Chinese and Japanese.
+
+To see a language, start the browser with it as its language, or choose it in Settings. Check long texts at the minimum window size of 800 × 560.
+
 ## The fake in the browser
 
 `npm run dev` runs every screen against `FakeDesktopAdapter`. It is on `window.__desktopFake`, for example `setSyncStatus` and `emitSyncProgress`. These act on the Account that signed in last, at first Account 1; `forAccount(2).setSyncStatus("offline")` acts on another one. `unlockKeyring(account)` plays a keyring that was locked at start.

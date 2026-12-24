@@ -342,7 +342,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 - No direct Paperless-ngx support, and no Paperless-AI without an archive configured.
 - No Microsoft Store (MSIX), Snap, Homebrew or AUR packages, and no Windows Virtual Library.
 - No Windows code signing and no macOS notarization. Users see a SmartScreen or Gatekeeper warning on first install.
-- No languages other than German and English (the setup allows adding more).
+- No languages other than German and English (the setup allows adding more). Superseded by [#63](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues/63).
 - No deletion of Documents, ever.
 
 ## 7. Design Considerations

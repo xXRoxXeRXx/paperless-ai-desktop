@@ -9,6 +9,7 @@
     value,
     options,
     label,
+    lang,
     onChange,
     leading,
     labelledBy,
@@ -20,6 +21,8 @@
     options: readonly T[];
     /** The visible text of an option. */
     label: (option: T) => string;
+    /** The language of that text, when it is not the UI language. */
+    lang?: (option: T) => string | undefined;
     /** Called only when another option than the current one is chosen. */
     onChange: (option: T) => void;
     /** Shown left of the text of an option, for example a swatch. */
@@ -126,7 +129,7 @@
 
 {#snippet content(option: T)}
   {@render leading?.(option)}
-  <span class="min-w-0 flex-1 truncate">{label(option)}</span>
+  <span class="min-w-0 flex-1 truncate" lang={lang?.(option)}>{label(option)}</span>
 {/snippet}
 
 <div class="relative {className}">

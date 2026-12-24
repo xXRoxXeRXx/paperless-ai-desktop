@@ -1,6 +1,6 @@
 //! The system tray: an icon that shows the state of Synchronization and a menu with a state line,
 //! Open, Pause all/Resume all and Quit. Closing the main window hides it; Quit in the menu exits. The
-//! texts follow the Rust locale (German or English per the Language setting).
+//! texts follow the Rust locale (per the Language setting).
 //!
 //! Ported from Lymic's `app/tray.rs` (menu built once, items kept in state and updated in place;
 //! left click opens the window except on macOS, where it opens the menu). Lymic shows one icon;
@@ -275,10 +275,171 @@ const DE: Texts = Texts {
     quit: "Beenden",
 };
 
+const ES: Texts = Texts {
+    synchronized: "Sincronizado",
+    synchronizing: "Sincronizando…",
+    synchronizing_count: "Sincronizando {done} de {total}",
+    paused: "En pausa",
+    offline: "Sin conexión",
+    http_refused: "No estás en tu red doméstica",
+    sign_in_required: "Es necesario iniciar sesión",
+    companion_mode: "Inicia sesión en Paperless-ngx",
+    account_unavailable: "No se pueden abrir los datos de esta cuenta",
+    failed_one: "No se pudo sincronizar 1 archivo",
+    failed_other: "No se pudieron sincronizar {count} archivos",
+    problems: "{count} cuentas requieren tu atención",
+    pause: "Pausar todo",
+    resume: "Reanudar todo",
+    open: "Abrir Paperless-AI Desktop",
+    quit: "Salir",
+};
+
+const FR: Texts = Texts {
+    synchronized: "Synchronisé",
+    synchronizing: "Synchronisation…",
+    synchronizing_count: "Synchronisation de {done} sur {total}",
+    paused: "En pause",
+    offline: "Hors ligne",
+    http_refused: "Hors de votre réseau domestique",
+    sign_in_required: "Connexion requise",
+    companion_mode: "Se connecter à Paperless-ngx",
+    account_unavailable: "Impossible d'ouvrir les données de ce compte",
+    failed_one: "1 fichier n'a pas pu être synchronisé",
+    failed_other: "{count} fichiers n'ont pas pu être synchronisés",
+    problems: "{count} comptes requièrent votre attention",
+    pause: "Tout mettre en pause",
+    resume: "Tout reprendre",
+    open: "Ouvrir Paperless-AI Desktop",
+    quit: "Quitter",
+};
+
+const IT: Texts = Texts {
+    synchronized: "Sincronizzato",
+    synchronizing: "Sincronizzazione…",
+    synchronizing_count: "Sincronizzazione di {done} su {total}",
+    paused: "In pausa",
+    offline: "Offline",
+    http_refused: "Non sei nella tua rete domestica",
+    sign_in_required: "Accesso richiesto",
+    companion_mode: "Accedi a Paperless-ngx",
+    account_unavailable: "Impossibile aprire i dati di questo account",
+    failed_one: "Impossibile sincronizzare 1 file",
+    failed_other: "Impossibile sincronizzare {count} file",
+    problems: "{count} account richiedono attenzione",
+    pause: "Metti tutto in pausa",
+    resume: "Riprendi tutto",
+    open: "Apri Paperless-AI Desktop",
+    quit: "Esci",
+};
+
+const NL: Texts = Texts {
+    synchronized: "Gesynchroniseerd",
+    synchronizing: "Synchroniseren…",
+    synchronizing_count: "{done} van {total} synchroniseren",
+    paused: "Gepauzeerd",
+    offline: "Offline",
+    http_refused: "Niet in je thuisnetwerk",
+    sign_in_required: "Inloggen vereist",
+    companion_mode: "Log in bij Paperless-ngx",
+    account_unavailable: "De gegevens van dit account kunnen niet worden geopend",
+    failed_one: "1 bestand kon niet worden gesynchroniseerd",
+    failed_other: "{count} bestanden konden niet worden gesynchroniseerd",
+    problems: "{count} accounts vragen je aandacht",
+    pause: "Alles pauzeren",
+    resume: "Alles hervatten",
+    open: "Paperless-AI Desktop openen",
+    quit: "Afsluiten",
+};
+
+// "Nie udało się" and "Problemy z" take the same plural form after every number from 2.
+const PL: Texts = Texts {
+    synchronized: "Zsynchronizowano",
+    synchronizing: "Synchronizowanie…",
+    synchronizing_count: "Synchronizowanie {done} z {total}",
+    paused: "Wstrzymano",
+    offline: "Offline",
+    http_refused: "Poza Twoją siecią domową",
+    sign_in_required: "Wymagane logowanie",
+    companion_mode: "Zaloguj się do Paperless-ngx",
+    account_unavailable: "Nie można otworzyć danych tego konta",
+    failed_one: "Nie udało się zsynchronizować 1 pliku",
+    failed_other: "Nie udało się zsynchronizować {count} plików",
+    problems: "Problemy z {count} kontami",
+    pause: "Wstrzymaj wszystko",
+    resume: "Wznów wszystko",
+    open: "Otwórz Paperless-AI Desktop",
+    quit: "Zakończ",
+};
+
+const PT_BR: Texts = Texts {
+    synchronized: "Sincronizado",
+    synchronizing: "Sincronizando…",
+    synchronizing_count: "Sincronizando {done} de {total}",
+    paused: "Em pausa",
+    offline: "Off-line",
+    http_refused: "Fora da sua rede doméstica",
+    sign_in_required: "É necessário entrar",
+    companion_mode: "Entre no Paperless-ngx",
+    account_unavailable: "Não é possível abrir os dados desta conta",
+    failed_one: "Não foi possível sincronizar 1 arquivo",
+    failed_other: "Não foi possível sincronizar {count} arquivos",
+    problems: "{count} contas precisam de atenção",
+    pause: "Pausar tudo",
+    resume: "Retomar tudo",
+    open: "Abrir o Paperless-AI Desktop",
+    quit: "Sair",
+};
+
+const ZH_HANS: Texts = Texts {
+    synchronized: "已同步",
+    synchronizing: "正在同步…",
+    synchronizing_count: "正在同步第 {done} 个，共 {total} 个",
+    paused: "已暂停",
+    offline: "离线",
+    http_refused: "不在您的家庭网络中",
+    sign_in_required: "需要登录",
+    companion_mode: "请登录 Paperless-ngx",
+    account_unavailable: "无法打开此账号的数据",
+    failed_one: "1 个文件未能同步",
+    failed_other: "{count} 个文件未能同步",
+    problems: "{count} 个账号需要处理",
+    pause: "全部暂停",
+    resume: "全部继续",
+    open: "打开 Paperless-AI Desktop",
+    quit: "退出",
+};
+
+const JA: Texts = Texts {
+    synchronized: "同期済み",
+    synchronizing: "同期しています…",
+    synchronizing_count: "同期しています（{done}/{total}）",
+    paused: "一時停止中",
+    offline: "オフライン",
+    http_refused: "ホームネットワークの外です",
+    sign_in_required: "サインインが必要です",
+    companion_mode: "Paperless-ngx にサインインしてください",
+    account_unavailable: "このアカウントのデータを開けません",
+    failed_one: "1 件のファイルを同期できませんでした",
+    failed_other: "{count} 件のファイルを同期できませんでした",
+    problems: "{count} 件のアカウントで対応が必要です",
+    pause: "すべて一時停止",
+    resume: "すべて再開",
+    open: "Paperless-AI Desktop を開く",
+    quit: "終了",
+};
+
 fn texts(locale: Locale) -> &'static Texts {
     match locale {
         Locale::En => &EN,
         Locale::De => &DE,
+        Locale::Es => &ES,
+        Locale::Fr => &FR,
+        Locale::It => &IT,
+        Locale::Nl => &NL,
+        Locale::Pl => &PL,
+        Locale::PtBr => &PT_BR,
+        Locale::ZhHans => &ZH_HANS,
+        Locale::Ja => &JA,
     }
 }
 
@@ -545,6 +706,19 @@ pub fn show_main_window(app: &AppHandle) {
 mod tests {
     use super::*;
 
+    const LOCALES: [Locale; 10] = [
+        Locale::En,
+        Locale::De,
+        Locale::Es,
+        Locale::Fr,
+        Locale::It,
+        Locale::Nl,
+        Locale::Pl,
+        Locale::PtBr,
+        Locale::ZhHans,
+        Locale::Ja,
+    ];
+
     fn account(id: i64, status: SyncStatus) -> TrayAccount {
         TrayAccount {
             id,
@@ -679,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn status_lines_in_both_languages() {
+    fn status_lines_in_english_and_german() {
         for (input, en, de) in [
             (
                 input(SyncStatus::Synchronized),
@@ -765,6 +939,46 @@ mod tests {
         let mut running = account(2, SyncStatus::Synchronizing);
         running.set_progress(2, 10);
         assert_eq!(combined(vec![paused, running]).1, "Synchronizing 3 of 10");
+    }
+
+    #[test]
+    fn every_language_has_texts_that_fit_the_tooltip() {
+        for locale in LOCALES {
+            let texts = texts(locale);
+            for (text, placeholders) in [
+                (texts.synchronizing_count, vec!["{done}", "{total}"]),
+                (texts.failed_other, vec!["{count}"]),
+                (texts.problems, vec!["{count}"]),
+            ] {
+                for placeholder in placeholders {
+                    assert!(text.contains(placeholder), "{locale:?}: {text}");
+                }
+            }
+            for text in [texts.synchronized, texts.pause, texts.resume, texts.quit] {
+                assert!(!text.is_empty(), "{locale:?}");
+            }
+            assert!(texts.open.contains(crate::PRODUCT_NAME), "{locale:?}");
+
+            for (state, status, failed) in [
+                (AccountState::Unavailable, SyncStatus::Synchronized, 0),
+                (AccountState::SignedOut, SyncStatus::Synchronized, 0),
+                (AccountState::SignedIn, SyncStatus::Offline, 0),
+                (AccountState::SignedIn, SyncStatus::HttpRefused, 0),
+                (AccountState::SignedIn, SyncStatus::CompanionMode, 0),
+                (AccountState::SignedIn, SyncStatus::Synchronized, 1),
+                (AccountState::SignedIn, SyncStatus::Synchronized, 99_999),
+            ] {
+                let account = TrayAccount {
+                    name: "x".repeat(300),
+                    state,
+                    failed,
+                    ..account(1, status)
+                };
+                let tooltip = view(&of(vec![account]), locale).tooltip;
+                let length = tooltip.encode_utf16().count();
+                assert!(length <= 127, "{locale:?}, {length}: {tooltip}");
+            }
+        }
     }
 
     #[test]

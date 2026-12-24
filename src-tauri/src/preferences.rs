@@ -17,7 +17,7 @@ pub const START_WITH_SYSTEM_SETTING: &str = "app.start_with_system";
 /// Check for updates at start and every 24 hours, on unless the user turned it off.
 pub const CHECK_FOR_UPDATES_SETTING: &str = "app.check_for_updates";
 
-/// UI language: the system's, or a fixed one.
+/// UI language: the system's, or a fixed one. The names are stored and are those of the frontend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Language {
@@ -25,6 +25,16 @@ pub enum Language {
     System,
     De,
     En,
+    Es,
+    Fr,
+    It,
+    Nl,
+    Pl,
+    #[serde(rename = "pt-BR")]
+    PtBr,
+    #[serde(rename = "zh-Hans")]
+    ZhHans,
+    Ja,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -180,6 +190,33 @@ mod tests {
         save(&pool, &chosen).await.unwrap();
         assert_eq!(load(&pool).await, chosen);
         assert_eq!(upload_parallelism(&pool).await, 8);
+    }
+
+    #[tokio::test]
+    async fn stores_every_language_under_the_name_the_frontend_uses() {
+        let pool = test_app_pool().await;
+        for (language, name) in [
+            (Language::System, "system"),
+            (Language::De, "de"),
+            (Language::En, "en"),
+            (Language::Es, "es"),
+            (Language::Fr, "fr"),
+            (Language::It, "it"),
+            (Language::Nl, "nl"),
+            (Language::Pl, "pl"),
+            (Language::PtBr, "pt-BR"),
+            (Language::ZhHans, "zh-Hans"),
+            (Language::Ja, "ja"),
+        ] {
+            let chosen = Preferences {
+                language,
+                ..Preferences::default()
+            };
+            save(&pool, &chosen).await.unwrap();
+            let stored: Option<String> = settings::get(&pool, LANGUAGE_SETTING).await.unwrap();
+            assert_eq!(stored.as_deref(), Some(name));
+            assert_eq!(load(&pool).await.language, language);
+        }
     }
 
     #[tokio::test]

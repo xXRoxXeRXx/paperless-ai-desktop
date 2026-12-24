@@ -41,7 +41,7 @@ Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXR
 - **Clear status**: See what is synchronized, what failed and why, and open each Document from the activity list. Retry failed files, or pause Synchronization at any time.
 - **Runs in the background**: Lives in the system tray, starts with your computer and checks for updates. An update installs only when you confirm it.
 - **Safe sign-in**: The API Key or API Token is kept in your system's keyring, and your password is never stored.
-- **Looks at home**: German and English, light and dark mode, four accent colors.
+- **Looks at home**: Ten [languages](#languages), light and dark mode, four accent colors.
 
 ## Requirements
 
@@ -62,6 +62,12 @@ One of these servers (the "Instance"):
 - **Paperless-ngx:** PDF, images (JPG, PNG, TIFF, WebP, GIF, BMP, HEIC) and text (TXT, Markdown, CSV). Office files (Word, Excel, PowerPoint, OpenDocument, RTF) and e-mail (EML) need Tika in Paperless-ngx (`PAPERLESS_TIKA_ENABLED`); turn on **Tika is enabled in Paperless-ngx** on the **Account** page in the app to have them uploaded.
 
 Hidden and temporary files (`~$*`, `*.tmp`, `*.part`, `Thumbs.db`) are skipped, and each Watched Folder can exclude more with Exclusion Patterns.
+
+## Languages
+
+English, German, French, Spanish, Italian, Dutch, Polish, Portuguese (Brazil), Chinese (Simplified) and Japanese, the same as the [mobile app](https://github.com/xXRoxXeRXx/paperless-ai-app). The app follows the language of your computer; you can choose another one under **Settings**.
+
+These translations have **not been read by someone who speaks the language** yet: French, Spanish, Italian, Dutch, Polish, Portuguese (Brazil), Chinese (Simplified) and Japanese. If something reads wrong, please [open an issue](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues) or send a pull request. The texts are in [src/lib/i18n/](src/lib/i18n/), and [docs/development.md](docs/development.md#languages) explains how to change them.
 
 ## Install
 

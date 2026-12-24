@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import type { SupportedLocale } from "../i18n/index";
 import { demoAccounts } from "./demo-accounts";
 import { FakeDesktopAdapter } from "./fake-desktop-adapter";
 
@@ -262,7 +263,7 @@ export interface FailureReason {
   detail: string | null;
 }
 
-export type LanguageSetting = "system" | "de" | "en";
+export type LanguageSetting = "system" | SupportedLocale;
 export type ThemeSetting = "system" | "light" | "dark";
 export type AccentSetting = "iris" | "blue" | "green" | "orange";
 

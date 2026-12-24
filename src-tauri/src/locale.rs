@@ -1,38 +1,57 @@
 //! The UI language on the Rust side (tray menu, notifications). It follows the same Language
-//! setting as the webview: System (the OS language, English when it is neither German nor
-//! English), Deutsch or English. Ported in spirit from Lymic's `app/locale.rs`.
+//! setting as the webview: System (the OS language, English when the app has no texts in it) or one
+//! of the languages below. Ported in spirit from Lymic's `app/locale.rs`.
 
 use crate::preferences::Language;
-use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
 /// A language the app has texts for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Locale {
     #[default]
     En,
     De,
+    Es,
+    Fr,
+    It,
+    Nl,
+    Pl,
+    PtBr,
+    ZhHans,
+    Ja,
 }
 
 impl Locale {
-    /// Maps a language tag such as `de-AT`, `de_DE.UTF-8` or `en-US`; English when none fits.
+    /// Maps a language tag such as `de-AT`, `de_DE.UTF-8` or `en-US`; English when none fits. The
+    /// same rules as `resolveLocale` in the frontend; `language-tags.json` tests both.
     pub fn from_tag(tag: &str) -> Self {
-        let language = tag
-            .split(['-', '_', '.'])
+        let tag = tag
+            .split(['.', '@'])
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        match language.as_str() {
+        let mut subtags = tag.split(['-', '_']);
+        match subtags.next().unwrap_or_default() {
             "de" => Self::De,
+            "es" => Self::Es,
+            "fr" => Self::Fr,
+            "it" => Self::It,
+            "nl" => Self::Nl,
+            "pl" => Self::Pl,
+            "pt" => Self::PtBr,
+            "ja" => Self::Ja,
+            "zh" => {
+                let subtags: Vec<&str> = subtags.collect();
+                let traditional = ["hant", "tw", "hk", "mo"];
+                // Traditional Chinese has no translation. A script in the tag counts more than
+                // the region.
+                if subtags.contains(&"hans") || !subtags.iter().any(|s| traditional.contains(s)) {
+                    Self::ZhHans
+                } else {
+                    Self::En
+                }
+            }
             _ => Self::En,
-        }
-    }
-
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::De => "de",
         }
     }
 }
@@ -47,6 +66,14 @@ pub fn resolve(language: Language, system_tag: Option<&str>) -> Locale {
     match language {
         Language::De => Locale::De,
         Language::En => Locale::En,
+        Language::Es => Locale::Es,
+        Language::Fr => Locale::Fr,
+        Language::It => Locale::It,
+        Language::Nl => Locale::Nl,
+        Language::Pl => Locale::Pl,
+        Language::PtBr => Locale::PtBr,
+        Language::ZhHans => Locale::ZhHans,
+        Language::Ja => Locale::Ja,
         Language::System => system_tag.map(Locale::from_tag).unwrap_or_default(),
     }
 }
@@ -106,16 +133,18 @@ impl CurrentLocale {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn maps_language_tags() {
-        assert_eq!(Locale::from_tag("de-AT"), Locale::De);
-        assert_eq!(Locale::from_tag("de_DE.UTF-8"), Locale::De);
-        assert_eq!(Locale::from_tag("DE"), Locale::De);
-        assert_eq!(Locale::from_tag("en-US"), Locale::En);
-        assert_eq!(Locale::from_tag("fr-FR"), Locale::En);
-        assert_eq!(Locale::from_tag(""), Locale::En);
+        // The list the frontend is tested with, too.
+        let tags: HashMap<String, Language> =
+            serde_json::from_str(include_str!("../../src/lib/i18n/language-tags.json")).unwrap();
+        assert!(tags.len() > 40);
+        for (tag, language) in tags {
+            assert_eq!(Locale::from_tag(&tag), resolve(language, None), "{tag}");
+        }
     }
 
     #[test]
@@ -123,7 +152,8 @@ mod tests {
         assert_eq!(resolve(Language::De, Some("en-US")), Locale::De);
         assert_eq!(resolve(Language::En, Some("de-DE")), Locale::En);
         assert_eq!(resolve(Language::System, Some("de-CH")), Locale::De);
-        assert_eq!(resolve(Language::System, Some("it-IT")), Locale::En);
+        assert_eq!(resolve(Language::System, Some("pt-PT")), Locale::PtBr);
+        assert_eq!(resolve(Language::System, Some("sv-SE")), Locale::En);
         assert_eq!(resolve(Language::System, None), Locale::En);
     }
 

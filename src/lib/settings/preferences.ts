@@ -1,4 +1,5 @@
-import type { AccentSetting, Preferences, ThemeSetting } from "../tauri/desktop-adapter";
+import { supportedLocales } from "../i18n/index";
+import type { AccentSetting, LanguageSetting, Preferences, ThemeSetting } from "../tauri/desktop-adapter";
 
 /** What the app uses until the stored preferences are read (the backend's defaults too). */
 export const DEFAULT_PREFERENCES: Preferences = {
@@ -10,7 +11,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   checkForUpdates: true,
 };
 
-export const LANGUAGE_OPTIONS = ["system", "de", "en"] as const;
+export const LANGUAGE_OPTIONS: readonly LanguageSetting[] = ["system", ...supportedLocales];
 export const THEME_OPTIONS = ["system", "light", "dark"] as const;
 export const ACCENT_OPTIONS = ["iris", "blue", "green", "orange"] as const;
 export const MIN_PARALLELISM = 1;

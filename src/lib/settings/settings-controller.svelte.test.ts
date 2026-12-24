@@ -60,7 +60,8 @@ describe("appearance helpers", () => {
 
   it("maps the language setting to a UI language", () => {
     expect(uiLocaleFor("system", "de-AT")).toBe("de");
-    expect(uiLocaleFor("system", "fr-FR")).toBe("en");
+    expect(uiLocaleFor("system", "zh-CN")).toBe("zh-Hans");
+    expect(uiLocaleFor("system", "sv-SE")).toBe("en");
     expect(uiLocaleFor("en", "de-DE")).toBe("en");
     expect(uiLocaleFor("de", "en-US")).toBe("de");
   });
@@ -183,13 +184,29 @@ describe("SettingsView", () => {
     await renderWith(new FakeDesktopAdapter({ preferences: { ...DEFAULT_PREFERENCES, language: "en" } }));
     expect(screen.getByRole("heading", { name: en.settings_appearance })).toBeInTheDocument();
 
-    const language = within(screen.getByRole("group", { name: en.settings_language }));
-    expect(language.getAllByRole("radio").map((radio) => radio.closest("label")?.textContent?.trim())).toEqual([
+    const language = screen.getByRole("combobox", { name: en.settings_language });
+    expect(language).toHaveTextContent("English");
+    expect(language).toHaveAccessibleDescription(en.settings_language_hint);
+    await fireEvent.click(language);
+    const languages = screen.getAllByRole("option");
+    expect(languages.map((option) => option.textContent?.trim())).toEqual([
       en.settings_language_system,
-      en.settings_language_de,
-      en.settings_language_en,
+      "Deutsch",
+      "English",
+      "Español",
+      "Français",
+      "Italiano",
+      "Nederlands",
+      "Polski",
+      "Português (Brasil)",
+      "简体中文",
+      "日本語",
     ]);
-    expect(language.getByRole("radio", { name: en.settings_language_en })).toBeChecked();
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("English");
+    // Read out, and drawn, in the language they name.
+    expect(languages[0].querySelector("[lang]")).toBeNull();
+    expect(screen.getByText("日本語")).toHaveAttribute("lang", "ja");
+    await fireEvent.click(language);
 
     const theme = within(screen.getByRole("group", { name: en.settings_theme }));
     expect(theme.getAllByRole("radio")).toHaveLength(3);
@@ -232,7 +249,7 @@ describe("SettingsView", () => {
     await fireEvent.click(screen.getByRole("radio", { name: en.settings_theme_dark }));
     await pick(en.settings_accent, en.settings_accent_green);
     await pick(en.settings_parallelism, "6");
-    await fireEvent.click(screen.getByRole("radio", { name: en.settings_language_de }));
+    await pick(en.settings_language, "Deutsch");
     await controller.update({});
 
     expect(element.dataset.theme).toBe("dark");

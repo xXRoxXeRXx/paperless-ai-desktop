@@ -198,6 +198,19 @@
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
+  /* Geist has no Chinese or Japanese characters. The system fonts are named, because the two
+     languages draw many shared characters differently and the generic fonts are those of the
+     system's language. Latin text stays Geist. */
+  html[lang='zh-Hans'] body,
+  span[lang='zh-Hans'] {
+    font-family: 'Geist Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC',
+      'Noto Sans SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', sans-serif;
+  }
+  html[lang='ja'] body,
+  span[lang='ja'] {
+    font-family: 'Geist Variable', 'Hiragino Sans', 'Yu Gothic UI', 'Meiryo UI', 'Meiryo', 'Noto Sans CJK JP',
+      'Noto Sans JP', 'Source Han Sans JP', 'IPAexGothic', sans-serif;
+  }
   h1,
   h2,
   h3 {

@@ -1,10 +1,10 @@
 import { getLocaleFromNavigator, locale } from "svelte-i18n";
-import { resolveLocale } from "../i18n/index";
+import { resolveLocale, type SupportedLocale } from "../i18n/index";
 import type { LanguageSetting, Preferences, PreferencesPort } from "../tauri/desktop-adapter";
 import { applyAppearance, DARK_SCHEME_QUERY, DEFAULT_PREFERENCES } from "./preferences";
 
 /** The UI language a setting stands for; `system` is the language the webview reports. */
-export function uiLocaleFor(language: LanguageSetting, systemTag: string | null | undefined): "de" | "en" {
+export function uiLocaleFor(language: LanguageSetting, systemTag: string | null | undefined): SupportedLocale {
   return language === "system" ? resolveLocale(systemTag) : language;
 }
 
