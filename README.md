@@ -24,11 +24,11 @@ Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXR
 
 ## Screenshots
 
-| Synchronization | Logs |
+| Synchronization | Activity |
 | :---: | :---: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sync-dark.png" /><img src="docs/assets/sync-light.png" alt="Sync status, problems and Watched Folders" width="420" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/logs-dark.png" /><img src="docs/assets/logs-light.png" alt="Activity list with uploads, a Duplicate and a new Document Version" width="420" /></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sync-dark.png" /><img src="docs/assets/sync-light.png" alt="Several Accounts in the sidebar, with the sync status, problems and Watched Folders of one" width="420" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/activity-dark.png" /><img src="docs/assets/activity-light.png" alt="Activity list with uploads, a Duplicate and a new Document Version" width="420" /></picture> |
 | **Connect** | **Settings** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/connect-dark.png" /><img src="docs/assets/connect-light.png" alt="Connecting to an Instance and signing in" width="420" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/settings-dark.png" /><img src="docs/assets/settings-light.png" alt="Account and appearance settings" width="420" /></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/connect-dark.png" /><img src="docs/assets/connect-light.png" alt="Connecting to an Instance and signing in" width="420" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/settings-dark.png" /><img src="docs/assets/settings-light.png" alt="Appearance and synchronization settings" width="420" /></picture> |
 
 ## Features
 
