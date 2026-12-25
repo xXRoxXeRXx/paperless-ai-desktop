@@ -193,15 +193,15 @@ describe("WatchedFoldersController", () => {
     expect(await fake.listWatchedFolders()).toHaveLength(2);
   });
 
-  describe("Exclusion Patterns editor", () => {
+  describe("folder settings", () => {
     it("opens for one folder at a time and closes again", async () => {
       const { controller } = setup();
       await controller.load();
-      controller.toggleExclusions(1);
-      expect(controller.editingPatternsOf).toBe(1);
+      controller.openSettings(1);
+      expect(controller.editedFolder?.id).toBe(1);
       controller.patternDraft = "x";
-      controller.toggleExclusions(1);
-      expect(controller.editingPatternsOf).toBeNull();
+      controller.closeSettings();
+      expect(controller.editedFolder).toBeUndefined();
       expect(controller.patternDraft).toBe("");
     });
 
@@ -209,7 +209,7 @@ describe("WatchedFoldersController", () => {
       const { fake, controller } = setup();
       const save = vi.spyOn(fake, "setExclusionPatterns");
       await controller.load();
-      controller.toggleExclusions(1);
+      controller.openSettings(1);
 
       controller.patternDraft = " **/tmp/** ";
       await controller.addPattern();
@@ -231,7 +231,7 @@ describe("WatchedFoldersController", () => {
       const { fake, controller } = setup();
       const save = vi.spyOn(fake, "setExclusionPatterns");
       await controller.load();
-      controller.toggleExclusions(1);
+      controller.openSettings(1);
       controller.patternDraft = "   ";
       await controller.addPattern();
       expect(save).not.toHaveBeenCalled();
@@ -240,7 +240,7 @@ describe("WatchedFoldersController", () => {
     it("keeps a refused draft and shows why", async () => {
       const { controller } = setup();
       await controller.load();
-      controller.toggleExclusions(1);
+      controller.openSettings(1);
       controller.patternDraft = "/etc/**";
       await controller.addPattern();
       expect(controller.patternProblem).toEqual({ kind: "refused", refusal: { kind: "notRelative", pattern: "/etc/**" } });
@@ -256,7 +256,7 @@ describe("WatchedFoldersController", () => {
       const { fake, controller } = setup();
       fake.failAlways("setExclusionPatterns", new Error("ipc"));
       await controller.load();
-      controller.toggleExclusions(1);
+      controller.openSettings(1);
       controller.patternDraft = "tmp";
       await controller.addPattern();
       expect(controller.patternProblem).toEqual({ kind: "saveFailed" });
@@ -266,7 +266,7 @@ describe("WatchedFoldersController", () => {
     it("is free for the next pattern while the counts reload", async () => {
       const { fake, controller } = setup();
       await controller.load();
-      controller.toggleExclusions(1);
+      controller.openSettings(1);
       const save = vi.spyOn(fake, "setExclusionPatterns");
       // Every reload of the list answers only when released.
       const release = fake.holdAll("listWatchedFolders");
@@ -287,7 +287,7 @@ describe("WatchedFoldersController", () => {
     it("reloads the counts after saving", async () => {
       const { fake, controller } = setup();
       await controller.load();
-      controller.toggleExclusions(1);
+      controller.openSettings(1);
       fake.setFolderCounts(paperless.id, { ...paperless.counts, pending: 0 });
       controller.patternDraft = "tmp";
       await controller.addPattern();

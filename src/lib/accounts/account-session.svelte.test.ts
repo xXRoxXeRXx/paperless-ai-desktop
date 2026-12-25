@@ -136,7 +136,7 @@ describe("AccountSession", () => {
     await session.folders.load();
     // Excluding a file changes no overall state, so no event says so.
     fake.recordFailedSynchronizations(DEMO_FAILED_SYNCHRONIZATIONS.slice(0, 1));
-    session.folders.toggleExclusions(DEMO_WATCHED_FOLDERS[0].id);
+    session.folders.openSettings(DEMO_WATCHED_FOLDERS[0].id);
     session.folders.patternDraft = "*.docx";
     const read = vi.spyOn(fake.forAccount(1), "listFailedSynchronizations");
     await session.folders.addPattern();

@@ -109,8 +109,9 @@ describe("WatchedFoldersSection", () => {
     await locale.set("en");
     setup({}, "paperlessNgx");
     await screen.findByTestId("watched-folder");
-    await fireEvent.click(screen.getByRole("button", { name: "Exclusions (0)" }));
+    await fireEvent.click(screen.getByRole("button", { name: `Settings for ${paperless.path}` }));
     expect(await screen.findByText(named(en.exclusions_hint, "Paperless-ngx"))).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: en.folder_settings_close }));
     await fireEvent.click(screen.getByRole("button", { name: `Remove ${paperless.path}` }));
     const dialog = await screen.findByTestId("remove-folder-dialog");
     expect(dialog).toHaveTextContent(named(en.folders_remove_text, "Paperless-ngx"));
@@ -183,12 +184,11 @@ describe("WatchedFoldersSection", () => {
     await locale.set("en");
     const { fake } = setup();
     await screen.findByTestId("watched-folder");
-    const toggle = screen.getByRole("button", { name: "Exclusions (0)" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByTestId("folder-exclusions")).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: `Settings for ${paperless.path}` }));
 
-    const editor = screen.getByTestId("exclusions-editor");
+    const editor = screen.getByRole("dialog", { name: en.folder_settings_title });
+    expect(editor).toHaveTextContent(paperless.path);
     expect(editor).toHaveTextContent(en.exclusions_none);
     expect(editor).toHaveTextContent("**/tmp/**");
     expect(editor).toHaveTextContent("*.draft.pdf");
@@ -197,7 +197,7 @@ describe("WatchedFoldersSection", () => {
     await fireEvent.input(input, { target: { value: "*.draft.pdf" } });
     await fireEvent.click(within(editor).getByRole("button", { name: en.exclusions_add }));
     await waitFor(() => expect(screen.getAllByTestId("exclusion-pattern")).toHaveLength(1));
-    expect(screen.getByRole("button", { name: "Exclusions (1)" })).toBeInTheDocument();
+    expect(screen.getByTestId("folder-exclusions")).toHaveTextContent("Exclusions (1)");
     await waitFor(() => expect(input).toHaveValue(""));
 
     await fireEvent.input(input, { target: { value: "../outside" } });
@@ -209,14 +209,17 @@ describe("WatchedFoldersSection", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Remove pattern *.draft.pdf" }));
     await waitFor(() => expect(screen.queryAllByTestId("exclusion-pattern")).toHaveLength(0));
     expect((await fake.listWatchedFolders())[0].exclusionPatterns).toEqual([]);
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("edits Exclusion Patterns in German", async () => {
     await locale.set("de");
     setup();
     await screen.findByTestId("watched-folder");
-    await fireEvent.click(screen.getByRole("button", { name: "Ausschlüsse (0)" }));
-    expect(screen.getByTestId("exclusions-editor")).toHaveTextContent(de.exclusions_title);
+    await fireEvent.click(screen.getByRole("button", { name: `Einstellungen für ${paperless.path}` }));
+    expect(screen.getByTestId("folder-settings-dialog")).toHaveTextContent(de.exclusions_title);
     expect(screen.getByRole("button", { name: de.exclusions_add })).toBeDisabled();
   });
 

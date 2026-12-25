@@ -73,7 +73,7 @@ export type WatchedFoldersControllerPorts = WatchedFoldersPort;
 
 /**
  * The Watched Folders section of the main window: the list with counts, adding through the native
- * folder picker, removing after the user confirmed, and the Exclusion Patterns editor of one folder.
+ * folder picker, removing after the user confirmed, and the settings (the Exclusion Patterns) of one folder.
  */
 export class WatchedFoldersController {
   folders = $state<WatchedFolder[]>([]);
@@ -86,8 +86,8 @@ export class WatchedFoldersController {
   removalCandidate = $state<WatchedFolder | null>(null);
   removing = $state(false);
   problem = $state<FolderProblem | null>(null);
-  /** The folder whose Exclusion Patterns editor is open. */
-  editingPatternsOf = $state<number | null>(null);
+  /** The folder whose settings are open. */
+  #settingsOf = $state<number | null>(null);
   /** The pattern typed into the editor. */
   patternDraft = $state("");
   savingPatterns = $state(false);
@@ -223,23 +223,31 @@ export class WatchedFoldersController {
     }
   }
 
-  /** Opens the Exclusion Patterns editor of a folder, or closes it when it is open. */
-  toggleExclusions(folderId: number): void {
-    this.editingPatternsOf = this.editingPatternsOf === folderId ? null : folderId;
+  /** Opens the settings of a folder. */
+  openSettings(folderId: number): void {
+    this.#settingsOf = folderId;
+    this.patternDraft = "";
+    this.patternProblem = null;
+  }
+
+  /** Closes the settings; a pattern that was typed but not added is dropped. */
+  closeSettings(): void {
+    if (this.savingPatterns) return;
+    this.#settingsOf = null;
     this.patternDraft = "";
     this.patternProblem = null;
   }
 
   /** Adds the typed pattern to the open folder; the draft is kept when it is refused. */
   async addPattern(): Promise<void> {
-    const folder = this.#editedFolder();
+    const folder = this.editedFolder;
     const draft = this.patternDraft.trim();
     if (!folder || draft === "") return;
     await this.#savePatterns(folder.id, [...folder.exclusionPatterns, draft], () => (this.patternDraft = ""));
   }
 
   async removePattern(pattern: string): Promise<void> {
-    const folder = this.#editedFolder();
+    const folder = this.editedFolder;
     if (!folder) return;
     await this.#savePatterns(
       folder.id,
@@ -247,8 +255,9 @@ export class WatchedFoldersController {
     );
   }
 
-  #editedFolder(): WatchedFolder | undefined {
-    return this.folders.find((folder) => folder.id === this.editingPatternsOf);
+  /** The folder whose settings are open. */
+  get editedFolder(): WatchedFolder | undefined {
+    return this.folders.find((folder) => folder.id === this.#settingsOf);
   }
 
   /** Saves `patterns`; `onSaved` runs before the counts are reloaded, so the editor is free again. */
