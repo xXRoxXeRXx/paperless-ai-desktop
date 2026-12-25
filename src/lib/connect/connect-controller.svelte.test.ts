@@ -159,4 +159,176 @@ describe("ConnectController", () => {
   it("passes the found version", () => {
     expect(messageFor({ kind: "versionTooOld", found: "4.8.1" })?.values).toEqual({ found: "4.8.1" });
   });
+
+  describe("with Proxy Headers", () => {
+    const account = {
+      id: 1, kind: "paperlessAi", instanceUrl: "https://proxy.example.com", userId: "1", displayName: "Anna", name: "Anna",
+    } as const;
+
+    it("opens the options when a proxy answers and gets through with its header", async () => {
+      const onInstanceChange = vi.fn();
+      const controller = new ConnectController(new FakeDesktopAdapter(), onInstanceChange);
+      controller.setUrl("proxy.example.com");
+      expect(controller.headers.open).toBe(false);
+      await controller.check();
+      expect(controller.message).toEqual({ key: "connect_proxy_answers", tone: "danger" });
+      expect(controller.headers.open).toBe(true);
+
+      controller.headers.add();
+      expect(controller.message, "an edit discards the check").toBeNull();
+      controller.headers.edit(controller.headers.rows[0].id, { name: "X-Proxy-Auth", value: "demo" });
+      await controller.check();
+      expect(controller.canSignIn).toBe(true);
+      expect(onInstanceChange).toHaveBeenLastCalledWith(controller.instance, [{ name: "X-Proxy-Auth", value: "demo" }]);
+
+      controller.headers.edit(controller.headers.rows[0].id, { value: "other" });
+      expect(controller.canSignIn).toBe(false);
+    });
+
+    it("names the row the backend refused until it is edited", async () => {
+      const controller = controllerWith({});
+      controller.setUrl("paperless.example");
+      controller.headers.add();
+      controller.headers.add();
+      const [first, second] = controller.headers.rows;
+      controller.headers.edit(first.id, { name: "X-A", value: "a" });
+      controller.headers.edit(second.id, { name: "Authorization", value: "b" });
+      controller.headers.open = false;
+      await controller.check();
+      expect(controller.headers.problem).toEqual({ rowId: second.id, kind: "reservedName" });
+      expect(controller.headers.open).toBe(true);
+      expect(controller.message).toBeNull();
+      expect(controller.canSignIn).toBe(false);
+
+      controller.headers.remove(second.id);
+      expect(controller.headers.problem).toBeNull();
+      await controller.check();
+      expect(controller.canSignIn).toBe(true);
+    });
+
+    it("checks an Account with its stored headers and keeps, replaces or removes them", async () => {
+      const fake = new FakeDesktopAdapter();
+      vi.spyOn(fake, "listProxyHeaderNames").mockResolvedValue(["X-Proxy-Auth", "X-Old"]);
+      const check = vi.spyOn(fake, "checkInstance").mockResolvedValue({ kind: "proxyAnswers" });
+      const controller = new ConnectController(fake);
+      controller.open(account);
+      expect(controller.checking).toBe(true);
+      await vi.waitFor(() => expect(controller.message).not.toBeNull());
+      expect(check).toHaveBeenLastCalledWith(account.instanceUrl, {
+        accountId: 1,
+        proxyHeaders: [{ name: "X-Proxy-Auth", value: null }, { name: "X-Old", value: null }],
+      });
+
+      controller.headers.edit(controller.headers.rows[0].id, { value: "new" });
+      controller.headers.remove(controller.headers.rows[1].id);
+      await controller.check();
+      expect(check).toHaveBeenLastCalledWith(account.instanceUrl, {
+        accountId: 1,
+        proxyHeaders: [{ name: "X-Proxy-Auth", value: "new" }],
+      });
+
+      controller.open();
+      expect(controller.headers.rows).toEqual([]);
+      expect(controller.headers.open).toBe(false);
+    });
+
+    it("keeps the options as the user left them while the stored names arrive", async () => {
+      const fake = new FakeDesktopAdapter();
+      vi.spyOn(fake, "checkInstance").mockResolvedValue({ kind: "proxyAnswers" });
+      vi.spyOn(fake, "listProxyHeaderNames").mockResolvedValue(["X-Old"]);
+      const controller = new ConnectController(fake);
+      controller.open(account);
+      expect(controller.headersUnknown).toBe(true);
+      controller.headers.open = true;
+      await vi.waitFor(() => expect(controller.headersUnknown).toBe(false));
+      expect(controller.headers.open).toBe(true);
+      expect(controller.headers.rows.map(({ name }) => name)).toEqual(["X-Old"]);
+    });
+
+    it("neither checks nor signs in while the stored headers cannot be read, and tries again", async () => {
+      const fake = new FakeDesktopAdapter({ instances: { [account.instanceUrl]: builtin } });
+      const names = vi.spyOn(fake, "listProxyHeaderNames").mockRejectedValueOnce(new Error("locked")).mockResolvedValue(["X-Old"]);
+      const check = vi.spyOn(fake, "checkInstance").mockResolvedValue(builtin);
+      const controller = new ConnectController(fake);
+      controller.open(account);
+      await vi.waitFor(() => expect(controller.message?.key).toBe("connect_stored_headers_unavailable"));
+      expect(check).not.toHaveBeenCalled();
+      expect(controller.canSignIn).toBe(false);
+      expect(controller.headersUnknown).toBe(true);
+
+      await controller.check();
+      expect(names).toHaveBeenCalledTimes(2);
+      expect(controller.canSignIn).toBe(true);
+      expect(check).toHaveBeenLastCalledWith(account.instanceUrl, {
+        accountId: 1,
+        proxyHeaders: [{ name: "X-Old", value: null }],
+      });
+    });
+
+    it("asks before the headers entered for one server go to another", async () => {
+      const fake = new FakeDesktopAdapter();
+      const check = vi.spyOn(fake, "checkInstance").mockResolvedValue(builtin);
+      const controller = new ConnectController(fake);
+      controller.headers.add();
+      controller.headers.edit(controller.headers.rows[0].id, { name: "X-A", value: "secret" });
+      controller.setUrl("a.example");
+      await controller.check();
+      expect(check, "entered before the address").toHaveBeenCalledTimes(1);
+      controller.setUrl("https://a.example/paperless");
+      await controller.check();
+      expect(check, "the same server").toHaveBeenCalledTimes(2);
+
+      controller.headers.open = false;
+      controller.changeAddress();
+      controller.setUrl("b.example");
+      await controller.check();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(controller.message).toEqual({
+        key: "connect_headers_new_server",
+        values: { server: "https://b.example" },
+        tone: "info",
+      });
+      expect(controller.headers.open).toBe(true);
+      expect(controller.canSignIn).toBe(false);
+
+      controller.setUrl("c.example");
+      expect(controller.message).toBeNull();
+      await controller.check();
+      expect(check, "yet another server").toHaveBeenCalledTimes(2);
+      await controller.check();
+      expect(check).toHaveBeenCalledTimes(3);
+      expect(controller.message).toBeNull();
+      expect(controller.canSignIn).toBe(true);
+    });
+
+    it("asks, too, when the headers were entered but never sent, unless they are removed", async () => {
+      const fake = new FakeDesktopAdapter();
+      const check = vi.spyOn(fake, "checkInstance").mockResolvedValue(builtin);
+      const controller = new ConnectController(fake);
+      controller.setUrl("a.example");
+      controller.headers.add();
+      controller.headers.edit(controller.headers.rows[0].id, { name: "X-A", value: "secret" });
+      controller.setUrl("");
+      controller.setUrl("b.example");
+      await controller.check();
+      expect(check).not.toHaveBeenCalled();
+
+      controller.headers.remove(controller.headers.rows[0].id);
+      await controller.check();
+      expect(check).toHaveBeenLastCalledWith("b.example", { accountId: undefined, proxyHeaders: [] });
+    });
+
+    it("drops the stored names when the user left meanwhile", async () => {
+      const fake = new FakeDesktopAdapter();
+      const release = fake.holdNext("listProxyHeaderNames");
+      const check = vi.spyOn(fake, "checkInstance");
+      const controller = new ConnectController(fake);
+      controller.open(account);
+      controller.open();
+      release();
+      await Promise.resolve();
+      expect(controller.checking).toBe(false);
+      expect(check).not.toHaveBeenCalled();
+    });
+  });
 });

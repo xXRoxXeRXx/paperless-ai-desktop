@@ -184,4 +184,24 @@ describe("AccountDetails", () => {
     expect(screen.getByTestId("account-sign-out")).toBeDisabled();
     release();
   });
+
+  it("names the Proxy Headers and offers to change them", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter({ account: ACCOUNT });
+    vi.spyOn(fake, "listProxyHeaderNames").mockResolvedValue(["CF-Access-Client-Id", "CF-Access-Client-Secret"]);
+    const session = new AccountSession(fake, { account: ACCOUNT, state: "signedIn", signedIn: true });
+    const onSignInAgain = vi.fn();
+    render(AccountDetails, { session, onSignInAgain });
+    expect(await screen.findByTestId("settings-account-proxy-headers")).toHaveTextContent(
+      "CF-Access-Client-Id, CF-Access-Client-Secret",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: en.status_sign_in_again }));
+    expect(onSignInAgain).toHaveBeenCalledOnce();
+  });
+
+  it("does not mention Proxy Headers without any", async () => {
+    renderWith();
+    await screen.findByText(en.main_mode_builtin);
+    expect(screen.queryByText(en.proxy_headers)).not.toBeInTheDocument();
+  });
 });

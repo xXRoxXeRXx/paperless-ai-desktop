@@ -24,6 +24,7 @@ const HELD_UP: ReadonlySet<SyncStatus> = new Set([
   "paused",
   "offline",
   "httpRefused",
+  "proxyRefused",
   "signInRequired",
   "companionMode",
 ]);

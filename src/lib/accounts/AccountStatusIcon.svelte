@@ -6,6 +6,7 @@
   import CloudOff from "lucide-svelte/icons/cloud-off";
   import KeyRound from "lucide-svelte/icons/key-round";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
+  import Shield from "lucide-svelte/icons/shield";
   import ShieldAlert from "lucide-svelte/icons/shield-alert";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import Unplug from "lucide-svelte/icons/unplug";
@@ -19,6 +20,7 @@
     paused: { icon: CirclePause, tone: "text-warn", label: "status_paused" },
     offline: { icon: CloudOff, tone: "text-warn", label: "status_offline" },
     httpRefused: { icon: ShieldAlert, tone: "text-warn", label: "status_http_refused" },
+    proxyRefused: { icon: Shield, tone: "text-warn", label: "status_proxy_refused" },
     signInRequired: { icon: KeyRound, tone: "text-danger", label: "status_sign_in_required" },
     companionMode: { icon: Unplug, tone: "text-warn", label: "status_companion_mode" },
     problems: { icon: TriangleAlert, tone: "text-danger", label: "status_problems" },

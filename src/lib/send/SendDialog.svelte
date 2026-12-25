@@ -24,6 +24,7 @@
     paused: "send_waiting_paused",
     offline: "send_waiting_offline",
     httpRefused: "send_waiting_http_refused",
+    proxyRefused: "send_waiting_proxy_refused",
     signInRequired: "send_waiting_sign_in",
     companionMode: "send_waiting_companion_mode",
   };

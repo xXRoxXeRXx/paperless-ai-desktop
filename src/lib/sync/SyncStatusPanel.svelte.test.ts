@@ -4,12 +4,12 @@ import { describe, expect, it } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
-import type { InstanceKind } from "../tauri/desktop-adapter";
+import type { InstanceKind, SyncStatus } from "../tauri/desktop-adapter";
 import { SyncStatusController } from "./sync-status-controller.svelte";
 import SyncStatusPanel from "./SyncStatusPanel.svelte";
 
-function renderSignInRequired(instanceKind: InstanceKind) {
-  const controller = new SyncStatusController(new FakeDesktopAdapter({ syncStatus: "signInRequired" }));
+function renderSignInRequired(instanceKind: InstanceKind, syncStatus: SyncStatus = "signInRequired") {
+  const controller = new SyncStatusController(new FakeDesktopAdapter({ syncStatus }));
   void controller.load();
   return render(SyncStatusPanel, { controller, instanceUrl: "https://paperless.example", instanceKind });
 }
@@ -63,5 +63,14 @@ describe("SyncStatusPanel", () => {
       unmount();
     }
     await locale.set("en");
+  });
+
+  it("does not blame the credentials when a proxy refuses, and offers to sign in again", async () => {
+    await locale.set("en");
+    const { unmount } = renderSignInRequired("paperlessAi", "proxyRefused");
+    expect((await screen.findByTestId("sync-proxy-refused-hint")).textContent).not.toMatch(/API/);
+    expect(screen.getByTestId("sync-status-title")).toHaveTextContent(en.status_proxy_refused);
+    expect(screen.getByRole("button", { name: en.status_sign_in_again })).toBeInTheDocument();
+    unmount();
   });
 });

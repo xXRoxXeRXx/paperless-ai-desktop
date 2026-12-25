@@ -6,6 +6,8 @@
 //! - 429: every upload waits the `Retry-After` seconds; the file is not charged an attempt.
 //! - `http://` to a host that is outside the user's network now: nothing is sent and no row
 //!   changes; the runner looks again every minute.
+//! - A proxy in front of the Instance answers instead of it: no row changes; the runner looks again
+//!   every five minutes.
 //! - 401: the runner stops until the user signs in again; no row changes.
 //! - Signed out while running: the run stops; no row changes.
 
@@ -27,6 +29,9 @@ pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The wait after a refused `http://` connection. Looking again only resolves the name.
 pub const HTTP_REFUSED_DELAY: Duration = Duration::from_secs(60);
 
+/// The wait after a proxy in front of the Instance refused a request.
+pub const PROXY_REFUSED_DELAY: Duration = Duration::from_secs(5 * 60);
+
 /// The wait before attempt number `failures + 1`, after `failures` failed attempts in a row
 /// (counted from 1; 0 is treated as 1).
 pub fn backoff(failures: u32) -> Duration {
@@ -43,6 +48,9 @@ pub enum Interruption {
     RateLimited(Duration),
     /// `http://` to a host outside the user's network: wait until it is local again.
     HttpRefused,
+    /// A proxy in front of the Instance answered: look again later. Whether the credentials are
+    /// still accepted is not known.
+    ProxyRefused,
     /// 401: wait for the user to sign in again.
     SignInRequired,
     /// The user signed out: the run ends; nothing is sent with the old credentials.
@@ -60,6 +68,7 @@ impl Interruption {
                     .unwrap_or(DEFAULT_RETRY_AFTER),
             )),
             InstanceError::HttpRefused { .. } => Some(Self::HttpRefused),
+            InstanceError::ProxyRefused { .. } => Some(Self::ProxyRefused),
             InstanceError::Unauthorized { .. } => Some(Self::SignInRequired),
             InstanceError::SignedOut => Some(Self::SignedOut),
             _ => None,
@@ -116,6 +125,10 @@ mod tests {
         assert_eq!(
             Interruption::of(&InstanceError::HttpRefused { host: "nas".into() }),
             Some(Interruption::HttpRefused)
+        );
+        assert_eq!(
+            Interruption::of(&InstanceError::ProxyRefused { status: 302 }),
+            Some(Interruption::ProxyRefused)
         );
         assert_eq!(
             Interruption::of(&InstanceError::SignedOut),

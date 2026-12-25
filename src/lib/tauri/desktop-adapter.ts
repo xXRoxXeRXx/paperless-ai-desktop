@@ -28,7 +28,30 @@ export type InstanceCheck =
   | { kind: "archiveNotSetUp" }
   | { kind: "hostNotAllowed"; host: string }
   | { kind: "httpRefused" }
+  /** A reverse proxy or its sign-in page answers instead of an Instance. */
+  | { kind: "proxyAnswers" }
+  /** The Proxy Header at `index` (from 0) cannot be used; nothing was sent. */
+  | { kind: "invalidProxyHeader"; index: number; problem: ProxyHeaderProblem }
+  /** The Proxy Headers stored for the Account cannot be read right now; nothing was sent. */
+  | { kind: "storedHeadersUnavailable" }
   | { kind: "notFound" };
+
+/** A Proxy Header as entered; `value: null` keeps the one stored for the Account (Rust `EnteredHeader`). */
+export interface EnteredProxyHeader {
+  name: string;
+  value: string | null;
+}
+
+/** What is wrong with a Proxy Header (Rust `HeaderProblem`). */
+export type ProxyHeaderProblem = "incomplete" | "invalidName" | "reservedName" | "duplicateName" | "invalidValue";
+
+/** What a request to an Instance needs besides its address. */
+export interface ConnectionOptions {
+  /** The Account the user signs in to again; without it they add one. */
+  accountId?: number;
+  /** Sent with every request to the Instance; missing means none. */
+  proxyHeaders?: EnteredProxyHeader[];
+}
 
 /** An Account (Rust `AccountSummary`). */
 export interface Account {
@@ -78,6 +101,10 @@ export type SignInFailure =
   | "ngxVersionTooOld"
   /** Paperless-ngx refuses the host name; `message` names the host. */
   | "hostNotAllowed"
+  /** A proxy in front of the Instance answered instead of it. */
+  | "proxyRefused"
+  /** The Proxy Headers stored for the Account cannot be read right now; nothing was sent. */
+  | "storedHeadersUnavailable"
   | "other";
 
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
@@ -95,11 +122,9 @@ export type SignInOutcome =
   | { kind: "codeRequired" }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
-interface SignInTarget {
+export interface SignInTarget extends ConnectionOptions {
   /** The normalised Instance address from `checkInstance`. */
   url: string;
-  /** The Account the user signs in to again; without it they add one. */
-  accountId?: number;
 }
 
 export interface PasswordSignIn extends SignInTarget {
@@ -211,7 +236,8 @@ export interface SharedFolder {
 /**
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
  * again with back-off; `httpRefused`: the address is `http://` and its host is outside the user's
- * network now, so nothing is sent until it is local again; `signInRequired`: the Instance answered 401 and nothing runs until the
+ * network now, so nothing is sent until it is local again; `proxyRefused`: a proxy
+ * in front of the Instance answers instead of it, and the app tries again; `signInRequired`: the Instance answered 401 and nothing runs until the
  * user signs in again; `companionMode`: at start the signed-in Paperless-AI reported that its
  * archive is now Paperless-ngx, so nothing runs until the user signs in to that Paperless-ngx.
  */
@@ -221,6 +247,7 @@ export type SyncStatus =
   | "paused"
   | "offline"
   | "httpRefused"
+  | "proxyRefused"
   | "signInRequired"
   | "companionMode";
 
@@ -385,7 +412,12 @@ export interface AppPort {
 /** Connecting to an Instance and the Account in the OS keyring. */
 export interface AccountPort {
   /** Normalises an address the user typed and checks whether the app can work with it. */
-  checkInstance(url: string): Promise<InstanceCheck>;
+  checkInstance(url: string, options?: ConnectionOptions): Promise<InstanceCheck>;
+  /**
+   * The names of the Proxy Headers stored for an Account; none while it is signed out. Rejects when
+   * they cannot be read right now.
+   */
+  listProxyHeaderNames(accountId: number): Promise<string[]>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
   getDefaultDeviceName(): Promise<string>;
   /** Every Account in the order they were added. */
@@ -579,8 +611,12 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<string>("get_app_version");
   }
 
-  checkInstance(url: string): Promise<InstanceCheck> {
-    return invoke<InstanceCheck>("check_instance", { url });
+  checkInstance(url: string, options: ConnectionOptions = {}): Promise<InstanceCheck> {
+    return invoke<InstanceCheck>("check_instance", { url, ...options });
+  }
+
+  listProxyHeaderNames(accountId: number): Promise<string[]> {
+    return invoke<string[]>("list_proxy_header_names", { accountId });
   }
 
   getDefaultDeviceName(): Promise<string> {

@@ -137,6 +137,17 @@ For each Account, the main window shows the sync status, files that could not be
 
 On Paperless-ngx, a file counts as synchronized only once Paperless-ngx has reported that it stored the file. Until then it stays in the queue; if Paperless-ngx refuses it, the reason appears among the files that could not be synchronized.
 
+## Behind a reverse proxy with its own sign-in
+
+If a reverse proxy such as Authelia or Cloudflare Access checks credentials before it lets anyone through to your server, the app cannot use the proxy's sign-in page. Give it **proxy headers** instead: open **Advanced sign-in options** under the address, choose **Add header** and enter what your proxy checks. The app sends them with every request to that server and to no other. If you change the address afterwards, it asks before it sends them to the new server.
+
+- **Cloudflare Access:** create a service token and a policy with the action **Service Auth** for it. Enter its two headers, `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
+- **Authelia and other forward authentication:** create a user for the app and enter a header of your own, for example `X-Proxy-Auth` with the value `Basic <base64 of user:password>`. Let the proxy pass its value on as `Authorization` in the request to Authelia only. The request to your server must keep the app's own `Authorization` header, because Paperless-ngx reads the API Token from it.
+
+The app sets some headers itself (`Authorization`, `x-api-key`, `Cookie`, `Host`, `Content-Type` and similar), so it refuses these names. The headers belong to the Account and are stored encrypted on your computer. Its **Account** page shows their names, not their values. To change or remove them, choose **Sign in again**; if you sign out, they are deleted.
+
+If the proxy refuses the app later, the status says "Proxy refuses access". The app tries again every few minutes, and no file counts as failed because of it.
+
 ## Send single files
 
 You can send files that are in no Watched Folder:

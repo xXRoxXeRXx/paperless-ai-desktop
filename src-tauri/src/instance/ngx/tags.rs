@@ -56,7 +56,7 @@ impl NgxInstanceClient {
             .request(Method::POST, "/api/tags/")
             .await?
             .json(&json!({ "name": name, "matching_algorithm": MATCH_NONE }));
-        match self.send_json::<Tag>(request).await {
+        match self.send_change::<Tag>(request).await {
             Ok(tag) => Ok(tag.id),
             // Another client may have created it since the lookup (400: the name is taken).
             Err(error @ InstanceError::Other(_)) => self.find_tag(name).await?.ok_or(error),

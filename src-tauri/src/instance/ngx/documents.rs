@@ -148,7 +148,7 @@ impl NgxInstanceClient {
             )
             .await?
             .multipart(form);
-        let task_id: String = self.send_json(request).await?;
+        let task_id: String = self.send_change(request).await?;
         Ok(pending(&task_id))
     }
 }

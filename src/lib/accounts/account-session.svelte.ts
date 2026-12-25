@@ -6,7 +6,10 @@ import { SyncStatusController, type StatusView } from "../sync/sync-status-contr
 import type { Account, AccountEntry, AccountPort, AccountPorts, AccountState } from "../tauri/desktop-adapter";
 
 /** The desktop adapter ports AccountSession uses. */
-export type AccountSessionPorts = Pick<AccountPort, "signOut" | "removeAccount" | "renameAccount"> & {
+export type AccountSessionPorts = Pick<
+  AccountPort,
+  "signOut" | "removeAccount" | "renameAccount" | "listProxyHeaderNames"
+> & {
   forAccount(accountId: number): AccountPorts;
 };
 
@@ -37,6 +40,8 @@ export class AccountSession {
   removing = $state(false);
   /** The last removal did not work: the Account is still there. */
   removeFailed = $state(false);
+  /** The names of its Proxy Headers; read when the Account page opens. */
+  proxyHeaderNames = $state.raw<string[]>([]);
 
   readonly folders: WatchedFoldersController;
   readonly instance: InstanceController;
@@ -133,6 +138,14 @@ export class AccountSession {
       this.signOutFailed = true;
     } finally {
       this.signingOut = false;
+    }
+  }
+
+  async loadProxyHeaderNames(): Promise<void> {
+    try {
+      this.proxyHeaderNames = await this.#adapter.listProxyHeaderNames(this.id);
+    } catch {
+      this.proxyHeaderNames = [];
     }
   }
 

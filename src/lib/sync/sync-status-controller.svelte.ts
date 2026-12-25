@@ -17,6 +17,7 @@ export type StatusView =
   | { kind: "paused" }
   | { kind: "offline" }
   | { kind: "httpRefused" }
+  | { kind: "proxyRefused" }
   | { kind: "signInRequired" }
   | { kind: "companionMode" };
 

@@ -39,6 +39,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Account Removal | Konto entfernen | Verb and button label. Not "Konto löschen": the user on the Instance stays. |
 | API Key | API-Schlüssel | Mobile app. Not "Token". |
 | API Token | API-Token | Neuter: "das API-Token". Paperless-ngx's own field is "API-Auth-Token" ("Mein Profil"). Not "API-Schlüssel". |
+| Proxy Header | Proxy-Header | Mobile app. Masculine: "der Header"; plural "Proxy-Header". |
 | Document | Dokument | Mobile app. Plural "Dokumente". |
 | Library | Bibliothek | Mobile app. |
 | Local File | Lokale Datei | Plural "lokale Dateien"; lower-case "lokale" inside a sentence. |
@@ -66,6 +67,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Account Removal | Retirer le compte | Quitar cuenta | Rimuovi account | Account verwijderen | Usuń konto | Remover conta | 移除账号 | アカウントを削除 |
 | API Key | Clé API | Clave de API | Chiave API | API-sleutel | Klucz API | Chave de API | API 密钥 | API キー |
 | API Token | Jeton API | Token de API | Token API | API-token | Token API | Token de API | API 令牌 | API トークン |
+| Proxy Header | En-tête de proxy | Encabezado de proxy | Intestazione proxy | Proxy-header | Nagłówek proxy | Cabeçalho de proxy | 代理请求头 | プロキシヘッダー |
 | Document | Document | Documento | Documento | Document | Dokument | Documento | 文档 | ドキュメント |
 | Library | Bibliothèque | Biblioteca | Libreria | Bibliotheek | Biblioteka | Biblioteca | 文库 | ライブラリ |
 | Local File | Fichier local | Archivo local | File locale | Lokaal bestand | Lokalny plik | Arquivo local | 本地文件 | ローカルファイル |

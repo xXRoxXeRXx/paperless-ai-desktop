@@ -21,6 +21,9 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 
 ## Instance facts that are easy to get wrong
 
+**Both kinds**
+- A redirect, or a 401 or 403 without the Instance's own JSON error body, comes from a reverse proxy (`InstanceError::ProxyRefused`, ADR-0009). It says nothing about the API Key or API Token.
+
 **Paperless-AI Instance**
 - Minimum version: 4.9.0. `GET /api/session` → `archive.mode` is `builtin` (Built-in Archive, supported) or `paperless` (Companion Mode, refused).
 - `Idempotency-Key` protects uploads to the Built-in Archive.

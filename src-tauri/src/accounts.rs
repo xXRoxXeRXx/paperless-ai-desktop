@@ -16,7 +16,7 @@ use crate::credentials::{self, on_keyring, CredentialError, StoredAccount};
 use crate::db::{self, accounts, accounts::Account, accounts::Identity, DbError};
 use crate::hashing::Hasher;
 use crate::instance::ngx::NgxServer;
-use crate::instance::PaperlessAiClient;
+use crate::instance::{ConnectionSettings, PaperlessAiClient};
 use crate::instance_session::{
     self, InstanceConnector, InstanceSession, SharedCredentialStore, SignInRefresh,
 };
@@ -455,6 +455,20 @@ impl Accounts {
         self.current_entry()?.runtime
     }
 
+    /// How the Account `id` reaches its Instance; `None` while it is signed out or when its
+    /// credentials are lost. An error says that they cannot be read right now: then nobody may act
+    /// as if there were none.
+    pub async fn stored_connection(
+        &self,
+        id: i64,
+    ) -> Result<Option<ConnectionSettings>, CredentialError> {
+        match on_keyring(&self.shared.credentials, move |store| store.load(id)).await {
+            Ok(stored) => Ok(stored.map(|stored| stored.connection)),
+            Err(CredentialError::Corrupt) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Every Account in the order they were added, with its state read from the keyring. While the
     /// keyring cannot be read, the last answer stands. The tray has to follow
     /// ([`crate::tray::refresh`]).
@@ -533,6 +547,7 @@ impl Accounts {
         refresh: SignInRefresh<'_>,
     ) -> SignInOutcome {
         self.decline_other_user().await;
+        let connection = credentials.connection.clone();
         let opened = match self.open_for_sign_in(&credentials).await {
             Ok(opened) => opened,
             Err(error) => {
@@ -553,7 +568,12 @@ impl Accounts {
                 };
             }
         };
-        if let Some(replaced) = opened.replaced {
+        if let Some(mut replaced) = opened.replaced {
+            // The settings of this sign-in just reached the Instance. The old ones may be the reason
+            // for it, e.g. a Proxy Header the proxy does not accept any more.
+            if replaced.connection.address == connection.address {
+                replaced.connection = connection;
+            }
             // The user may have pasted the same key again, or it was left over from a lost Account
             // list and another Account uses it by now: then it stays valid.
             if !self.is_in_use(&replaced, None).await {
@@ -1231,7 +1251,7 @@ mod tests {
     use crate::db::{folders, sync_state};
     use crate::instance::fake::CallKind;
     use crate::instance::fake::FAKE_PASSWORD;
-    use crate::instance::ConnectionSettings;
+    use crate::instance::{ConnectionSettings, ProxyHeader};
     use crate::instance::{FakeInstance, InstanceKind};
     use crate::instance_session::HttpConnector;
     use std::path::Path;
@@ -1974,6 +1994,47 @@ mod tests {
             .mount(&server)
             .await;
         server
+    }
+
+    #[tokio::test]
+    async fn a_replaced_key_is_revoked_with_the_proxy_headers_of_the_new_sign_in() {
+        let server = revoking_server().await;
+        let app = App::new();
+        let accounts = app.start().await;
+        let fake = FakeInstance::builtin();
+        for (key, value) in [("pai_old", "old"), ("pai_new", "new")] {
+            let mut entered = at(&server, "1", key);
+            entered.connection.secrets.proxy_headers = vec![ProxyHeader {
+                name: "X-Proxy-Auth".into(),
+                value: value.into(),
+            }];
+            accounts
+                .complete_sign_in(entered, signed_in_with(&fake, false))
+                .await;
+        }
+        assert_eq!(revoked_keys(&server).await, ["pai_old"]);
+        let requests = server.received_requests().await.unwrap();
+        let revocation = requests
+            .iter()
+            .find(|request| request.method.as_str() == "DELETE")
+            .unwrap();
+        assert_eq!(revocation.headers["x-proxy-auth"], "new");
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn stored_settings_that_cannot_be_read_now_are_not_missing_ones() {
+        let app = App::new();
+        let store = Arc::new(LockableStore::default());
+        store.save(1, &credentials("1")).unwrap();
+        let accounts = app.start_with(store.clone()).await;
+        let stored = accounts.stored_connection(1).await.unwrap();
+        assert_eq!(stored, Some(credentials("1").connection));
+        assert_eq!(accounts.stored_connection(2).await.unwrap(), None);
+
+        store.locked.store(true, Ordering::SeqCst);
+        assert!(accounts.stored_connection(1).await.is_err());
+        quit(accounts).await;
     }
 
     async fn revoked_keys(server: &MockServer) -> Vec<String> {

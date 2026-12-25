@@ -44,7 +44,7 @@ impl NgxInstanceClient {
             .request(Method::POST, "/api/documents/post_document/")
             .await?
             .multipart(form);
-        let task_id: String = self.send_json(request).await?;
+        let task_id: String = self.send_change(request).await?;
         Ok(result(UploadStatus::Pending { task_id }, None))
     }
 

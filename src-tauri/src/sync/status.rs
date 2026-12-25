@@ -21,6 +21,9 @@ pub enum SyncStatus {
     /// The address is `http://` and its host is outside the user's network now: nothing is sent
     /// until it is local again.
     HttpRefused,
+    /// A proxy in front of the Instance answers instead of it: the runner tries again, and the user
+    /// can change the Proxy Headers by signing in again.
+    ProxyRefused,
     /// The Instance answered 401; nothing runs until the user signs in again.
     SignInRequired,
     /// The signed-in Paperless-AI Instance now reports Companion Mode (its archive is Paperless-ngx):
@@ -92,7 +95,7 @@ impl SyncStatusBoard {
         self.report(previous, SyncStatus::Paused);
     }
 
-    /// After a sign-in: a pending "Sign-in required" (or a refused `http://` address or the start
+    /// After a sign-in: a pending "Sign-in required" (or a refused `http://` address, a refusing proxy or the start
     /// check's Companion Mode, which the next run checks again) no longer holds. Returns whether one did.
     pub fn clear_after_sign_in(&self) -> bool {
         let cleared = {
@@ -100,7 +103,10 @@ impl SyncStatusBoard {
             let was = *current;
             let clear = matches!(
                 was,
-                SyncStatus::SignInRequired | SyncStatus::CompanionMode | SyncStatus::HttpRefused
+                SyncStatus::SignInRequired
+                    | SyncStatus::CompanionMode
+                    | SyncStatus::HttpRefused
+                    | SyncStatus::ProxyRefused
             );
             if clear {
                 *current = SyncStatus::Synchronized;
@@ -174,7 +180,11 @@ mod tests {
             ]
         );
 
-        for status in [SyncStatus::CompanionMode, SyncStatus::HttpRefused] {
+        for status in [
+            SyncStatus::CompanionMode,
+            SyncStatus::HttpRefused,
+            SyncStatus::ProxyRefused,
+        ] {
             board.set(status);
             assert!(board.clear_after_sign_in());
             assert_eq!(board.get(), SyncStatus::Synchronized);
@@ -194,6 +204,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SyncStatus::HttpRefused).unwrap(),
             "httpRefused"
+        );
+        assert_eq!(
+            serde_json::to_value(SyncStatus::ProxyRefused).unwrap(),
+            "proxyRefused"
         );
     }
 }
