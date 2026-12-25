@@ -12,7 +12,7 @@ use crate::account::{
     self, AccountEntry, AccountState, AccountSummary, SignInFailure, SignInOutcome,
 };
 use crate::background::BackgroundWork;
-use crate::credentials::{on_keyring, CredentialError, StoredAccount};
+use crate::credentials::{self, on_keyring, CredentialError, StoredAccount};
 use crate::db::{self, accounts, accounts::Account, accounts::Identity, DbError};
 use crate::hashing::Hasher;
 use crate::instance::ngx::NgxServer;
@@ -53,6 +53,10 @@ pub enum AccountEvent {
     /// The Account can read its credentials; sent before each run of the queue runner. The keyring
     /// may have been locked before ([`Accounts::credentials_found`]).
     CredentialsFound,
+    /// The Account has no credentials (any more), or they are damaged; sent instead of
+    /// [`Self::CredentialsFound`]. Not sent while the keyring is only locked
+    /// ([`Accounts::credentials_lost`]).
+    CredentialsLost,
 }
 
 /// Receives the events of every Account, with the Account's id.
@@ -241,7 +245,16 @@ impl AccountRuntime {
             .spawn(sync::queue_runner::run_service(service, move || {
                 let (runtime, events) = (runtime.clone(), events.clone());
                 async move {
-                    let client = runtime.session.sync_client().await?;
+                    let stored = match runtime.session.read_account().await {
+                        Ok(Some(stored)) => stored,
+                        Ok(None) | Err(CredentialError::Corrupt) => {
+                            events(id, AccountEvent::CredentialsLost);
+                            return None;
+                        }
+                        // Not available right now; the next run asks again.
+                        Err(CredentialError::Keyring(_) | CredentialError::File(_)) => return None,
+                    };
+                    let client = runtime.session.sync_client_for(&stored).await?;
                     events(id, AccountEvent::CredentialsFound);
                     if !runtime.start_due.swap(false, Ordering::SeqCst) {
                         runtime.rescan_if_due().await;
@@ -416,6 +429,7 @@ impl Accounts {
         let listed = accounts::list(&shared.app_pool).await?;
         let ids: Vec<i64> = listed.iter().map(|account| account.id).collect();
         db::delete_unlisted_accounts(&shared.data_dir, &ids);
+        credentials::delete_unlisted_connections(&shared.data_dir, &ids);
         for account in listed {
             entries.push(start(account, &shared).await);
         }
@@ -469,16 +483,32 @@ impl Accounts {
     /// The Account `id` can read its credentials. Returns whether it counted as signed out so far,
     /// because the keyring was not available at start: then the tray and the window have to follow.
     pub async fn credentials_found(&self, id: i64) -> bool {
-        // A sign-in in progress marks its Account itself; the next run asks again.
+        self.signed_in_changed_to(id, true).await
+    }
+
+    /// The Account `id` has no readable credentials. Returns whether it counted as signed in so far,
+    /// because they were lost while the app runs: then the tray and the window have to follow, so
+    /// the user can sign in again.
+    pub async fn credentials_lost(&self, id: i64) -> bool {
+        self.signed_in_changed_to(id, false).await
+    }
+
+    /// Whether the Account `id` counted as the opposite of `signed_in` and the keyring now says
+    /// `signed_in`.
+    async fn signed_in_changed_to(&self, id: i64, signed_in: bool) -> bool {
+        // A sign-in or sign-out in progress marks its Account itself; the next run asks again.
         let Ok(_changing) = self.changing.try_lock() else {
             return false;
         };
-        let signed_in = || self.entry(id).is_some_and(|entry| entry.signed_in);
-        if signed_in() {
+        let is_due = |due: bool| {
+            self.entry(id)
+                .is_some_and(|entry| (entry.signed_in == signed_in) == due)
+        };
+        if !is_due(false) {
             return false;
         }
         self.refresh().await;
-        signed_in()
+        is_due(true)
     }
 
     /// At start, in the background: every signed-in Account asks its Instance what it allows and
@@ -1068,11 +1098,12 @@ impl Accounts {
             .collect();
         let credential = credentials.credential.clone();
         on_keyring(&self.shared.credentials, move |store| {
-            ids.into_iter().any(|id| match store.load(id) {
-                Ok(stored) => stored.is_some_and(|stored| stored.credential == credential),
+            // An Account that lost the rest of its credentials still needs its key to sign in again.
+            ids.into_iter().any(|id| match store.load_credential(id) {
+                Ok(stored) => stored.is_some_and(|stored| stored == credential),
                 Err(CredentialError::Corrupt) => false,
                 // Unknown: rather leave a key valid than revoke one that is needed.
-                Err(CredentialError::Keyring(_)) => true,
+                Err(CredentialError::Keyring(_) | CredentialError::File(_)) => true,
             })
         })
         .await
@@ -1115,8 +1146,11 @@ impl Accounts {
     async fn signed_in(&self, account: &Account) -> Option<bool> {
         match instance_session::stored_account(&self.shared.credentials, account).await {
             Ok(stored) => Some(stored.is_some()),
-            Err(CredentialError::Corrupt) => Some(false),
-            Err(error @ CredentialError::Keyring(_)) => {
+            Err(error @ CredentialError::Corrupt) => {
+                log::warn!("Account {}: {error}", account.id);
+                Some(false)
+            }
+            Err(error @ (CredentialError::Keyring(_) | CredentialError::File(_))) => {
                 log::warn!("Account {}: {error}", account.id);
                 None
             }
@@ -1197,6 +1231,7 @@ mod tests {
     use crate::db::{folders, sync_state};
     use crate::instance::fake::CallKind;
     use crate::instance::fake::FAKE_PASSWORD;
+    use crate::instance::ConnectionSettings;
     use crate::instance::{FakeInstance, InstanceKind};
     use crate::instance_session::HttpConnector;
     use std::path::Path;
@@ -1268,7 +1303,7 @@ mod tests {
     fn credentials(user_id: &str) -> StoredAccount {
         StoredAccount {
             kind: InstanceKind::PaperlessAi,
-            instance_url: URL.into(),
+            connection: URL.into(),
             credential: format!("pai_{user_id}"),
             user_id: user_id.into(),
             display_name: Some(format!("User {user_id}")),
@@ -1411,7 +1446,7 @@ mod tests {
         let fake = FakeInstance::builtin().signed_out();
         let accepted = account::sign_in(
             &fake,
-            URL,
+            &URL.into(),
             "My Laptop",
             Credentials::Password {
                 username: "anna",
@@ -1537,7 +1572,7 @@ mod tests {
         ] {
             let elsewhere = StoredAccount {
                 kind,
-                instance_url: instance_url.into(),
+                connection: instance_url.into(),
                 ..credentials("3")
             };
             let fake = FakeInstance::builtin();
@@ -1826,7 +1861,7 @@ mod tests {
         let app = App::new();
         // Left over from a lost Account list, under the id the next Account gets.
         let old = StoredAccount {
-            instance_url: server.uri(),
+            connection: ConnectionSettings::new(server.uri()),
             credential: "pai_old".into(),
             ..credentials("9")
         };
@@ -1883,7 +1918,7 @@ mod tests {
         let fake = FakeInstance::builtin();
         let sign_in = |user_id: &str, key: &str| {
             let entered = StoredAccount {
-                instance_url: server.uri(),
+                connection: ConnectionSettings::new(server.uri()),
                 credential: key.into(),
                 ..credentials(user_id)
             };
@@ -1954,7 +1989,7 @@ mod tests {
 
     fn at(server: &MockServer, user_id: &str, key: &str) -> StoredAccount {
         StoredAccount {
-            instance_url: server.uri(),
+            connection: ConnectionSettings::new(server.uri()),
             credential: key.into(),
             ..credentials(user_id)
         }
@@ -2350,7 +2385,7 @@ mod tests {
             // The same user and key at two addresses of one Instance.
             let lan = at(&server, "1", "pai_shared");
             let public = StoredAccount {
-                instance_url: server.uri().replace("127.0.0.1", "localhost"),
+                connection: ConnectionSettings::new(server.uri().replace("127.0.0.1", "localhost")),
                 ..lan.clone()
             };
             for credentials in [lan, public] {
@@ -2549,6 +2584,49 @@ mod tests {
             !runtime.start_due.load(Ordering::SeqCst)
         })
         .await;
+        quit(accounts).await;
+    }
+
+    #[tokio::test]
+    async fn an_account_that_loses_its_credentials_while_the_app_runs_is_signed_out() {
+        let app = App::new();
+        let store = Arc::new(LockableStore::default());
+        let lost = Arc::new(Mutex::new(Vec::new()));
+        let events = lost.clone();
+        let accounts = app
+            .start_reporting(
+                store.clone(),
+                Arc::new(move |id, event| {
+                    if event == AccountEvent::CredentialsLost {
+                        lock(&events).push(id);
+                    }
+                }),
+            )
+            .await;
+        app.sign_in(&accounts, "1").await;
+        app.sign_in(&accounts, "2").await;
+        for runtime in accounts.runtimes() {
+            runtime.engine.start_refresh_finished();
+        }
+        assert!(!accounts.credentials_lost(1).await, "still there");
+
+        // A locked keyring says nothing about the credentials.
+        lock(&lost).clear();
+        store.locked.store(true, Ordering::SeqCst);
+        accounts.wake();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(lock(&lost).is_empty());
+        assert!(!accounts.credentials_lost(1).await);
+
+        store.store.set_raw(1, "{damaged");
+        store.locked.store(false, Ordering::SeqCst);
+        accounts.wake();
+        wait_for("losing the credentials", || lock(&lost).contains(&1)).await;
+        assert!(accounts.credentials_lost(1).await);
+        assert!(!accounts.credentials_lost(1).await, "only once");
+        assert!(!lock(&lost).contains(&2));
+        let states: Vec<_> = accounts.last_list().iter().map(|a| a.state).collect();
+        assert_eq!(states, [AccountState::SignedOut, AccountState::SignedIn]);
         quit(accounts).await;
     }
 

@@ -8,7 +8,9 @@ use crate::credentials::StoredAccount;
 use crate::db;
 use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
-use crate::instance::{self, connect::InstanceCheck, HttpInstanceClient, NgxInstanceClient};
+use crate::instance::{
+    self, connect::InstanceCheck, ConnectionSettings, HttpInstanceClient, NgxInstanceClient,
+};
 use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
 use crate::locale::{self, CurrentLocale};
@@ -412,8 +414,8 @@ pub async fn open_document(
         .stored_account()
         .await
         .ok_or_else(|| "not signed in".to_owned())?;
-    let url = document_url(&stored.instance_url, stored.kind, document_id)
-        .ok_or_else(|| format!("not a web address: {}", stored.instance_url))?;
+    let url = document_url(&stored.connection.address, stored.kind, document_id)
+        .ok_or_else(|| format!("not a web address: {}", stored.connection.address))?;
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|error| error.to_string())
 }
 
@@ -590,14 +592,14 @@ pub async fn sign_in_with_api_key(
     url: String,
     api_key: String,
 ) -> SignInOutcome {
-    let url = match allowed_url(&url).await {
-        Ok(url) => url,
+    let connection = match allowed_connection(&url).await {
+        Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
-    let Ok(client) = HttpInstanceClient::new(&url, Some(api_key.trim().to_owned())) else {
+    let Ok(client) = HttpInstanceClient::new(&connection, Some(api_key.trim().to_owned())) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let account = match account::sign_in_with_api_key(&client, &url, &api_key).await {
+    let account = match account::sign_in_with_api_key(&client, &connection, &api_key).await {
         Ok(account) => account,
         Err(outcome) => return outcome,
     };
@@ -617,11 +619,11 @@ pub async fn sign_in_with_api_token(
     url: String,
     api_token: String,
 ) -> SignInOutcome {
-    let url = match allowed_url(&url).await {
-        Ok(url) => url,
+    let connection = match allowed_connection(&url).await {
+        Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
-    complete_api_token_sign_in(&app, account_id, &url, &api_token).await
+    complete_api_token_sign_in(&app, account_id, &connection, &api_token).await
 }
 
 /// Signs in to a Paperless-ngx Instance with username and password: fetches the user's API Token
@@ -636,29 +638,29 @@ pub async fn sign_in_with_ngx_password(
     password: String,
     code: Option<String>,
 ) -> SignInOutcome {
-    let url = match allowed_url(&url).await {
-        Ok(url) => url,
+    let connection = match allowed_connection(&url).await {
+        Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
-    match account::fetch_ngx_api_token(&url, &username, &password, code.as_deref()).await {
+    match account::fetch_ngx_api_token(&connection, &username, &password, code.as_deref()).await {
         Ok(api_token) => account::without_token_refusal(
-            complete_api_token_sign_in(&app, account_id, &url, &api_token).await,
+            complete_api_token_sign_in(&app, account_id, &connection, &api_token).await,
         ),
         Err(outcome) => outcome,
     }
 }
 
-/// Checks `api_token` at the allowed address `url` and saves the Account.
+/// Checks `api_token` at the allowed `connection` and saves the Account.
 async fn complete_api_token_sign_in(
     app: &AppHandle,
     account_id: Option<i64>,
-    url: &str,
+    connection: &ConnectionSettings,
     api_token: &str,
 ) -> SignInOutcome {
-    let Ok(client) = NgxInstanceClient::new(url, api_token) else {
+    let Ok(client) = NgxInstanceClient::new(connection, api_token) else {
         return SignInOutcome::failed(SignInFailure::InvalidToken);
     };
-    match account::sign_in_with_api_token(&client, url, api_token).await {
+    match account::sign_in_with_api_token(&client, connection, api_token).await {
         Ok((account, server)) => {
             complete_sign_in(
                 app,
@@ -708,10 +710,10 @@ pub async fn decline_other_user(app: AppHandle) {
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
 /// password or API Key is sent where the policy forbids it.
-async fn allowed_url(url: &str) -> Result<String, SignInOutcome> {
+async fn allowed_connection(url: &str) -> Result<ConnectionSettings, SignInOutcome> {
     let url = normalise_url(url);
     match check_url(&url).await {
-        Ok(UrlPolicy::Allowed { .. }) => Ok(url),
+        Ok(UrlPolicy::Allowed { .. }) => Ok(ConnectionSettings::new(url)),
         _ => Err(SignInOutcome::failed(SignInFailure::Refused)),
     }
 }
@@ -723,14 +725,14 @@ async fn run_sign_in(
     device_name: &str,
     entered: Credentials<'_>,
 ) -> SignInOutcome {
-    let url = match allowed_url(url).await {
-        Ok(url) => url,
+    let connection = match allowed_connection(url).await {
+        Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
-    let Ok(client) = HttpInstanceClient::new(&url, None) else {
+    let Ok(client) = HttpInstanceClient::new(&connection, None) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let account = match account::sign_in(&client, &url, device_name, entered).await {
+    let account = match account::sign_in(&client, &connection, device_name, entered).await {
         Ok(account) => account,
         Err(outcome) => return outcome,
     };

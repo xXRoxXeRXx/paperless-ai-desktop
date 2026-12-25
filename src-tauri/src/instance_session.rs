@@ -11,8 +11,8 @@ use crate::credentials::{on_keyring, CredentialError, StoredAccount};
 use crate::db::accounts::Account;
 use crate::instance::ngx::NgxServer;
 use crate::instance::{
-    HttpInstanceClient, InstanceClient, InstanceKind, NgxInstanceClient, PaperlessAiClient,
-    PaperlessNgxClient,
+    ConnectionSettings, HttpInstanceClient, InstanceClient, InstanceKind, NgxInstanceClient,
+    PaperlessAiClient, PaperlessNgxClient,
 };
 use crate::instance_settings;
 use crate::remote_index::{PaperlessAiInstance, PaperlessNgxInstance};
@@ -46,7 +46,7 @@ impl InstanceConnector for HttpConnector {
         stored: &StoredAccount,
         api_version: Option<u32>,
     ) -> Option<Arc<dyn PaperlessNgxClient>> {
-        let mut client = NgxInstanceClient::new(&stored.instance_url, &stored.credential).ok()?;
+        let mut client = NgxInstanceClient::new(&stored.connection, &stored.credential).ok()?;
         if let Some(api_version) = api_version {
             client = client.with_api_version(api_version);
         }
@@ -54,7 +54,7 @@ impl InstanceConnector for HttpConnector {
     }
 }
 
-type CachedNgx = Option<(String, String, Arc<PaperlessNgxInstance>)>;
+type CachedNgx = Option<(ConnectionSettings, String, Arc<PaperlessNgxInstance>)>;
 
 enum ConnectedClient {
     PaperlessAi(Arc<dyn PaperlessAiClient>),
@@ -105,10 +105,12 @@ impl InstanceSession {
     /// This Account's stored credentials; `None` while it is signed out. An entry that cannot be
     /// read counts as signed out.
     pub async fn stored_account(&self) -> Option<StoredAccount> {
-        stored_account(&self.credentials, &self.account)
-            .await
-            .ok()
-            .flatten()
+        self.read_account().await.ok().flatten()
+    }
+
+    /// [`Self::stored_account`], or why the credentials cannot be read.
+    pub async fn read_account(&self) -> Result<Option<StoredAccount>, CredentialError> {
+        stored_account(&self.credentials, &self.account).await
     }
 
     /// The client the sync engine uses for this Account, of either kind of Instance.
@@ -116,8 +118,12 @@ impl InstanceSession {
     /// Paperless-AI Instance ([`PaperlessAiInstance`]), while many files are looked up for a
     /// Paperless-ngx Instance ([`PaperlessNgxInstance`]).
     pub async fn sync_client(&self) -> Option<Arc<dyn InstanceClient>> {
-        let stored = self.stored_account().await?;
-        match self.build_client(&stored).await? {
+        self.sync_client_for(&self.stored_account().await?).await
+    }
+
+    /// [`Self::sync_client`] for credentials that were just read.
+    pub async fn sync_client_for(&self, stored: &StoredAccount) -> Option<Arc<dyn InstanceClient>> {
+        match self.build_client(stored).await? {
             ConnectedClient::PaperlessAi(client) => Some(Arc::new(PaperlessAiInstance::new(
                 client,
                 self.pool.clone(),
@@ -206,8 +212,8 @@ impl InstanceSession {
             .ngx_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((url, token, client)) = cached.as_ref() {
-            if *url == stored.instance_url && *token == stored.credential {
+        if let Some((connection, token, client)) = cached.as_ref() {
+            if *connection == stored.connection && *token == stored.credential {
                 return Some(client.clone());
             }
         }
@@ -216,7 +222,7 @@ impl InstanceSession {
             self.pool.clone(),
         ));
         *cached = Some((
-            stored.instance_url.clone(),
+            stored.connection.clone(),
             stored.credential.clone(),
             client.clone(),
         ));
@@ -281,7 +287,7 @@ fn revoking_client(stored: &StoredAccount) -> Option<HttpInstanceClient> {
 }
 
 fn paperless_ai_http_client(stored: &StoredAccount) -> Option<HttpInstanceClient> {
-    HttpInstanceClient::new(&stored.instance_url, Some(stored.credential.clone())).ok()
+    HttpInstanceClient::new(&stored.connection, Some(stored.credential.clone())).ok()
 }
 
 #[cfg(test)]
@@ -296,7 +302,7 @@ mod tests {
     fn stored(kind: InstanceKind, user_id: &str, token: &str) -> StoredAccount {
         StoredAccount {
             kind,
-            instance_url: URL.into(),
+            connection: URL.into(),
             credential: token.into(),
             user_id: user_id.into(),
             display_name: Some("Anna".into()),
@@ -338,7 +344,7 @@ mod tests {
             stored(InstanceKind::PaperlessAi, "2", "key-2"),
             stored(InstanceKind::PaperlessNgx, "1", "tok-1"),
             StoredAccount {
-                instance_url: "https://other.example".into(),
+                connection: "https://other.example".into(),
                 ..mine.clone()
             },
         ] {

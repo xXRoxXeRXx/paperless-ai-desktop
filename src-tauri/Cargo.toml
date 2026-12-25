@@ -22,6 +22,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait = "0.1"
+# Encrypts the connection settings (credentials.rs); rustls uses the same version.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 keyring = "2.3"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 # rustls with the platform verifier: certificates from the OS trust store (private CAs at home).

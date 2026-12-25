@@ -449,7 +449,7 @@ mod tests {
         for (name, json, expected) in fixtures() {
             let fixture: Fixture = serde_json::from_str(json).unwrap();
             let server = replay(&fixture).await;
-            let client = NgxInstanceClient::new(&server.uri(), "token").unwrap();
+            let client = NgxInstanceClient::new(&server.uri().as_str().into(), "token").unwrap();
             let recorded_pending = fixture
                 .exchanges
                 .iter()
@@ -529,7 +529,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("scan.pdf");
         std::fs::write(&file, b"%PDF-1.4 content").unwrap();
-        let client = NgxInstanceClient::new(&server.uri(), "token").unwrap();
+        let client = NgxInstanceClient::new(&server.uri().as_str().into(), "token").unwrap();
 
         let answer = client
             .post_document(&file, "Rechnung März.pdf", None)
@@ -602,7 +602,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let client = NgxInstanceClient::new(&server.uri(), "token").unwrap();
+        let client = NgxInstanceClient::new(&server.uri().as_str().into(), "token").unwrap();
         assert_eq!(client.task_outcome("t-9").await.unwrap(), pending("t-9"));
     }
 
@@ -617,7 +617,7 @@ mod tests {
         else {
             panic!("set PAD_NGX_URL and PAD_NGX_TOKEN");
         };
-        let client = NgxInstanceClient::new(&url, &token).unwrap();
+        let client = NgxInstanceClient::new(&url.as_str().into(), &token).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("real.pdf");
         let marker = format!("{:?}", std::time::SystemTime::now());
@@ -669,7 +669,7 @@ mod tests {
         else {
             panic!("set PAD_NGX_URL and PAD_NGX_TOKEN");
         };
-        let client = NgxInstanceClient::new(&url, &token).unwrap();
+        let client = NgxInstanceClient::new(&url.as_str().into(), &token).unwrap();
         client.connect().await.unwrap();
         let hash = |bytes: &[u8]| -> String {
             let digest: Vec<u8> = match client.capabilities().checksum {

@@ -1084,7 +1084,7 @@ mod tests {
         else {
             panic!("set PAD_NGX_URL and PAD_NGX_TOKEN");
         };
-        let client = crate::instance::NgxInstanceClient::new(&url, &token).unwrap();
+        let client = crate::instance::NgxInstanceClient::new(&url.as_str().into(), &token).unwrap();
         let pool = test_pool().await;
 
         let full = refresh_from(&pool, &client).await.unwrap();

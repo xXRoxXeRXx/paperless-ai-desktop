@@ -152,7 +152,7 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> NgxInstanceClient {
-        NgxInstanceClient::new(&server.uri(), "token").unwrap()
+        NgxInstanceClient::new(&server.uri().as_str().into(), "token").unwrap()
     }
 
     async fn requests(server: &MockServer, verb: &str, at: &str) -> Vec<Request> {

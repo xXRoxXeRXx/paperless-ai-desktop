@@ -6,6 +6,7 @@
 //! two-factor step are not translated by Paperless-ngx (the same in 2.16 and 3.x). They become
 //! [`InstanceError::Unauthorized`] with one of the codes below, without the server's text.
 
+use super::super::connection::ConnectionSettings;
 use super::super::http::build_http_client;
 use super::super::transport::{self, Refusal};
 use super::super::InstanceError;
@@ -42,15 +43,15 @@ struct RefusalBody {
     non_field_errors: Vec<String>,
 }
 
-/// Asks the server at `base_url` for the API Token of `username`.
+/// Asks the server `connection` leads to for the API Token of `username`.
 pub async fn fetch_api_token(
-    base_url: &str,
+    connection: &ConnectionSettings,
     username: &str,
     password: &str,
     code: Option<&str>,
 ) -> Result<String, InstanceError> {
-    let base_url = base_url.trim_end_matches('/');
-    let request = build_http_client(base_url)?
+    let base_url = connection.address.trim_end_matches('/');
+    let request = build_http_client(connection)?
         .post(format!("{base_url}{TOKEN_PATH}"))
         .header(ACCEPT, "application/json")
         .json(&TokenRequest {
@@ -115,7 +116,7 @@ mod tests {
 
     async fn refusal(answer: ResponseTemplate) -> InstanceError {
         let server = server(answer).await;
-        fetch_api_token(&server.uri(), "anna", "pw", None)
+        fetch_api_token(&server.uri().as_str().into(), "anna", "pw", None)
             .await
             .unwrap_err()
     }
@@ -136,7 +137,13 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token": "tok-1"})))
                 .mount(&server)
                 .await;
-            let token = fetch_api_token(&format!("{}/", server.uri()), "anna", " pw ", code).await;
+            let token = fetch_api_token(
+                &format!("{}/", server.uri()).as_str().into(),
+                "anna",
+                " pw ",
+                code,
+            )
+            .await;
             assert_eq!(token.unwrap(), "tok-1");
         }
     }
