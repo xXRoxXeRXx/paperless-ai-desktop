@@ -90,6 +90,8 @@ describe("FakeDesktopAdapter", () => {
       kind: "connected", url: "https://paperless.example.com", instanceKind: "paperlessAi", encrypted: true, version: "4.9.0",
     });
     expect(demoCheck("http://192.168.1.5:3000")).toMatchObject({ kind: "connected", encrypted: false });
+    expect(demoCheck("http://100.101.102.103:3000")).toMatchObject({ kind: "connected", encrypted: false });
+    expect(demoCheck("http://100.128.0.0")).toEqual({ kind: "httpRefused" });
     for (const host of ["ngx2.example", "ngx3.example", "ngxold.example"]) {
       expect(demoCheck(`https://${host}`)).toEqual({
         kind: "connected", url: `https://${host}`, instanceKind: "paperlessNgx", encrypted: true, version: null,

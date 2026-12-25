@@ -3627,6 +3627,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "url",
  "walkdir",
  "windows-sys 0.59.0",

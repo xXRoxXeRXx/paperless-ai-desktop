@@ -2,11 +2,15 @@
 //! acceptable for it.
 //!
 //! Unencrypted HTTP would send the API Key in clear text, so it is accepted only for addresses
-//! inside the user's own network. Host names are resolved, and every address they resolve to must
-//! be such a local address; the name rules (`localhost`, single-label names, `*.local`, `*.lan`,
+//! inside the user's own network or VPN. Host names are resolved, and at least one address they
+//! resolve to must be such a local address; the client then connects only to the local ones
+//! ([`super::local_only`]). The name rules (`localhost`, single-label names, `*.local`, `*.lan`,
 //! `*.home.arpa`) decide only when the name does not resolve.
+//!
+//! An address in the shared range 100.64.0.0/10 counts only while the system reaches it through a
+//! VPN ([`via_vpn`]), because internet providers use that range for their own networks, too.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use url::{Host, Url};
 
 use super::InstanceKind;
@@ -88,7 +92,7 @@ pub fn http_allowed(host: &str, resolved_ips: &[IpAddr]) -> bool {
         return is_local_ip(ip);
     }
     if !resolved_ips.is_empty() {
-        return resolved_ips.iter().all(|ip| is_local_ip(*ip));
+        return resolved_ips.iter().any(|ip| is_local_ip(*ip));
     }
     is_local_name(&host)
 }
@@ -102,7 +106,8 @@ fn is_local_name(host: &str) -> bool {
                 .any(|suffix| host.ends_with(suffix)))
 }
 
-/// Loopback, private (RFC 1918 / unique local) and link-local addresses.
+/// Loopback, private (RFC 1918 / unique local), link-local and shared (RFC 6598) addresses. Before
+/// connecting, ask [`is_in_users_network`], which also wants the VPN of a shared one.
 fn is_local_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_local_v4(v4),
@@ -115,7 +120,45 @@ fn is_local_ip(ip: IpAddr) -> bool {
 
 fn is_local_v4(ip: Ipv4Addr) -> bool {
     // is_private: 10/8, 172.16/12, 192.168/16. is_link_local: 169.254/16.
-    ip.is_loopback() || ip.is_private() || ip.is_link_local()
+    ip.is_loopback() || ip.is_private() || ip.is_link_local() || is_shared_v4(ip)
+}
+
+/// 100.64.0.0/10, the shared range (CGNAT) that Tailscale and other VPNs use.
+fn is_shared_v4(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first == 100 && (second & 0xc0) == 64
+}
+
+/// Tells whether the system reaches a shared address through a VPN; [`via_vpn`] outside tests.
+pub(super) type ViaVpn = fn(Ipv4Addr) -> bool;
+
+/// Whether the client may connect to `ip` over plain HTTP right now.
+pub(super) fn is_in_users_network(ip: IpAddr, via_vpn: ViaVpn) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    match v4 {
+        Some(v4) if is_shared_v4(v4) => via_vpn(v4),
+        _ => is_local_ip(ip),
+    }
+}
+
+/// Whether the system would reach the shared address `ip` from a shared address of its own, as
+/// with Tailscale. With the VPN off, the route leaves from the address of the normal network.
+///
+/// This cannot tell a VPN from a provider that gives this computer itself a shared address, such
+/// as some mobile modems do.
+pub(super) fn via_vpn(ip: Ipv4Addr) -> bool {
+    matches!(source_address(ip), Ok(IpAddr::V4(source)) if is_shared_v4(source))
+}
+
+/// The own address the system would use to reach `ip`. Connecting a UDP socket only looks up the
+/// route; nothing is sent.
+fn source_address(ip: Ipv4Addr) -> std::io::Result<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect((ip, 9))?;
+    Ok(socket.local_addr()?.ip())
 }
 
 fn is_local_v6(ip: Ipv6Addr) -> bool {
@@ -141,14 +184,19 @@ pub fn decide(url: &str, resolved_ips: &[IpAddr]) -> Result<UrlPolicy, InvalidUr
     }
 }
 
-/// Checks a normalised `url`: an `http://` host is resolved first, and every address it resolves
-/// to must be local. A name that does not resolve is judged by its form.
+/// Checks a normalised `url`: an `http://` host is resolved first, and at least one address it
+/// resolves to must be local (a shared one only through a VPN). A name that does not resolve is
+/// judged by its form.
 pub async fn check_url(url: &str) -> Result<UrlPolicy, InvalidUrl> {
+    check_url_with(url, via_vpn).await
+}
+
+async fn check_url_with(url: &str, via_vpn: ViaVpn) -> Result<UrlPolicy, InvalidUrl> {
     let parsed = parse(url)?;
     if parsed.scheme() == "https" {
         return Ok(UrlPolicy::Allowed { encrypted: true });
     }
-    let resolved = match parsed.host() {
+    let addresses: Vec<IpAddr> = match parsed.host() {
         Some(Host::Domain(domain)) => {
             let port = parsed.port_or_known_default().unwrap_or(80);
             match tokio::net::lookup_host((domain, port)).await {
@@ -156,9 +204,14 @@ pub async fn check_url(url: &str) -> Result<UrlPolicy, InvalidUrl> {
                 Err(_) => Vec::new(),
             }
         }
-        _ => Vec::new(),
+        Some(Host::Ipv4(ip)) => vec![ip.into()],
+        Some(Host::Ipv6(ip)) => vec![ip.into()],
+        None => Vec::new(),
     };
-    decide(url, &resolved)
+    if !addresses.is_empty() && !addresses.iter().any(|ip| is_in_users_network(*ip, via_vpn)) {
+        return Ok(UrlPolicy::Refused);
+    }
+    decide(url, &addresses)
 }
 
 fn parse(url: &str) -> Result<Url, InvalidUrl> {
@@ -247,12 +300,20 @@ mod tests {
             ("fc00::1", true),
             ("fd12:3456::1", true),
             ("fe00::1", false),
+            // Shared range 100.64.0.0/10 (Tailscale and other VPNs)
+            ("100.63.255.255", false),
+            ("100.64.0.0", true),
+            ("100.64.0.1", true),
+            ("100.127.255.254", true),
+            ("100.127.255.255", true),
+            ("100.128.0.0", false),
             // IPv4-mapped IPv6
+            ("::ffff:100.64.0.1", true),
+            ("::ffff:100.128.0.0", false),
             ("::ffff:192.168.1.1", true),
             ("::ffff:8.8.8.8", false),
             // Public and other ranges
             ("8.8.8.8", false),
-            ("100.64.0.1", false),
             ("0.0.0.0", false),
             ("2001:db8::1", false),
         ];
@@ -289,8 +350,11 @@ mod tests {
             // Split-horizon DNS: a public-looking name inside the home network.
             ("paperless.example.com", &["192.168.1.5"], true),
             ("paperless.example.com", &["8.8.8.8"], false),
-            // Every resolved address must be local.
-            ("paperless.example.com", &["192.168.1.5", "8.8.8.8"], false),
+            // One local address is enough; the client connects only to that one.
+            ("paperless.example.com", &["8.8.8.8", "192.168.1.5"], true),
+            ("paperless.example.com", &["8.8.8.8", "2001:db8::1"], false),
+            // Tailscale MagicDNS.
+            ("nas.tail1234.ts.net", &["100.101.102.103"], true),
             ("nas", &["10.0.0.2", "fd00::2"], true),
             // A local-looking name that resolves to a public address is refused.
             ("nas.local", &["203.0.113.7"], false),
@@ -393,6 +457,45 @@ mod tests {
             check_url("http://paperless.invalid").await,
             Ok(UrlPolicy::Refused)
         );
+    }
+
+    #[tokio::test]
+    async fn a_shared_address_needs_the_vpn() {
+        for url in ["http://100.101.102.103:3000", "http://[::ffff:100.64.0.1]"] {
+            assert_eq!(
+                check_url_with(url, |_| true).await,
+                Ok(UrlPolicy::Allowed { encrypted: false }),
+                "{url}"
+            );
+            assert_eq!(
+                check_url_with(url, |_| false).await,
+                Ok(UrlPolicy::Refused),
+                "{url}"
+            );
+        }
+        // Other addresses do not depend on it.
+        assert_eq!(
+            check_url_with("http://192.168.1.5", |_| false).await,
+            Ok(UrlPolicy::Allowed { encrypted: false })
+        );
+        assert_eq!(
+            check_url_with("http://8.8.8.8", |_| true).await,
+            Ok(UrlPolicy::Refused)
+        );
+        assert_eq!(
+            check_url_with("https://100.101.102.103", |_| false).await,
+            Ok(UrlPolicy::Allowed { encrypted: true })
+        );
+    }
+
+    #[test]
+    fn the_source_address_comes_from_the_route() {
+        assert_eq!(
+            source_address(Ipv4Addr::LOCALHOST).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        // A route that starts at an address outside the shared range is not a VPN.
+        assert!(!via_vpn(Ipv4Addr::LOCALHOST));
     }
 
     #[test]
