@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Front leaf: vibrant Iris-Indigo (#745AFF -> #5B3FF3 -> #3D22C7) -->
+    <linearGradient id="front-leaf-grad" x1="15%" y1="10%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#7A61FF" />
+      <stop offset="48%" stop-color="#5B3FF3" />
+      <stop offset="100%" stop-color="#3B21C2" />
+    </linearGradient>
+
+    <!-- Back leaf: softer lavender-sky indigo for crisp layered depth on light & dark UI -->
+    <linearGradient id="back-leaf-grad" x1="20%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#A69BFF" />
+      <stop offset="55%" stop-color="#7B8CFF" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+
+    <!-- 4-point AI sparkle: Iris-to-Sky accent -->
+    <linearGradient id="sparkle-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#5B3FF3" />
+    </linearGradient>
+
+    <!-- Subtle separation shadow cast by the front leaf onto the back leaf -->
+    <filter id="front-shadow" x="-12%" y="-12%" width="128%" height="128%">
+      <feDropShadow dx="-8" dy="10" stdDeviation="14" flood-color="#1E1166" flood-opacity="0.22" />
+    </filter>
+  </defs>
+
+  <!-- Scaled & optically centered transparent mark (fills ~88% of 1024x1024) -->
+  <g transform="translate(512 512) scale(1.42) translate(-512 -498)">
+    <!-- Back layered leaf -->
+    <path
+      d="M 498 206
+         C 476 266, 384 318, 326 392
+         C 264 470, 268 592, 372 706
+         C 380 715, 392 710, 395 698
+         C 416 610, 494 494, 588 416
+         C 582 332, 540 264, 512 206
+         C 508 198, 501 198, 498 206 Z"
+      fill="url(#back-leaf-grad)"
+      fill-opacity="0.88"
+    />
+
+    <!-- Front Iris-Indigo leaf with seamless curved central vein cutout -->
+    <g filter="url(#front-shadow)">
+      <path
+        d="M 718 336
+           C 686 378, 586 382, 500 416
+           C 402 455, 368 548, 372 648
+           C 373 655, 378 656, 382 650
+           C 424 576, 496 516, 606 474
+           C 502 544, 424 624, 374 756
+           C 368 773, 374 790, 392 790
+           L 408 790
+           C 420 790, 428 782, 432 769
+           C 444 736, 466 714, 506 704
+           C 638 670, 728 592, 744 470
+           C 752 414, 742 366, 730 338
+           C 727 331, 722 331, 718 336 Z"
+        fill="url(#front-leaf-grad)"
+      />
+    </g>
+
+    <!-- Minimal 4-point AI sparkle -->
+    <path
+      d="M 656 226
+         C 662 254, 672 264, 700 270
+         C 672 276, 662 286, 656 314
+         C 650 286, 640 276, 612 270
+         C 640 264, 650 254, 656 226 Z"
+      fill="url(#sparkle-grad)"
+    />
+  </g>
+</svg>
