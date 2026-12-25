@@ -52,6 +52,10 @@ _Avoid_: API Key, auth token, password
 A request header the user enters for an Account, sent with every request to its Instance so that a reverse proxy in front of the Instance (such as Authelia or Cloudflare Access) lets the client through. The Instance itself does not need it.
 _Avoid_: Custom header, extra header, proxy auth
 
+**Client Certificate**:
+A certificate with its private key that the user chooses for an Account. The client presents it in every TLS handshake with the Instance, because a server in front of the Instance lets in only devices with a certificate it accepts (mutual TLS). The Instance itself does not need it.
+_Avoid_: Device certificate, user certificate, mTLS key
+
 ## Documents
 
 **Document**:

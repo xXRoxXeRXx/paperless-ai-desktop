@@ -2,7 +2,8 @@
   import CircleX from "lucide-svelte/icons/circle-x";
   import LogIn from "lucide-svelte/icons/log-in";
   import { onMount } from "svelte";
-  import { _ } from "svelte-i18n";
+  import { _, locale } from "svelte-i18n";
+  import { certificateValidity } from "../connect/client-certificate-form.svelte";
   import SwitchRow from "../settings/SwitchRow.svelte";
   import type { AccountSession } from "./account-session.svelte";
   import AccountNameField from "./AccountNameField.svelte";
@@ -14,12 +15,14 @@
   // The archive mode and version are read each time the page opens.
   onMount(() => {
     void session.instance.load();
-    void session.loadProxyHeaderNames();
+    void session.loadOptions();
   });
 
   const account = $derived(session.account);
   const instance = $derived(session.instance);
   const archiveMode = $derived(instance.info?.archiveMode ?? null);
+  const proxyHeaderNames = $derived(session.options?.proxyHeaderNames ?? []);
+  const certificate = $derived(session.options?.clientCertificate ?? null);
   const ngxVersion = $derived(instance.info?.kind === "paperlessNgx" ? (instance.info.version ?? "") : null);
 
   const row = "grid gap-1 px-4 py-3 sm:grid-cols-[180px_1fr] sm:items-center sm:gap-4";
@@ -53,13 +56,30 @@
           {account.instanceUrl}
         </dd>
       </div>
-      {#if session.state === "signedIn" && session.proxyHeaderNames.length > 0}
+      {#if session.state === "signedIn" && proxyHeaderNames.length > 0}
         <div class={row}>
           <dt class={term}>{$_("proxy_headers")}</dt>
           <!-- Only the names: the values are secret. -->
           <dd class="{value} flex items-center gap-3 text-[0.83rem]">
             <span class="min-w-0 flex-1 break-words" data-testid="settings-account-proxy-headers">
-              {session.proxyHeaderNames.join(", ")}
+              {proxyHeaderNames.join(", ")}
+            </span>
+            <button class="link-button shrink-0" type="button" onclick={() => onSignInAgain?.()}>
+              {$_("status_sign_in_again")}
+            </button>
+          </dd>
+        </div>
+      {/if}
+      {#if session.state === "signedIn" && certificate}
+        {@const validity = certificateValidity(certificate, $locale ?? "en")}
+        <div class={row}>
+          <dt class={term}>{$_("client_certificate")}</dt>
+          <dd class="{value} flex items-center gap-3 text-[0.83rem]">
+            <span class="min-w-0 flex-1 break-words" data-testid="settings-account-certificate">
+              {certificate.subject}
+              <span class="block {validity.expired ? 'text-danger' : 'text-muted'}">
+                {$_(validity.key, { values: validity.values })}
+              </span>
             </span>
             <button class="link-button shrink-0" type="button" onclick={() => onSignInAgain?.()}>
               {$_("status_sign_in_again")}

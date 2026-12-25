@@ -1,5 +1,6 @@
 //! The overall Synchronization state the main window and the tray show.
 
+use crate::instance::CertificateProblem;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
@@ -24,11 +25,43 @@ pub enum SyncStatus {
     /// A proxy in front of the Instance answers instead of it: the runner tries again, and the user
     /// can change the Proxy Headers by signing in again.
     ProxyRefused,
+    /// The server wants a Client Certificate and the Account has none: as for
+    /// [`Self::ProxyRefused`], the runner tries again, and the user changes it by signing in again.
+    ClientCertificateMissing,
+    /// The server does not accept the Account's Client Certificate.
+    ClientCertificateRefused,
+    /// The Account's Client Certificate has expired.
+    ClientCertificateExpired,
     /// The Instance answered 401; nothing runs until the user signs in again.
     SignInRequired,
     /// The signed-in Paperless-AI Instance now reports Companion Mode (its archive is Paperless-ngx):
     /// nothing runs; the user signs in to that Paperless-ngx instead.
     CompanionMode,
+}
+
+impl From<CertificateProblem> for SyncStatus {
+    fn from(problem: CertificateProblem) -> Self {
+        match problem {
+            CertificateProblem::Missing => SyncStatus::ClientCertificateMissing,
+            CertificateProblem::Refused => SyncStatus::ClientCertificateRefused,
+            CertificateProblem::Expired => SyncStatus::ClientCertificateExpired,
+        }
+    }
+}
+
+impl SyncStatus {
+    /// No call gets through right now, so the state stays until a run does.
+    pub fn is_blocked(self) -> bool {
+        matches!(
+            self,
+            SyncStatus::Offline
+                | SyncStatus::HttpRefused
+                | SyncStatus::ProxyRefused
+                | SyncStatus::ClientCertificateMissing
+                | SyncStatus::ClientCertificateRefused
+                | SyncStatus::ClientCertificateExpired
+        )
+    }
 }
 
 /// Called with the new state on every change.
@@ -107,6 +140,9 @@ impl SyncStatusBoard {
                     | SyncStatus::CompanionMode
                     | SyncStatus::HttpRefused
                     | SyncStatus::ProxyRefused
+                    | SyncStatus::ClientCertificateMissing
+                    | SyncStatus::ClientCertificateRefused
+                    | SyncStatus::ClientCertificateExpired
             );
             if clear {
                 *current = SyncStatus::Synchronized;
@@ -184,6 +220,9 @@ mod tests {
             SyncStatus::CompanionMode,
             SyncStatus::HttpRefused,
             SyncStatus::ProxyRefused,
+            SyncStatus::ClientCertificateMissing,
+            SyncStatus::ClientCertificateRefused,
+            SyncStatus::ClientCertificateExpired,
         ] {
             board.set(status);
             assert!(board.clear_after_sign_in());

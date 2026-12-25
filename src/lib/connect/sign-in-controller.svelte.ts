@@ -1,6 +1,6 @@
-import type { Account, AccountPort, EnteredProxyHeader, SignInFailure, SignInOutcome, SignInTarget } from "../tauri/desktop-adapter";
+import type { Account, AccountPort, EnteredOptions, SignInFailure, SignInOutcome, SignInTarget } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
-import type { ConnectedInstance } from "./connect-controller.svelte";
+import { CERTIFICATE_MESSAGES, type ConnectedInstance } from "./connect-controller.svelte";
 
 /** A finished sign-in; `unavailable` when the Account's database cannot be opened. */
 export type SignedIn = Extract<SignInOutcome, { kind: "signedIn" | "unavailable" }>;
@@ -49,9 +49,22 @@ const FAILURE_KEYS: Record<SignInFailure, string> = {
   ngxVersionTooOld: "signin_error_ngx_version_too_old",
   hostNotAllowed: "signin_error_host_not_allowed",
   proxyRefused: "connect_proxy_answers",
-  storedHeadersUnavailable: "connect_stored_headers_unavailable",
+  clientCertificateMissing: CERTIFICATE_MESSAGES.missing,
+  clientCertificateRefused: CERTIFICATE_MESSAGES.refused,
+  clientCertificateExpired: CERTIFICATE_MESSAGES.expired,
+  certificateGone: "connect_certificate_gone",
+  storedOptionsUnavailable: "connect_stored_options_unavailable",
   other: "signin_error_other",
 };
+
+/** Failures the user answers with other options under "Advanced sign-in options". */
+const NEEDS_OPTIONS: ReadonlySet<SignInFailure> = new Set([
+  "proxyRefused",
+  "clientCertificateMissing",
+  "clientCertificateRefused",
+  "clientCertificateExpired",
+  "certificateGone",
+]);
 
 /** Failures whose `message` fills a value of the i18n text instead of replacing it. */
 const MESSAGE_VALUES: Partial<Record<SignInFailure, string>> = {
@@ -96,8 +109,8 @@ export class SignInController {
   readonly #onSignedIn: (status: SignedIn) => void;
   /** The checked Instance the form signs in to; `null` until an address was checked. */
   #instance = $state<ConnectedInstance | null>(null);
-  /** The Proxy Headers `#instance` was checked with. */
-  #proxyHeaders: EnteredProxyHeader[] = [];
+  /** The options `#instance` was checked with. */
+  #options: EnteredOptions | undefined;
   /** The Account the user signs in to again; without it they add one. */
   #accountId: number | undefined;
   #ticket: string | null = null;
@@ -174,6 +187,10 @@ export class SignInController {
     return this.isNgx && this.step !== "apiToken" && (reason === "wrongCredentials" || reason === "other");
   }
 
+  get needsOptions(): boolean {
+    return this.failure !== null && NEEDS_OPTIONS.has(this.failure.reason);
+  }
+
   get message(): SignInMessage | null {
     const failure = this.failure;
     if (!failure) return null;
@@ -192,16 +209,16 @@ export class SignInController {
    * The checked Instance changed (`ConnectController` reports each check). A new or discarded
    * address cancels what belongs to the old one.
    */
-  setInstance(instance: ConnectedInstance | null, proxyHeaders: EnteredProxyHeader[] = []): void {
+  setInstance(instance: ConnectedInstance | null, options?: EnteredOptions): void {
     if ((instance?.url ?? null) !== (this.#instance?.url ?? null)) this.cancel();
     this.#instance = instance;
-    this.#proxyHeaders = instance ? proxyHeaders : [];
+    this.#options = instance ? options : undefined;
     // A pasted credential of the other kind of Instance does not fit this one.
     if (instance && this.step === (this.isNgx ? "apiKey" : "apiToken")) this.backToPassword();
   }
 
   #target(url: string): SignInTarget {
-    return { url, accountId: this.#accountId, proxyHeaders: this.#proxyHeaders };
+    return { url, accountId: this.#accountId, options: this.#options };
   }
 
   /** Sends what the current form holds: API Token, password, API Key or two-factor code. */

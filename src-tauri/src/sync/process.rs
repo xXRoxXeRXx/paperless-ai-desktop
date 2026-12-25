@@ -259,15 +259,27 @@ async fn upload_new(
             }
             Ok(processed)
         }
-        Err(InstanceError::NotSent(error)) => {
-            // An earlier upload of this content that was never answered still counts as started.
-            if file.upload_started_sha256.as_deref() != Some(&hash.sha256) {
-                local_files::unmark_upload_started(pool, id, &hash.sha256).await?;
-            }
-            record_error(pool, id, &hash.sha256, *error).await
-        }
-        Err(error) => record_error(pool, id, &hash.sha256, error).await,
+        Err(error) => record_upload_error(pool, file, hash, error).await,
     }
+}
+
+/// [`record_error`] for an upload. One that cannot have reached the Instance does not count as
+/// started, or the same content uploaded by somebody else would later pass as this upload.
+async fn record_upload_error(
+    pool: &SqlitePool,
+    file: &LocalFile,
+    hash: &FileHash,
+    error: InstanceError,
+) -> Result<Processed, sqlx::Error> {
+    // An earlier upload of this content that was never answered still counts as started.
+    if error.never_arrived() && file.upload_started_sha256.as_deref() != Some(&hash.sha256) {
+        local_files::unmark_upload_started(pool, file.id, &hash.sha256).await?;
+    }
+    let error = match error {
+        InstanceError::NotSent(error) => *error,
+        error => error,
+    };
+    record_error(pool, file.id, &hash.sha256, error).await
 }
 
 async fn upload_version(
@@ -294,7 +306,7 @@ async fn upload_version(
         Err(InstanceError::NotFound | InstanceError::NotSupported(_)) => {
             upload_new(pool, client, folder_path, file, hash).await
         }
-        Err(error) => record_error(pool, id, &hash.sha256, error).await,
+        Err(error) => record_upload_error(pool, file, hash, error).await,
     }
 }
 
@@ -491,7 +503,7 @@ mod tests {
     use crate::db::{local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
-    use crate::instance::{ArchiveMode, Capabilities, ChecksumKind};
+    use crate::instance::{ArchiveMode, Capabilities, CertificateProblem, ChecksumKind};
     use crate::sync::decide;
     use crate::watched_folders::admission::test_links::move_behind_link;
     use std::fs;
@@ -732,6 +744,27 @@ mod tests {
         fixture.run(&file, &hash, Action::UploadNew).await;
         let row = fixture.row(file.id).await;
         assert_eq!(row.upload_started_sha256.as_ref(), Some(&hash.sha256));
+    }
+
+    #[tokio::test]
+    async fn an_upload_refused_on_the_way_is_not_marked_as_started() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let (file, hash) = fixture.add("a.pdf", b"a").await;
+        for (kind, action) in [
+            (CallKind::Upload, Action::UploadNew),
+            (CallKind::UploadVersion, Action::UploadVersion(1)),
+        ] {
+            for error in [
+                InstanceError::ProxyRefused { status: 302 },
+                InstanceError::ClientCertificate(CertificateProblem::Expired),
+                InstanceError::HttpRefused { host: "nas".into() },
+            ] {
+                fixture.fake.fail_next(kind, error.clone());
+                let processed = fixture.run(&file, &hash, action).await;
+                assert_eq!(processed, Processed::Interrupted(error));
+                assert_eq!(fixture.row(file.id).await.upload_started_sha256, None);
+            }
+        }
     }
 
     #[tokio::test]

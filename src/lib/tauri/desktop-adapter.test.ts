@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: tauri.open }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: tauri.check }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: tauri.relaunch }));
 
-import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime } from "./desktop-adapter";
+import { TauriDesktopAdapter, createDesktopAdapter, isTauriRuntime, type EnteredOptions } from "./desktop-adapter";
 import {
   DEMO_ACTIVITY,
   DEMO_WATCHED_FOLDERS,
@@ -546,12 +546,29 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue({ kind: "notFound" });
     await expect(new TauriDesktopAdapter().checkInstance("nas.local")).resolves.toEqual({ kind: "notFound" });
     expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local" });
-    const proxyHeaders = [{ name: "X-Proxy-Auth", value: null }];
+    const options: EnteredOptions = {
+      proxyHeaders: [{ name: "X-Proxy-Auth", value: null }],
+      clientCertificate: { kind: "stored" },
+    };
     const adapter = new TauriDesktopAdapter();
-    await adapter.checkInstance("nas.local", { accountId: 4, proxyHeaders });
-    expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local", accountId: 4, proxyHeaders });
-    await adapter.listProxyHeaderNames(4);
-    expect(tauri.invoke).toHaveBeenCalledWith("list_proxy_header_names", { accountId: 4 });
+    await adapter.checkInstance("nas.local", { accountId: 4, options });
+    expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local", accountId: 4, options });
+    await adapter.getStoredOptions(4);
+    expect(tauri.invoke).toHaveBeenCalledWith("get_stored_options", { accountId: 4 });
+  });
+
+  it("reads a client certificate from the file the user picks", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.open.mockResolvedValueOnce("C:\\laptop.p12").mockResolvedValueOnce(null);
+    await expect(adapter.pickClientCertificateFile("Choose")).resolves.toBe("C:\\laptop.p12");
+    expect(tauri.open).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Choose", directory: false, filters: [{ name: "PKCS#12", extensions: ["p12", "pfx"] }] }),
+    );
+    await expect(adapter.pickClientCertificateFile("Choose")).resolves.toBeNull();
+    await adapter.readClientCertificate("C:\\laptop.p12", "secret", 3);
+    expect(tauri.invoke).toHaveBeenCalledWith("read_client_certificate", { path: "C:\\laptop.p12", password: "secret", inUse: 3 });
+    await adapter.forgetClientCertificates();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("forget_client_certificates");
   });
 
   it("signs in through the sign_in and sign_in_with_code commands", async () => {

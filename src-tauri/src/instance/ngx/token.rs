@@ -61,6 +61,7 @@ pub async fn fetch_api_token(
         });
     let answer: TokenAnswer = transport::send_json(
         request,
+        connection,
         |refusal| map_refusal(refusal, base_url),
         "Paperless-ngx",
     )

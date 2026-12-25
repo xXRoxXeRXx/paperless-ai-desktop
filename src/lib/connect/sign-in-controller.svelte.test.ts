@@ -111,7 +111,7 @@ describe("SignInController with a Paperless-ngx password", () => {
     expect(controller.step).toBe("code");
     controller.code = "123456";
     await controller.submit();
-    expect(send).toHaveBeenLastCalledWith({ url: NGX, accountId: undefined, proxyHeaders: [], username: "bob", password: FAKE_PASSWORD, code: "123456" });
+    expect(send).toHaveBeenLastCalledWith({ url: NGX, accountId: undefined, options: undefined, username: "bob", password: FAKE_PASSWORD, code: "123456" });
     expect(signedIn).toHaveBeenCalledOnce();
     expect(controller.password).toBe("");
   });

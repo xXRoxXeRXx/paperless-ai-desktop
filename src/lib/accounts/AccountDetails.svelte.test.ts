@@ -188,7 +188,10 @@ describe("AccountDetails", () => {
   it("names the Proxy Headers and offers to change them", async () => {
     await locale.set("en");
     const fake = new FakeDesktopAdapter({ account: ACCOUNT });
-    vi.spyOn(fake, "listProxyHeaderNames").mockResolvedValue(["CF-Access-Client-Id", "CF-Access-Client-Secret"]);
+    vi.spyOn(fake, "getStoredOptions").mockResolvedValue({
+      proxyHeaderNames: ["CF-Access-Client-Id", "CF-Access-Client-Secret"],
+      clientCertificate: null,
+    });
     const session = new AccountSession(fake, { account: ACCOUNT, state: "signedIn", signedIn: true });
     const onSignInAgain = vi.fn();
     render(AccountDetails, { session, onSignInAgain });
@@ -199,9 +202,25 @@ describe("AccountDetails", () => {
     expect(onSignInAgain).toHaveBeenCalledOnce();
   });
 
-  it("does not mention Proxy Headers without any", async () => {
+  it("shows the Client Certificate and when it expired, and offers to change it", async () => {
+    await locale.set("en");
+    const fake = new FakeDesktopAdapter({ account: ACCOUNT });
+    const clientCertificate = { subject: "Anna Laptop", expiresAt: Date.UTC(2021, 2, 4, 12) };
+    vi.spyOn(fake, "getStoredOptions").mockResolvedValue({ proxyHeaderNames: [], clientCertificate });
+    const session = new AccountSession(fake, { account: ACCOUNT, state: "signedIn", signedIn: true });
+    const onSignInAgain = vi.fn();
+    render(AccountDetails, { session, onSignInAgain });
+    const shown = await screen.findByTestId("settings-account-certificate");
+    expect(shown).toHaveTextContent(/Anna Laptop\s+Expired on Mar 4, 2021/);
+    expect(screen.queryByText(en.proxy_headers)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: en.status_sign_in_again }));
+    expect(onSignInAgain).toHaveBeenCalledOnce();
+  });
+
+  it("does not mention Proxy Headers or a Client Certificate without any", async () => {
     renderWith();
     await screen.findByText(en.main_mode_builtin);
     expect(screen.queryByText(en.proxy_headers)).not.toBeInTheDocument();
+    expect(screen.queryByText(en.client_certificate)).not.toBeInTheDocument();
   });
 });

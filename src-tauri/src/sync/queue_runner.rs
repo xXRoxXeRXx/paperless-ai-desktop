@@ -764,6 +764,7 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
             }
             Some(Interruption::HttpRefused) => (SyncStatus::HttpRefused, HTTP_REFUSED_DELAY),
             Some(Interruption::ProxyRefused) => (SyncStatus::ProxyRefused, PROXY_REFUSED_DELAY),
+            Some(Interruption::ClientCertificate(problem)) => (problem.into(), PROXY_REFUSED_DELAY),
             Some(Interruption::SignInRequired) => (SyncStatus::SignInRequired, IDLE_POLL),
             // The sign-out sets the state shown; the next run finds no client.
             Some(Interruption::SignedOut) => {
@@ -831,14 +832,7 @@ where
     let due = local_files::count_due_pending(&service.pool, now_ms())
         .await
         .unwrap_or_default();
-    // Offline, HttpRefused and ProxyRefused stay until a run gets through.
-    if due > 0
-        && !service.control.signed_out_since(sign_outs)
-        && !matches!(
-            status.get(),
-            SyncStatus::Offline | SyncStatus::HttpRefused | SyncStatus::ProxyRefused
-        )
-    {
+    if due > 0 && !service.control.signed_out_since(sign_outs) && !status.get().is_blocked() {
         status.set(SyncStatus::Synchronizing);
     }
     let context = service.with_client(client, sign_outs);
@@ -889,8 +883,8 @@ mod tests {
         activity::ActivityKind, local_files::LocalFileState, test_app_pool, test_pool, to_ms,
     };
     use crate::instance::fake::{Call, CallKind, FakeInstance};
-    use crate::instance::ChecksumKind;
     use crate::instance::PaperlessAiClient;
+    use crate::instance::{CertificateProblem, ChecksumKind};
     use crate::sync::progress::SyncProgress;
     use std::fs;
     use std::sync::Mutex;
@@ -1241,14 +1235,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusing_proxy_stops_the_run_and_leaves_the_rows_alone() {
-        for (fake, refused_call) in [
-            (FakeInstance::builtin(), CallKind::Upload),
-            (FakeInstance::ngx(9), CallKind::FindDocumentByChecksum),
+        let proxy = || InstanceError::ProxyRefused { status: 302 };
+        let certificate = || InstanceError::ClientCertificate(CertificateProblem::Expired);
+        let lookup = CallKind::FindDocumentByChecksum;
+        for (fake, refused_call, refused, status) in [
+            (
+                FakeInstance::builtin(),
+                CallKind::Upload,
+                proxy(),
+                SyncStatus::ProxyRefused,
+            ),
+            (
+                FakeInstance::ngx(9),
+                lookup,
+                proxy(),
+                SyncStatus::ProxyRefused,
+            ),
+            (
+                FakeInstance::builtin(),
+                CallKind::Upload,
+                certificate(),
+                SyncStatus::ClientCertificateExpired,
+            ),
         ] {
             let fixture = Fixture::new(fake).await;
             fixture.add_many(1).await;
             let before = fixture.outcomes().await;
-            let refused = InstanceError::ProxyRefused { status: 302 };
             fixture.fake.fail_next(refused_call, refused.clone());
 
             let outcome = run_until_idle(&fixture.context()).await.unwrap();
@@ -1256,10 +1268,7 @@ mod tests {
                 outcome,
                 RunOutcome::Interrupted(refused, RunSummary::default())
             );
-            assert_eq!(
-                after_run(&outcome, &mut 0),
-                (SyncStatus::ProxyRefused, PROXY_REFUSED_DELAY)
-            );
+            assert_eq!(after_run(&outcome, &mut 0), (status, PROXY_REFUSED_DELAY));
             assert_eq!(fixture.outcomes().await, before);
 
             // The proxy lets it through again: the same row is due at once and goes through.

@@ -4,6 +4,9 @@
   import CircleDashed from "lucide-svelte/icons/circle-dashed";
   import CirclePause from "lucide-svelte/icons/circle-pause";
   import CloudOff from "lucide-svelte/icons/cloud-off";
+  import FileClock from "lucide-svelte/icons/file-clock";
+  import FileKey from "lucide-svelte/icons/file-key";
+  import FileX from "lucide-svelte/icons/file-x";
   import KeyRound from "lucide-svelte/icons/key-round";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import Shield from "lucide-svelte/icons/shield";
@@ -21,6 +24,9 @@
     offline: { icon: CloudOff, tone: "text-warn", label: "status_offline" },
     httpRefused: { icon: ShieldAlert, tone: "text-warn", label: "status_http_refused" },
     proxyRefused: { icon: Shield, tone: "text-warn", label: "status_proxy_refused" },
+    clientCertificateMissing: { icon: FileKey, tone: "text-warn", label: "status_certificate_missing" },
+    clientCertificateRefused: { icon: FileX, tone: "text-warn", label: "status_certificate_refused" },
+    clientCertificateExpired: { icon: FileClock, tone: "text-warn", label: "status_certificate_expired" },
     signInRequired: { icon: KeyRound, tone: "text-danger", label: "status_sign_in_required" },
     companionMode: { icon: Unplug, tone: "text-warn", label: "status_companion_mode" },
     problems: { icon: TriangleAlert, tone: "text-danger", label: "status_problems" },

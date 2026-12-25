@@ -25,7 +25,7 @@ The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` 
 - The databases run in WAL mode: copy or delete a file together with its `-wal` and `-shm` files, and only while the app is closed.
 - At start the app deletes every `accounts/<id>.db` whose id is not in the Account list. Deleting `app.db` therefore loses all Accounts.
 - API Keys and API Tokens are in the OS keyring: service `paperless-ai-desktop`, entry `account-<id>`.
-- The secrets of an Account's connection settings (Proxy Headers) are in `connections/<id>-<random>.bin` in the app data directory, encrypted with a key from that entry ([ADR-0008](adr/0008-connection-secrets-in-an-encrypted-file.md)). An Account without such secrets has no file.
+- The secrets of an Account's connection settings (Proxy Headers, Client Certificate) are in `connections/<id>-<random>.bin` in the app data directory, encrypted with a key from that entry ([ADR-0008](adr/0008-connection-secrets-in-an-encrypted-file.md)). An Account without such secrets has no file.
 - `paperless-ai-desktop.db` is from builds before several Accounts. Nothing reads or deletes it.
 
 ## One running copy
@@ -103,6 +103,7 @@ The address entered on the connect screen picks the Instance:
 | `away` (as `http://away.local`) | Paperless-AI whose status after sign-in is "HTTP refused" |
 | `old`, `setup`, `missing` | Paperless-AI too old, without an archive, not found |
 | `proxy` (`proxy.example.com`, `proxy-ngx.example.com`) | A proxy, until the Proxy Header `X-Proxy-Auth` has the value `demo`; `setSyncStatus("proxyRefused")` plays that it refuses later |
+| `mtls` (`mtls.example.com`, `mtls-ngx.example.com`) | A server that lets in only a Client Certificate it accepts. The file dialog always answers `laptop.p12`, and the password decides what is in it: `demo` (accepted), `stranger` (refused), `expired`, `nokey`, `broken`, `unsupported`, `large`; any other is wrong. `setSyncStatus("clientCertificateExpired")` (or `…Missing`, `…Refused`) plays a later refusal |
 | `sso` | Paperless-AI without password sign-in |
 | `broken` | Paperless-AI whose Account database cannot be opened after sign-in |
 | anything else | Paperless-AI with the Built-in Archive |

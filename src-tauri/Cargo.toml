@@ -52,6 +52,12 @@ sys-locale = "0.3"
 log = "0.4"
 tauri-plugin-log = "2"
 tauri-plugin-single-instance = "2"
+# The Client Certificate (instance/client_certificate.rs): reading the file and its expiry, checking the
+# key, and telling why a TLS handshake failed. reqwest uses the same rustls.
+p12-keystore = "0.4.4"
+x509-parser = "0.18"
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 # Removable drive detection (ported from Lymic's removable/windows.rs).
@@ -70,11 +76,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSString", "NSURL", "NSValue"] }
 
 [dev-dependencies]
-base64 = "0.22"
 memory-stats = "1"
 tempfile = "3"
 wiremock = "0.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false }
 
 # Unoptimised SHA-256 makes hashing large files in tests (and debug builds) very slow.
 [profile.dev.package.sha2]

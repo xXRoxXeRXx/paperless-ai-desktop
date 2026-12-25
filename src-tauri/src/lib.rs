@@ -53,6 +53,7 @@ pub fn run() {
                 .build(),
         )
         .manage(sent_files::FilesToSend::default())
+        .manage(instance::client_certificate::CheckedCertificates::default())
         .setup(|app| {
             log::info!(
                 "{PRODUCT_NAME} {} starting on {}",
@@ -109,7 +110,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
             commands::check_instance,
-            commands::list_proxy_header_names,
+            commands::get_stored_options,
+            commands::read_client_certificate,
+            commands::forget_client_certificates,
             commands::default_device_name,
             commands::list_accounts,
             commands::sign_in,

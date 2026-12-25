@@ -14,7 +14,7 @@ function setup(instances: Record<string, InstanceCheck> = {}, onCancel?: () => v
   const signedIn = vi.fn();
   const signIn = new SignInController(fake, signedIn);
   // Wired as in +page.svelte: each check result reaches the sign-in form.
-  const controller = new ConnectController(fake, (instance, headers) => signIn.setInstance(instance, headers));
+  const controller = new ConnectController(fake, (instance, options) => signIn.setInstance(instance, options));
   render(ConnectScreen, { controller, signIn, onCancel });
   return { controller, signIn, signedIn, fake };
 }
@@ -367,7 +367,7 @@ describe("ConnectScreen", () => {
     await enterCredentials("anna", FAKE_PASSWORD);
     await vi.waitFor(() => expect(signedIn).toHaveBeenCalled());
     const account = signedIn.mock.calls[0][0].account;
-    expect(await fake.listProxyHeaderNames(account.id)).toEqual(["X-Proxy-Auth"]);
+    expect((await fake.getStoredOptions(account.id)).proxyHeaderNames).toEqual(["X-Proxy-Auth"]);
 
     // Again: the header is there by name, and the check gets through with its stored value.
     controller.open(account);
@@ -387,11 +387,11 @@ describe("ConnectScreen", () => {
 
   it("locks the options of an Account until its stored headers are known", async () => {
     const { controller, fake } = setup();
-    fake.failNext("listProxyHeaderNames");
+    fake.failNext("getStoredOptions");
     controller.open({
       id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna",
     });
-    expect(await screen.findByTestId("connect-message")).toHaveTextContent(en.connect_stored_headers_unavailable);
+    expect(await screen.findByTestId("connect-message")).toHaveTextContent(en.connect_stored_options_unavailable);
     await fireEvent.click(screen.getByRole("button", { name: en.connect_advanced_options }));
     expect(screen.getByRole("button", { name: en.proxy_header_add })).toBeDisabled();
     expect(screen.getByTestId("sign-in-form")).toBeDisabled();
@@ -399,6 +399,45 @@ describe("ConnectScreen", () => {
     await fireEvent.click(screen.getByRole("button", { name: en.connect_retry }));
     await vi.waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
     expect(screen.getByRole("button", { name: en.proxy_header_add })).toBeEnabled();
+  });
+
+  it("signs in with a client certificate, shows it later and removes it", async () => {
+    const { controller, signIn, signedIn, fake } = setup();
+    await checkAddress("mtls.example.com");
+    expect(screen.getByTestId("connect-message")).toHaveTextContent(en.connect_certificate_missing);
+
+    await fireEvent.click(screen.getByRole("button", { name: en.client_certificate_choose }));
+    const password = await screen.findByLabelText(en.client_certificate_password);
+    await vi.waitFor(() => expect(password).toHaveFocus());
+    expect(screen.getByText("laptop.p12")).toBeInTheDocument();
+    await fireEvent.input(password, { target: { value: "nope" } });
+    await fireEvent.keyDown(password, { key: "Enter" });
+    expect(await screen.findByTestId("client-certificate-problem")).toHaveTextContent(
+      en.client_certificate_error_wrong_password,
+    );
+    expect(password).toHaveAccessibleDescription(en.client_certificate_error_wrong_password);
+
+    await fireEvent.input(password, { target: { value: "demo" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.client_certificate_use }));
+    expect(await screen.findByTestId("client-certificate")).toHaveTextContent("Anna Laptop");
+    expect(screen.queryByLabelText(en.client_certificate_password)).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+    await screen.findByTestId("sign-in-form");
+    await enterCredentials("anna", FAKE_PASSWORD);
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalled());
+    const account = signedIn.mock.calls[0][0].account;
+    expect((await fake.getStoredOptions(account.id)).clientCertificate?.subject).toBe("Anna Laptop");
+
+    controller.open(account);
+    signIn.reset(account.id);
+    await vi.waitFor(() => expect(controller.canSignIn).toBe(true));
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_advanced_options }));
+    expect(screen.getByTestId("client-certificate")).toHaveTextContent("Anna Laptop");
+    await fireEvent.click(screen.getByRole("button", { name: en.client_certificate_remove }));
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("connect-message")).toHaveTextContent(en.connect_certificate_missing),
+    );
   });
 
   it("opens the options of an Account when a proxy refuses the sign-in", async () => {
@@ -411,7 +450,7 @@ describe("ConnectScreen", () => {
     signIn.username = "anna";
     signIn.password = FAKE_PASSWORD;
     await signIn.submit();
-    await vi.waitFor(() => expect(controller.headers.open).toBe(true));
+    await vi.waitFor(() => expect(controller.options.open).toBe(true));
     expect(screen.getByTestId("sign-in-message")).toHaveTextContent(en.connect_proxy_answers);
   });
 });

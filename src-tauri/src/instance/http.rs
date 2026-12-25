@@ -6,12 +6,14 @@
 //!   output. The log gets the method, path and status of each request (debug), never headers,
 //!   query strings or bodies.
 //! - The Proxy Headers of the connection go with every request, marked sensitive as well.
+//! - The Client Certificate of the connection is presented in every TLS handshake.
 //! - Redirects are not followed: an HTTPS address must not be able to send the API Key elsewhere.
 //!   They and a 401 or 403 without the Instance's error body are [`InstanceError::ProxyRefused`].
 //! - TLS is rustls with the platform verifier, so certificates trusted by the OS (including a
 //!   private CA at home) are accepted.
 
 use super::address::{http_allowed, via_vpn, ViaVpn};
+use super::client_certificate::is_refusal;
 use super::local_only::{LocalOnlyResolver, SystemResolver, VpnOnly};
 use super::transport::{self, Refusal};
 use super::{
@@ -25,11 +27,15 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::net::IpAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tower::filter::FilterLayer;
+use tower::{Layer, Service};
 use url::{Host, Url};
 
 /// The oldest Paperless-AI version the client works with.
@@ -44,6 +50,7 @@ pub struct HttpInstanceClient {
     base_url: String,
     api_key: RwLock<Option<String>>,
     http: reqwest::Client,
+    connection: ConnectionSettings,
 }
 
 impl std::fmt::Debug for HttpInstanceClient {
@@ -67,6 +74,7 @@ impl HttpInstanceClient {
             base_url: connection.address.trim_end_matches('/').to_owned(),
             api_key: RwLock::new(api_key),
             http,
+            connection: connection.clone(),
         })
     }
 
@@ -106,7 +114,7 @@ impl HttpInstanceClient {
     /// Sends the upload `request`. A firewall may refuse just this file, which must not hold up the
     /// others, so after a 403 of a proxy a small request tells whether it lets anything through.
     async fn upload(&self, request: RequestBuilder) -> Result<UploadResult, InstanceError> {
-        match send_json(request).await {
+        match self.send_json(request).await {
             Err(InstanceError::ProxyRefused { status: 403 }) => {
                 self.get_session().await?;
                 Err(InstanceError::Forbidden {
@@ -119,8 +127,9 @@ impl HttpInstanceClient {
     }
 
     async fn token(&self, body: &TokenRequest<'_>) -> Result<SignInResult, InstanceError> {
-        let answer: TokenAnswer =
-            send_json(self.request(Method::POST, "/api/auth/token")?.json(body)).await?;
+        let answer: TokenAnswer = self
+            .send_json(self.request(Method::POST, "/api/auth/token")?.json(body))
+            .await?;
         let result = match answer {
             TokenAnswer::Token {
                 token,
@@ -138,6 +147,19 @@ impl HttpInstanceClient {
         };
         Ok(result)
     }
+
+    /// Sends `request` and decodes a JSON answer, or maps the failure.
+    async fn send_json<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, InstanceError> {
+        transport::send_json(request, &self.connection, map_refusal, "the Instance").await
+    }
+
+    /// Sends `request` and returns the response if its status is 2xx.
+    async fn send(&self, request: RequestBuilder) -> Result<Response, InstanceError> {
+        transport::send(request, &self.connection, map_refusal).await
+    }
 }
 
 fn user_agent() -> String {
@@ -146,7 +168,7 @@ fn user_agent() -> String {
 
 /// The reqwest client both kinds of Instance use: rustls with the platform verifier, no
 /// redirects (a credential must not follow them elsewhere), the app's User-Agent, and the Proxy
-/// Headers of `connection`. A header the request sets itself wins over a Proxy Header.
+/// Headers and Client Certificate of `connection`. A header the request sets itself wins over a Proxy Header.
 ///
 /// For an `http://` address the client connects only within the user's network, checked at each
 /// new connection ([`LocalOnlyResolver`], [`VpnOnly`]), and never through a proxy: the proxy would resolve the
@@ -162,12 +184,104 @@ fn build_http_client_with(
     resolver: Arc<dyn Resolve>,
     via_vpn: ViaVpn,
 ) -> Result<reqwest::Client, InstanceError> {
+    http_client_builder(connection, resolver, via_vpn)?
+        .build()
+        .map_err(|error| InstanceError::Other(format!("HTTP client: {error}")))
+}
+
+/// Whether the server at the `https://` address of `connection` asks for a Client Certificate or
+/// refuses the one presented, after a connection to it broke without a reason.
+///
+/// A TLS 1.3 server looks at the certificate only after the handshake, when the request is already
+/// on its way. Closing the connection then resets it, and the alert with the reason can be lost. A
+/// connection that waits before it sends anything receives the alert.
+pub(super) async fn refused_without_a_word(connection: &ConnectionSettings) -> bool {
+    if !connection.address.starts_with("https://") {
+        return false;
+    }
+    let client =
+        http_client_builder(connection, Arc::new(SystemResolver), via_vpn).and_then(|builder| {
+            builder
+                .http1_only()
+                .timeout(Duration::from_secs(20))
+                .connector_layer(PauseLayer)
+                .build()
+                .map_err(|error| InstanceError::Other(error.to_string()))
+        });
+    match client {
+        Ok(client) => match client.get(&connection.address).send().await {
+            Ok(_) => false,
+            Err(error) => is_refusal(&error),
+        },
+        Err(_) => false,
+    }
+}
+
+/// How long [`Pause`] waits: longer than the way to a server and back.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// Holds each new connection back for [`PAUSE`] before it is used.
+#[derive(Clone)]
+struct PauseLayer;
+
+#[derive(Clone)]
+struct Pause<S>(S);
+
+impl<S> Layer<S> for PauseLayer {
+    type Service = Pause<S>;
+
+    fn layer(&self, connector: S) -> Self::Service {
+        Pause(connector)
+    }
+}
+
+impl<S, R> Service<R> for Pause<S>
+where
+    S: Service<R>,
+    S::Response: Send,
+    S::Error: Send,
+    S::Future: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.0.poll_ready(context)
+    }
+
+    fn call(&mut self, request: R) -> Self::Future {
+        let connecting = self.0.call(request);
+        Box::pin(async move {
+            let connected = connecting.await?;
+            tokio::time::sleep(PAUSE).await;
+            Ok(connected)
+        })
+    }
+}
+
+fn http_client_builder(
+    connection: &ConnectionSettings,
+    resolver: Arc<dyn Resolve>,
+    via_vpn: ViaVpn,
+) -> Result<reqwest::ClientBuilder, InstanceError> {
     let mut builder = reqwest::Client::builder()
         .user_agent(user_agent())
         .default_headers(proxy_headers(connection)?)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(120));
+    if let Some(certificate) = &connection.secrets.client_certificate {
+        let identity = certificate.identity().map_err(|_| {
+            InstanceError::Other("the Client Certificate cannot be used".to_owned())
+        })?;
+        builder = builder.identity(identity);
+    }
+    #[cfg(test)]
+    {
+        // Besides what the system trusts, as with a private CA the user installed.
+        builder = builder.tls_certs_merge([super::mutual_tls::authority().root()]);
+    }
     if let Some(url) = Url::parse(&connection.address)
         .ok()
         .filter(|url| url.scheme() == "http")
@@ -192,9 +306,7 @@ fn build_http_client_with(
             .no_proxy()
             .dns_resolver(LocalOnlyResolver::new(resolver, via_vpn));
     }
-    builder
-        .build()
-        .map_err(|error| InstanceError::Other(format!("HTTP client: {error}")))
+    Ok(builder)
 }
 
 fn proxy_headers(connection: &ConnectionSettings) -> Result<HeaderMap, InstanceError> {
@@ -252,16 +364,6 @@ enum TokenAnswer {
 struct ErrorBody {
     error: Option<String>,
     code: Option<String>,
-}
-
-/// Sends `request` and decodes a JSON answer, or maps the failure.
-async fn send_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, InstanceError> {
-    transport::send_json(request, map_refusal, "the Instance").await
-}
-
-/// Sends `request` and returns the response if its status is 2xx.
-async fn send(request: RequestBuilder) -> Result<Response, InstanceError> {
-    transport::send(request, map_refusal).await
 }
 
 /// Maps a non-2xx answer with the Instance's error body `{ error, code? }`.
@@ -369,7 +471,9 @@ pub(super) async fn file_part(path: &Path, filename: &str) -> Result<Part, Insta
 #[async_trait]
 impl PaperlessAiClient for HttpInstanceClient {
     async fn get_session(&self) -> Result<SessionInfo, InstanceError> {
-        let session: SessionInfo = send_json(self.request(Method::GET, "/api/session")?).await?;
+        let session: SessionInfo = self
+            .send_json(self.request(Method::GET, "/api/session")?)
+            .await?;
         check_version(&session.version)?;
         Ok(session)
     }
@@ -452,7 +556,8 @@ impl PaperlessAiClient for HttpInstanceClient {
     }
 
     async fn sign_out(&self) -> Result<(), InstanceError> {
-        send(self.request(Method::DELETE, "/api/auth/token")?).await?;
+        self.send(self.request(Method::DELETE, "/api/auth/token")?)
+            .await?;
         self.set_api_key(None);
         Ok(())
     }
@@ -473,12 +578,15 @@ impl DocumentList for HttpInstanceClient {
         if let Some(modified_from) = modified_from {
             query.push(("modifiedFrom", modified_from));
         }
-        send_json(self.request(Method::GET, "/api/documents")?.query(&query)).await
+        self.send_json(self.request(Method::GET, "/api/documents")?.query(&query))
+            .await
     }
 
     /// `GET /api/documents/ids`.
     async fn list_document_ids(&self) -> Result<Vec<i64>, InstanceError> {
-        let answer: IdsAnswer = send_json(self.request(Method::GET, "/api/documents/ids")?).await?;
+        let answer: IdsAnswer = self
+            .send_json(self.request(Method::GET, "/api/documents/ids")?)
+            .await?;
         Ok(answer.ids)
     }
 }
@@ -842,6 +950,7 @@ mod tests {
             api_key: RwLock::new(Some(KEY.to_owned())),
             http: build_http_client_with(&base_url.as_str().into(), resolver.clone(), |_| true)
                 .unwrap(),
+            connection: "".into(),
         };
 
         // Away: refused, and nothing is sent.
@@ -882,6 +991,7 @@ mod tests {
                 |_| true,
             )
             .unwrap(),
+            connection: "".into(),
         };
         assert!(client.get_session().await.is_ok());
     }
@@ -899,6 +1009,7 @@ mod tests {
                 false
             })
             .unwrap(),
+            connection: "".into(),
         };
         for checks in 1..=2 {
             assert_eq!(

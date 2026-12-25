@@ -3,12 +3,12 @@ import { WatchedFoldersController } from "../folders/watched-folders-controller.
 import { InstanceController } from "../instance/instance-controller.svelte";
 import { ProblemsController } from "../problems/problems-controller.svelte";
 import { SyncStatusController, type StatusView } from "../sync/sync-status-controller.svelte";
-import type { Account, AccountEntry, AccountPort, AccountPorts, AccountState } from "../tauri/desktop-adapter";
+import type { Account, AccountEntry, AccountPort, AccountPorts, AccountState, StoredOptions } from "../tauri/desktop-adapter";
 
 /** The desktop adapter ports AccountSession uses. */
 export type AccountSessionPorts = Pick<
   AccountPort,
-  "signOut" | "removeAccount" | "renameAccount" | "listProxyHeaderNames"
+  "signOut" | "removeAccount" | "renameAccount" | "getStoredOptions"
 > & {
   forAccount(accountId: number): AccountPorts;
 };
@@ -40,8 +40,8 @@ export class AccountSession {
   removing = $state(false);
   /** The last removal did not work: the Account is still there. */
   removeFailed = $state(false);
-  /** The names of its Proxy Headers; read when the Account page opens. */
-  proxyHeaderNames = $state.raw<string[]>([]);
+  /** Its advanced sign-in options; read when the Account page opens. */
+  options = $state.raw<StoredOptions | null>(null);
 
   readonly folders: WatchedFoldersController;
   readonly instance: InstanceController;
@@ -141,11 +141,11 @@ export class AccountSession {
     }
   }
 
-  async loadProxyHeaderNames(): Promise<void> {
+  async loadOptions(): Promise<void> {
     try {
-      this.proxyHeaderNames = await this.#adapter.listProxyHeaderNames(this.id);
+      this.options = await this.#adapter.getStoredOptions(this.id);
     } catch {
-      this.proxyHeaderNames = [];
+      this.options = null;
     }
   }
 

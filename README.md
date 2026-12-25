@@ -148,6 +148,14 @@ The app sets some headers itself (`Authorization`, `x-api-key`, `Cookie`, `Host`
 
 If the proxy refuses the app later, the status says "Proxy refuses access". The app tries again every few minutes, and no file counts as failed because of it.
 
+## Behind a server that asks for a client certificate
+
+If your server or the reverse proxy in front of it lets in only devices with a certificate (mutual TLS), open **Advanced sign-in options** under the address and choose **Choose certificate file**. You need a PKCS#12 file (`.p12` or `.pfx`) with the certificate and its private key, and the password of the file. The app checks the file on your computer and shows for whom the certificate was issued and until when it is valid. It presents the certificate, with the intermediate certificates in the file, in every connection to that server and to no other.
+
+The certificate and its key belong to the Account and are stored encrypted on your computer; the app needs neither the file nor its password again. The **Account** page shows the certificate. To replace or remove it, choose **Sign in again**; if you sign out, it is deleted.
+
+If the server later refuses the certificate, or it expires, the status says so. The app tries again every few minutes, and no file counts as failed because of it. If the app says that the file is encrypted in an outdated way, export the certificate again with a current program, for example OpenSSL 3.
+
 ## Send single files
 
 You can send files that are in no Watched Folder:

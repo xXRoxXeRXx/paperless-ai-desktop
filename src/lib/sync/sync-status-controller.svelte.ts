@@ -18,6 +18,9 @@ export type StatusView =
   | { kind: "offline" }
   | { kind: "httpRefused" }
   | { kind: "proxyRefused" }
+  | { kind: "clientCertificateMissing" }
+  | { kind: "clientCertificateRefused" }
+  | { kind: "clientCertificateExpired" }
   | { kind: "signInRequired" }
   | { kind: "companionMode" };
 
