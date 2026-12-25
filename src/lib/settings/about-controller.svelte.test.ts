@@ -11,6 +11,7 @@ import {
   AboutController,
   displayUrl,
   filterComponents,
+  ISSUES_URL,
   type LicenseList,
   loadLicenseList,
   REPOSITORY_URL,
@@ -57,9 +58,10 @@ describe("AboutController", () => {
     expect(about.loaded).toBe(true);
   });
 
-  it("opens the repository and says when that failed", async () => {
+  it("opens the repository and issues and says when that failed", async () => {
     const fake = signedInFake();
     const openRepository = vi.spyOn(fake, "openRepository");
+    const openIssues = vi.spyOn(fake, "openIssues");
     const about = new AboutController(fake);
     await about.openRepository();
     expect(openRepository).toHaveBeenCalledOnce();
@@ -67,6 +69,14 @@ describe("AboutController", () => {
 
     fake.failNext("openRepository", "no browser");
     await about.openRepository();
+    expect(about.openFailed).toBe(true);
+
+    await about.openIssues();
+    expect(openIssues).toHaveBeenCalledOnce();
+    expect(about.openFailed).toBe(false);
+
+    fake.failNext("openIssues", "no browser");
+    await about.openIssues();
     expect(about.openFailed).toBe(true);
   });
 
@@ -106,6 +116,7 @@ describe("about helpers", () => {
 
   it("shows an address without its scheme", () => {
     expect(displayUrl(REPOSITORY_URL)).toBe("github.com/xXRoxXeRXx/paperless-ai-desktop");
+    expect(displayUrl(ISSUES_URL)).toBe("github.com/xXRoxXeRXx/paperless-ai-desktop/issues");
     expect(displayUrl("http://example.com/")).toBe("example.com");
   });
 
@@ -153,18 +164,22 @@ describe("Settings and Info", () => {
     render(InfoView, { about: new AboutController(fake, async () => licenses), logs: new LogsController(fake) });
   }
 
-  it("shows the version, opens the repository and the licences", async () => {
+  it("shows the version, opens the repository, issues and the licences", async () => {
     await locale.set("en");
     const fake = signedInFake();
     const openRepository = vi.spyOn(fake, "openRepository");
+    const openIssues = vi.spyOn(fake, "openIssues");
     renderInfo(fake);
     const about = within(screen.getByTestId("settings-about"));
     expect(about.getByRole("heading", { name: en.app_name })).toBeInTheDocument();
     await waitFor(() => expect(about.getByTestId("settings-app-version")).toHaveTextContent("0.1.0"));
     expect(about.getByText(en.settings_about_license_value)).toBeInTheDocument();
 
-    await fireEvent.click(about.getByRole("button", { name: /github\.com\/xXRoxXeRXx\/paperless-ai-desktop/ }));
+    await fireEvent.click(about.getByTestId("settings-repository"));
     expect(openRepository).toHaveBeenCalledOnce();
+
+    await fireEvent.click(about.getByTestId("settings-issues"));
+    expect(openIssues).toHaveBeenCalledOnce();
 
     const toggle = about.getByTestId("settings-licenses-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "false");

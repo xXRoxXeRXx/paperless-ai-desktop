@@ -6,7 +6,7 @@
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import logo from "../assets/logo.png";
-  import { type AboutController, displayUrl, REPOSITORY_URL } from "./about-controller.svelte";
+  import { type AboutController, displayUrl, ISSUES_URL, REPOSITORY_URL } from "./about-controller.svelte";
   import LicenseList from "./LicenseList.svelte";
   import type { LogsController } from "./logs-controller.svelte";
 
@@ -55,6 +55,20 @@
             data-testid="settings-repository"
           >
             <span class="truncate">{displayUrl(REPOSITORY_URL)}</span>
+            <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        </dd>
+      </div>
+      <div class={row}>
+        <dt class={term}>{$_("settings_about_report_issue")}</dt>
+        <dd class={value}>
+          <button
+            class="link-button inline-flex max-w-full items-center gap-1.5 text-left"
+            type="button"
+            onclick={() => about.openIssues()}
+            data-testid="settings-issues"
+          >
+            <span class="truncate">{displayUrl(ISSUES_URL)}</span>
             <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
           </button>
         </dd>

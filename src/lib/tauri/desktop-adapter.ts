@@ -359,6 +359,8 @@ export interface AppPort {
   getAppVersion(): Promise<string>;
   /** Opens the app's source repository in the browser. */
   openRepository(): Promise<void>;
+  /** Opens the app's issue tracker in the browser. */
+  openIssues(): Promise<void>;
   /** Opens the folder with the app's log files in the file manager. */
   openLogFolder(): Promise<void>;
   /** The paths of the files the user sent from the file manager; each is answered only once. */
@@ -622,6 +624,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   openRepository(): Promise<void> {
     return invoke<void>("open_repository");
+  }
+
+  openIssues(): Promise<void> {
+    return invoke<void>("open_issues");
   }
 
   openLogFolder(): Promise<void> {

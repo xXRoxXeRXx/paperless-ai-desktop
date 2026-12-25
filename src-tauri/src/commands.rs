@@ -466,11 +466,21 @@ pub async fn set_tika_enabled(
 /// The app's source repository, from `Cargo.toml`.
 pub const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
+/// The app's issue tracker on GitHub.
+pub const ISSUES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
+
 /// Opens the app's source repository in the browser. The address is fixed here, so the webview
 /// cannot open other addresses through this command.
 #[tauri::command]
 pub fn open_repository() -> Result<(), String> {
     tauri_plugin_opener::open_url(REPOSITORY_URL, None::<&str>).map_err(|error| error.to_string())
+}
+
+/// Opens the app's issue tracker in the browser. The address is fixed here, so the webview
+/// cannot open other addresses through this command.
+#[tauri::command]
+pub fn open_issues() -> Result<(), String> {
+    tauri_plugin_opener::open_url(ISSUES_URL, None::<&str>).map_err(|error| error.to_string())
 }
 
 /// Opens the folder with the app's log files in Explorer / Finder / the file manager. The path
@@ -732,6 +742,10 @@ mod tests {
         assert_eq!(
             REPOSITORY_URL,
             "https://github.com/xXRoxXeRXx/paperless-ai-desktop"
+        );
+        assert_eq!(
+            ISSUES_URL,
+            "https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues"
         );
     }
 }

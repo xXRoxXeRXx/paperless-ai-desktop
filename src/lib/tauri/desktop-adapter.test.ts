@@ -384,6 +384,9 @@ describe("TauriDesktopAdapter", () => {
     await adapter.openRepository();
     expect(tauri.invoke).toHaveBeenCalledWith("open_repository");
 
+    await adapter.openIssues();
+    expect(tauri.invoke).toHaveBeenCalledWith("open_issues");
+
     await adapter.forAccount(4).setTikaEnabled(true);
     expect(tauri.invoke).toHaveBeenCalledWith("set_tika_enabled", { accountId: 4, enabled: true });
   });

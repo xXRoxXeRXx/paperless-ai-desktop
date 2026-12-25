@@ -3,6 +3,9 @@ import type { AppPort } from "../tauri/desktop-adapter";
 /** The app's source repository; the backend opens the same address (`Cargo.toml` `repository`). */
 export const REPOSITORY_URL = "https://github.com/xXRoxXeRXx/paperless-ai-desktop";
 
+/** The app's issue tracker on GitHub; the backend opens the same address. */
+export const ISSUES_URL = `${REPOSITORY_URL}/issues`;
+
 /** One open-source component the app is built from (`scripts/generate-licenses.mjs`). */
 export interface LicensedComponent {
   name: string;
@@ -37,7 +40,7 @@ export function displayUrl(url: string): string {
 }
 
 /** The desktop adapter ports AboutController uses. */
-export type AboutControllerPorts = Pick<AppPort, "getAppVersion" | "openRepository">;
+export type AboutControllerPorts = Pick<AppPort, "getAppVersion" | "openRepository" | "openIssues">;
 
 /** Info: the app version, the repository and the open-source licences. */
 export class AboutController {
@@ -71,6 +74,15 @@ export class AboutController {
     this.openFailed = false;
     try {
       await this.#adapter.openRepository();
+    } catch {
+      this.openFailed = true;
+    }
+  }
+
+  async openIssues(): Promise<void> {
+    this.openFailed = false;
+    try {
+      await this.#adapter.openIssues();
     } catch {
       this.openFailed = true;
     }

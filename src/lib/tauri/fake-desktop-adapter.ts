@@ -215,6 +215,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   renameAccount: true,
   onAccountsChanged: true,
   openRepository: true,
+  openIssues: true,
   openLogFolder: true,
   takeFilesToSend: true,
   onFilesToSend: true,
@@ -245,8 +246,10 @@ export interface FakeDesktopState {
   passwordLoginDisabled: boolean;
   /** Fixed answers of `checkInstance`, by normalised address. Other addresses follow `demoCheck`. */
   instances: Record<string, InstanceCheck>;
-  /** How often "Repository" in Settings → About was opened. */
+  /** How often "Repository" in Info was opened. */
   repositoryOpened: number;
+  /** How often "Report an issue" in Info was opened. */
+  issuesOpened: number;
   /** How often "Open log folder" was used. */
   logFolderOpened: number;
   /** Stored settings, as in the app database. */
@@ -345,6 +348,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       passwordLoginDisabled: false,
       instances: {},
       repositoryOpened: 0,
+      issuesOpened: 0,
       logFolderOpened: 0,
       preferences: { ...DEFAULT_PREFERENCES },
       loginItemRefused: false,
@@ -815,6 +819,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   async openRepository(): Promise<void> {
     this.state.repositoryOpened += 1;
+  }
+
+  async openIssues(): Promise<void> {
+    this.state.issuesOpened += 1;
   }
 
   async openLogFolder(): Promise<void> {
