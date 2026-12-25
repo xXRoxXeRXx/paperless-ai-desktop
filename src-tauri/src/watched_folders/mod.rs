@@ -1,4 +1,5 @@
-//! Adding, listing and removing Watched Folders, and setting their Exclusion Patterns.
+//! Adding, listing and removing Watched Folders, and setting their Exclusion Patterns and
+//! tag ([`tag`]).
 //!
 //! Ported from Lymic's `watched_folders/{registration,removal}.rs`: a folder that equals, lies
 //! inside or contains an existing Watched Folder is refused. Removing a folder forgets it and its
@@ -10,6 +11,7 @@ pub mod cancel;
 pub mod exclusions;
 pub mod paths;
 pub mod scan_requests;
+pub mod tag;
 
 use crate::db::folders;
 use crate::db::local_files::{self, StateCounts};
@@ -22,6 +24,7 @@ use scan_requests::ScanRequests;
 use serde::Serialize;
 use sqlx::SqlitePool;
 use std::path::Path;
+use tag::TagError;
 
 /// A Watched Folder with the number of its Local Files per state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +33,10 @@ pub struct WatchedFolderSummary {
     pub id: i64,
     pub path: String,
     pub exclusion_patterns: Vec<String>,
+    /// The tag every new upload from the folder carries.
+    pub tag: Option<String>,
+    /// The last upload went without the tag, because the Instance refused it.
+    pub tag_refused: bool,
     pub counts: StateCounts,
     /// False while the folder cannot be reached ("Not available").
     pub available: bool,
@@ -69,6 +76,10 @@ pub enum AddFolderError {
     InsideWatchedFolder { path: String, existing_path: String },
     #[error("folder '{path}' contains the Watched Folder '{existing_path}'")]
     ContainsWatchedFolder { path: String, existing_path: String },
+    #[error("a tag cannot contain a comma")]
+    TagHasComma,
+    #[error("a tag can have at most {max} characters")]
+    TagTooLong { max: usize },
     #[error("database error: {message}")]
     Database { message: String },
 }
@@ -96,23 +107,33 @@ pub async fn list(
             id: folder.id,
             path: folder.path,
             exclusion_patterns: folder.exclusion_patterns,
+            tag: folder.tag,
+            tag_refused: folder.tag_refused,
         })
         .collect())
 }
 
-/// Adds an existing local folder as a Watched Folder. The path is stored canonical (symlinks
-/// resolved, Windows `\\?\` prefix removed).
+/// Adds an existing local folder as a Watched Folder without a tag. The path is stored canonical
+/// (symlinks resolved, Windows `\\?\` prefix removed).
 pub async fn add(pool: &SqlitePool, path: &str) -> Result<WatchedFolderSummary, AddFolderError> {
-    add_on_volumes(pool, &ActiveRemovableVolumes::default(), path).await
+    add_on_volumes(pool, &ActiveRemovableVolumes::default(), path, None).await
 }
 
 /// [`add`], remembering the removable volume the folder lies on (volume id and the path inside
-/// it), so the folder keeps working when the drive letter changes.
+/// it), so the folder keeps working when the drive letter changes. New uploads from it carry `tag`.
 pub async fn add_on_volumes(
     pool: &SqlitePool,
     volumes: &ActiveRemovableVolumes,
     path: &str,
+    tag: Option<&str>,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
+    let tag = tag::normalize(tag).map_err(|error| match error {
+        TagError::TagHasComma => AddFolderError::TagHasComma,
+        TagError::TagTooLong { max } => AddFolderError::TagTooLong { max },
+        error => AddFolderError::Database {
+            message: error.to_string(),
+        },
+    })?;
     let candidate = resolve(path).await?;
 
     let existing: Vec<String> = folders::get_folders(pool)
@@ -124,7 +145,7 @@ pub async fn add_on_volumes(
 
     let location = detect_location(volumes, &candidate);
     let path = candidate.to_string();
-    let id = folders::add_folder(pool, &path, location.as_ref())
+    let id = folders::add_folder_with_tag(pool, &path, location.as_ref(), tag.as_deref())
         .await
         .map_err(|error| match error {
             // Added in the meantime by a second call.
@@ -137,13 +158,15 @@ pub async fn add_on_volumes(
         id,
         path,
         exclusion_patterns: Vec::new(),
+        tag,
+        tag_refused: false,
         counts: StateCounts::default(),
         available: true,
     })
 }
 
-/// Copies the Watched Folders of the Account in `source` with their Exclusion Patterns into `target`,
-/// without their Local Files; afterwards the two lists are independent. A folder that equals, lies
+/// Copies the Watched Folders of the Account in `source` with their Exclusion Patterns and tags into
+/// `target`, without their Local Files; afterwards the two lists are independent. A folder that equals, lies
 /// inside or contains one `target` already has is left out, so copying twice changes nothing.
 /// Returns the ids of the added ones.
 pub async fn copy(source: &SqlitePool, target: &SqlitePool) -> Result<Vec<i64>, sqlx::Error> {
@@ -619,7 +642,7 @@ mod tests {
             display_name: "USB".into(),
         });
 
-        let added = add_on_volumes(&pool, &volumes, &root.dir("Scans/Inbox"))
+        let added = add_on_volumes(&pool, &volumes, &root.dir("Scans/Inbox"), Some(" Inbox "))
             .await
             .unwrap();
         let plain = add(&pool, &root.dir("Other")).await.unwrap();

@@ -147,6 +147,10 @@ export interface WatchedFolder {
   path: string;
   /** Glob patterns relative to the folder, as stored (normalised). */
   exclusionPatterns: string[];
+  /** The name of the tag every new upload from the folder carries. */
+  tag: string | null;
+  /** The last upload went without the tag: the user may not view or create tags on the Instance. */
+  tagRefused: boolean;
   counts: StateCounts;
   /**
    * False while the folder cannot be reached (unplugged drive, share offline): shown as
@@ -167,6 +171,14 @@ export type ExclusionOutcome =
   | { kind: "saved"; patterns: string[] }
   | { kind: "refused"; refusal: ExclusionRefusal };
 
+/** Why a tag was not accepted, before anything was saved. */
+export type InvalidTag = { kind: "tagHasComma" } | { kind: "tagTooLong"; max: number };
+
+/** Why the tag of a Watched Folder was not saved (Rust `TagError`). */
+export type TagRefusal = InvalidTag | { kind: "folderNotFound" } | { kind: "database"; message: string };
+
+export type TagOutcome = { kind: "saved"; tag: string | null } | { kind: "refused"; refusal: TagRefusal };
+
 /** Why a folder could not be added (Rust `AddFolderError`). */
 export type AddFolderRefusal =
   | { kind: "invalidPath"; path: string }
@@ -176,6 +188,7 @@ export type AddFolderRefusal =
   | { kind: "alreadyWatched"; path: string }
   | { kind: "insideWatchedFolder"; path: string; existingPath: string }
   | { kind: "containsWatchedFolder"; path: string; existingPath: string }
+  | InvalidTag
   | { kind: "database"; message: string };
 
 export type AddFolderOutcome =
@@ -428,8 +441,11 @@ export interface WatchedFoldersPort {
   pickFolder(title: string): Promise<string | null>;
   /** Every Watched Folder with the number of its Local Files per state, oldest first. */
   listWatchedFolders(): Promise<WatchedFolder[]>;
-  /** Adds a Watched Folder; refused when it equals, lies inside or contains an existing one. */
-  addWatchedFolder(path: string): Promise<AddFolderOutcome>;
+  /**
+   * Adds a Watched Folder whose new uploads carry `tag` (none when empty or left out); refused when
+   * it equals, lies inside or contains an existing one.
+   */
+  addWatchedFolder(path: string, tag?: string | null): Promise<AddFolderOutcome>;
   /**
    * Where other Accounts of the same Instance synchronize the files of `path` already: allowed, but
    * the user is asked first. Empty for a folder `addWatchedFolder` refuses.
@@ -439,7 +455,7 @@ export interface WatchedFoldersPort {
   findSharedFoldersToCopy(sourceAccountId: number): Promise<SharedFolder[]>;
   /**
    * Adds the Watched Folders of the Account `sourceAccountId` with their Exclusion Patterns and
-   * starts to synchronize them. The two lists are independent afterwards.
+   * tags and starts to synchronize them. The two lists are independent afterwards.
    */
   copyWatchedFoldersFrom(sourceAccountId: number): Promise<void>;
   /** Removes a Watched Folder. Files on disk and Documents on the Instance stay. */
@@ -455,6 +471,11 @@ export interface WatchedFoldersPort {
    * forgotten locally (their Documents stay on the Instance) and the folder is scanned again.
    */
   setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome>;
+  /**
+   * Changes the tag of a Watched Folder, or removes it (empty or `null`), and answers it as stored.
+   * Only later uploads carry it.
+   */
+  setFolderTag(folderId: number, tag: string | null): Promise<TagOutcome>;
 }
 
 /** The state of Synchronization. */
@@ -712,9 +733,9 @@ class TauriAccountPorts implements AccountPorts {
     return invoke<WatchedFolder[]>("list_watched_folders", { accountId: this.#accountId });
   }
 
-  async addWatchedFolder(path: string): Promise<AddFolderOutcome> {
+  async addWatchedFolder(path: string, tag: string | null = null): Promise<AddFolderOutcome> {
     try {
-      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { accountId: this.#accountId, path }) };
+      return { kind: "added", folder: await invoke<WatchedFolder>("add_watched_folder", { accountId: this.#accountId, path, tag }) };
     } catch (error) {
       // The command rejects with the serialized `AddFolderError`; anything else is unexpected.
       if (hasKind(error)) return { kind: "refused", refusal: error as AddFolderRefusal };
@@ -747,6 +768,15 @@ class TauriAccountPorts implements AccountPorts {
       return { kind: "saved", patterns: await invoke<string[]>("set_exclusion_patterns", { accountId: this.#accountId, folderId, patterns }) };
     } catch (error) {
       if (hasKind(error)) return { kind: "refused", refusal: error as ExclusionRefusal };
+      throw error;
+    }
+  }
+
+  async setFolderTag(folderId: number, tag: string | null): Promise<TagOutcome> {
+    try {
+      return { kind: "saved", tag: await invoke<string | null>("set_folder_tag", { accountId: this.#accountId, folderId, tag }) };
+    } catch (error) {
+      if (hasKind(error)) return { kind: "refused", refusal: error as TagRefusal };
       throw error;
     }
   }

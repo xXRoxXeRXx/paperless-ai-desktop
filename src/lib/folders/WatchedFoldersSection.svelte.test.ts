@@ -13,6 +13,8 @@ const paperless: WatchedFolder = {
   id: 1,
   path: "/home/anna/Documents/Paperless",
   exclusionPatterns: [],
+  tag: null,
+  tagRefused: false,
   counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
   available: true,
 };
@@ -25,6 +27,12 @@ function setup(
   const controller = new WatchedFoldersController(fake);
   render(WatchedFoldersSection, { controller, instanceKind });
   return { fake, controller };
+}
+
+/** Confirms the add dialog with the tag it offers. */
+async function confirmTag() {
+  const dialog = await screen.findByTestId("add-folder-dialog");
+  await fireEvent.submit(dialog.querySelector("form")!);
 }
 
 /** `text` with `{instance}` filled in. */
@@ -78,6 +86,7 @@ describe("WatchedFoldersSection", () => {
 
         await fireEvent.click(screen.getByRole("button", { name: copy.folders_add }));
         await fireEvent.click(await screen.findByRole("button", { name: copy.shared_folders_add }));
+        await confirmTag();
         expect(await screen.findByTestId("folder-path")).toHaveTextContent(path);
         await waitFor(() => expect(screen.queryByTestId("shared-folders-dialog")).not.toBeInTheDocument());
         unmount();
@@ -123,8 +132,49 @@ describe("WatchedFoldersSection", () => {
     setup({ pickedFolder: "/home/anna/Scans" });
     await screen.findByTestId("watched-folder");
     await fireEvent.click(screen.getByRole("button", { name: en.folders_add }));
+    await confirmTag();
     await waitFor(() => expect(screen.getAllByTestId("watched-folder")).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByTestId("add-folder-dialog")).not.toBeInTheDocument());
     expect(screen.getByText("/home/anna/Scans")).toBeInTheDocument();
+    expect(screen.getByTestId("folder-tag")).toHaveTextContent("Tag: Paperless Desktop");
+  });
+
+  it("asks for the tag, and Cancel adds nothing", async () => {
+    await locale.set("en");
+    const { fake } = setup({ pickedFolder: "/home/anna/Scans" });
+    await screen.findByTestId("watched-folder");
+    await fireEvent.click(screen.getByRole("button", { name: en.folders_add }));
+    const dialog = await screen.findByRole("dialog", { name: en.folders_add });
+    expect(dialog).toHaveTextContent("/home/anna/Scans");
+    expect(dialog).toHaveTextContent(en.folder_tag_hint.replaceAll("{instance}", "Paperless-AI"));
+    const input = within(dialog).getByLabelText(en.folder_tag_label);
+    expect(input).toHaveValue("Paperless Desktop");
+    expect(input).toHaveFocus();
+
+    await fireEvent.input(input, { target: { value: "a,b" } });
+    await fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByTestId("folder-tag-problem")).toHaveTextContent(en.folder_tag_refused_comma);
+    await fireEvent.click(within(dialog).getByRole("button", { name: en.folders_remove_cancel }));
+    expect(screen.queryByTestId("add-folder-dialog")).not.toBeInTheDocument();
+    expect(await fake.listWatchedFolders()).toHaveLength(1);
+  });
+
+  it("changes the tag in the folder's settings and says when the Instance refused it", async () => {
+    await locale.set("en");
+    setup({ watchedFolders: [{ ...paperless, tag: "Scan", tagRefused: true }] }, "paperlessNgx");
+    const row = await screen.findByTestId("watched-folder");
+    expect(within(row).getByTestId("folder-tag")).toHaveTextContent("Tag: Scan");
+    expect(within(row).getByTestId("folder-tag-refused")).toHaveTextContent(named(en.folder_tag_not_set, "Paperless-ngx"));
+
+    await fireEvent.click(screen.getByRole("button", { name: `Settings for ${paperless.path}` }));
+    const input = screen.getByLabelText(en.folder_tag_label);
+    const save = screen.getByRole("button", { name: en.folder_tag_save });
+    expect(input).toHaveValue("Scan");
+    expect(save).toBeDisabled();
+    await fireEvent.input(input, { target: { value: "Letter" } });
+    await fireEvent.click(save);
+    await waitFor(() => expect(within(row).getByTestId("folder-tag")).toHaveTextContent("Tag: Letter"));
+    expect(within(row).queryByTestId("folder-tag-refused")).not.toBeInTheDocument();
   });
 
   it("shows the overlap refusal", async () => {
@@ -132,6 +182,7 @@ describe("WatchedFoldersSection", () => {
     setup({ pickedFolder: "/home/anna/Documents/Paperless/Inbox" });
     await screen.findByTestId("watched-folder");
     await fireEvent.click(screen.getByRole("button", { name: en.folders_add }));
+    await confirmTag();
     const problem = await screen.findByTestId("folders-problem");
     expect(problem).toHaveTextContent(
       "“/home/anna/Documents/Paperless/Inbox” lies inside the watched folder “/home/anna/Documents/Paperless”.",
@@ -166,6 +217,7 @@ describe("WatchedFoldersSection", () => {
     await screen.findByTestId("watched-folder");
     expect(screen.getByText(de.folders_title)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: de.folders_add }));
+    await confirmTag();
     expect(await screen.findByTestId("folders-problem")).toHaveTextContent(
       "„/home/anna/Documents/Paperless“ ist bereits ein überwachter Ordner.",
     );
@@ -176,6 +228,7 @@ describe("WatchedFoldersSection", () => {
     setup({ archiveMode: "builtin", pickedFolder: "/home/anna/Scans" });
     await screen.findByTestId("watched-folder");
     await fireEvent.click(screen.getByRole("button", { name: en.folders_add }));
+    await confirmTag();
     await waitFor(() => expect(screen.getAllByTestId("watched-folder")).toHaveLength(2));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });

@@ -51,6 +51,14 @@ pub enum InstanceError {
     /// Plain `http://`, and `host` is outside the user's network now: the call was not sent.
     #[error("not sent: {host} is outside the local network and the address is not encrypted")]
     HttpRefused { host: String },
+    /// Paperless-ngx has no tag with the id an upload named (HTTP 400): it was deleted since it was
+    /// looked up. Nothing was stored.
+    #[error("the tag does not exist")]
+    UnknownTag,
+    /// An upload failed before the file was sent, so the Instance cannot hold it because of this
+    /// call.
+    #[error("{0}")]
+    NotSent(Box<InstanceError>),
     /// The Account was signed out while Synchronization ran: the call was not sent.
     #[error("signed out: the call was not sent")]
     SignedOut,
@@ -62,6 +70,9 @@ pub enum InstanceError {
 impl InstanceError {
     /// Whether trying the same call again later can succeed without the user doing anything.
     pub fn is_transient(&self) -> bool {
+        if let InstanceError::NotSent(error) = self {
+            return error.is_transient();
+        }
         matches!(
             self,
             InstanceError::Network(_)

@@ -211,7 +211,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 **Description:** As a user, I want each new Local File to become a Document.
 
 **Acceptance Criteria:**
-- [ ] `POST /api/documents/upload` (multipart, field `file`, original file name) with the header `Idempotency-Key: <sha256>`. No other fields: no title, tags or Library, so the Instance uses the user's default Library and its AI fills in the metadata.
+- [ ] `POST /api/documents/upload` (multipart, field `file`, original file name) with the header `Idempotency-Key: <sha256>`. No other fields except the tag of the Watched Folder ([#58](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues/58)): no title or Library, so the Instance uses the user's default Library and its AI fills in the metadata.
 - [ ] Result handling (`results[0].status`):
   - `stored`: state `synchronized`, `linked_document_id = documentId`.
   - `duplicate`: state `duplicate`, `linked_document_id = documentId`.
@@ -324,7 +324,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 - FR-22: The app must never upload a content (SHA-256) for a Local File that it already uploaded for that Local File.
 - FR-23: A Local File counts as synchronized when the upload answers `stored`, `duplicate` or `forwarded`. The app does not wait for the Instance's AI processing.
 - FR-24: A changed Local File with a Linked Document becomes a Document Version in the Built-in Archive and a new Document in Companion Mode (ADR-0003).
-- FR-25: Uploads send no title, tags, correspondent, document type or Library; the Instance's defaults and AI decide.
+- FR-25: Uploads send no title, correspondent, document type or Library; the Instance's defaults and AI decide. The only metadata is the tag of the Watched Folder, if it has one ([#58](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues/58)).
 - FR-26: Network errors, 5xx and 429 must never produce a Failed Synchronization; they are retried with back-off.
 - FR-27: Queued Synchronization must survive crashes, restarts and sign-outs to the same Account without uploading anything twice.
 
@@ -335,7 +335,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 ## 6. Non-Goals (v1)
 
 - No download, mirroring or two-way sync. Server → local mirroring may come later as separate "Mirror Folders"; two-way sync is undecided.
-- No per-folder defaults (tags, correspondent, document type, target Library).
+- No per-folder defaults (tags, correspondent, document type, target Library). Superseded for one tag per Watched Folder by [#58](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues/58).
 - No browsing, searching, viewing or editing of Documents in the app; no Archive Chat or Document Chat.
 - No display of the AI Processing Status.
 - No multiple Accounts or Instances.

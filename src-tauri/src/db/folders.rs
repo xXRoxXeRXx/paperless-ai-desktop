@@ -22,6 +22,10 @@ pub struct WatchedFolder {
     /// Set for a Watched Folder on a removable drive.
     pub removable: Option<RemovableLocation>,
     pub exclusion_patterns: Vec<String>,
+    /// The name of the tag every new upload from the folder carries.
+    pub tag: Option<String>,
+    /// The last upload went without the tag, because the Instance refused it.
+    pub tag_refused: bool,
     /// Unix milliseconds.
     pub added_at: i64,
 }
@@ -49,6 +53,8 @@ struct Row {
     volume_id: Option<String>,
     relative_path: Option<String>,
     exclusion_patterns: String,
+    tag: Option<String>,
+    tag_refused: bool,
     added_at: i64,
 }
 
@@ -67,32 +73,47 @@ impl From<Row> for WatchedFolder {
             removable,
             // The column is only written by this module; an unreadable value means no patterns.
             exclusion_patterns: serde_json::from_str(&row.exclusion_patterns).unwrap_or_default(),
+            tag: row.tag,
+            tag_refused: row.tag_refused,
             added_at: row.added_at,
         }
     }
 }
 
-const COLUMNS: &str = "id, path, volume_id, relative_path, exclusion_patterns, added_at";
+const COLUMNS: &str =
+    "id, path, volume_id, relative_path, exclusion_patterns, tag, tag_refused, added_at";
 
-/// Adds a Watched Folder and returns its id. Fails if the path is already watched.
+/// [`add_folder_with_tag`] without a tag.
 pub async fn add_folder(
     pool: &SqlitePool,
     path: &str,
     removable: Option<&RemovableLocation>,
 ) -> Result<i64, sqlx::Error> {
+    add_folder_with_tag(pool, path, removable, None).await
+}
+
+/// Adds a Watched Folder and returns its id. Fails if the path is already watched.
+pub async fn add_folder_with_tag(
+    pool: &SqlitePool,
+    path: &str,
+    removable: Option<&RemovableLocation>,
+    tag: Option<&str>,
+) -> Result<i64, sqlx::Error> {
     let result = sqlx::query(
-        "INSERT INTO watched_folders (path, volume_id, relative_path, added_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO watched_folders (path, volume_id, relative_path, tag, added_at) \
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(path)
     .bind(removable.map(|location| location.volume_id.as_str()))
     .bind(removable.map(|location| location.relative_path.as_str()))
+    .bind(tag)
     .bind(now_ms())
     .execute(pool)
     .await?;
     Ok(result.last_insert_rowid())
 }
 
-/// Adds copies of `folders` with their Exclusion Patterns: all of them or none. They become Watched
+/// Adds copies of `folders` with their Exclusion Patterns and tags: all of them or none. They become Watched
 /// Folders of their own. Returns their ids.
 pub async fn add_copies(
     pool: &SqlitePool,
@@ -103,13 +124,14 @@ pub async fn add_copies(
     for folder in folders {
         let removable = folder.removable.as_ref();
         let result = sqlx::query(
-            "INSERT INTO watched_folders (path, volume_id, relative_path, exclusion_patterns, added_at) \
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO watched_folders (path, volume_id, relative_path, exclusion_patterns, tag, added_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&folder.path)
         .bind(removable.map(|location| location.volume_id.as_str()))
         .bind(removable.map(|location| location.relative_path.as_str()))
         .bind(patterns_json(&folder.exclusion_patterns))
+        .bind(&folder.tag)
         .bind(now_ms())
         .execute(&mut *tx)
         .await?;
@@ -169,6 +191,40 @@ pub async fn update_exclusion_patterns(
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Changes the tag of a Watched Folder; whether the Instance takes it is open again. Returns whether
+/// the folder exists.
+pub async fn update_tag(
+    pool: &SqlitePool,
+    id: i64,
+    tag: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("UPDATE watched_folders SET tag = ?, tag_refused = 0 WHERE id = ?")
+        .bind(tag)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Records whether the Instance refused `tag` at an upload from the Watched Folder. Changes nothing
+/// when the folder has another tag by now.
+pub async fn record_tag_refused(
+    pool: &SqlitePool,
+    id: i64,
+    tag: &str,
+    refused: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE watched_folders SET tag_refused = ?1 WHERE id = ?2 AND tag = ?3 AND tag_refused <> ?1",
+    )
+    .bind(refused)
+    .bind(id)
+    .bind(tag)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Records the path where a removable Watched Folder is mounted now. Returns whether it exists.
@@ -260,6 +316,29 @@ mod tests {
         assert!(!update_exclusion_patterns(&pool, 999, &patterns)
             .await
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_refused_tag_is_remembered_until_it_changes() {
+        let pool = test_pool().await;
+        let id = add_folder_with_tag(&pool, "/scans", None, Some("Scan"))
+            .await
+            .unwrap();
+        let refused = || async { get_folder(&pool, id).await.unwrap().unwrap().tag_refused };
+        assert!(!refused().await);
+
+        record_tag_refused(&pool, id, "Older tag", true)
+            .await
+            .unwrap();
+        assert!(!refused().await);
+        record_tag_refused(&pool, id, "Scan", true).await.unwrap();
+        assert!(refused().await);
+        record_tag_refused(&pool, id, "Scan", false).await.unwrap();
+        assert!(!refused().await);
+
+        record_tag_refused(&pool, id, "Scan", true).await.unwrap();
+        assert!(update_tag(&pool, id, Some("Letter")).await.unwrap());
+        assert!(!refused().await);
     }
 
     #[tokio::test]

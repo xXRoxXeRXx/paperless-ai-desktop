@@ -188,12 +188,13 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     const added = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
     expect(added).toMatchObject({ added: true });
     await fake.forAccount(1).setExclusionPatterns(1, ["*.draft.pdf"]);
+    await fake.forAccount(1).setFolderTag(1, "Private");
     await fake.forAccount(5).copyWatchedFoldersFrom(1);
     await fake.forAccount(5).copyWatchedFoldersFrom(1);
     const list = async (id: number) =>
-      (await fake.forAccount(id).listWatchedFolders()).map(({ path, exclusionPatterns }) => ({ path, exclusionPatterns }));
+      (await fake.forAccount(id).listWatchedFolders()).map(({ path, exclusionPatterns, tag }) => ({ path, exclusionPatterns, tag }));
     const source = await list(1);
-    expect(source[0].exclusionPatterns).toEqual(["*.draft.pdf"]);
+    expect(source[0]).toMatchObject({ exclusionPatterns: ["*.draft.pdf"], tag: "Private" });
     expect(await list(5)).toEqual(source);
 
     await fake.forAccount(5).removeWatchedFolder(1);

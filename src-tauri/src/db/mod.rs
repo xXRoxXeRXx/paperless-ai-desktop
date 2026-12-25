@@ -201,7 +201,12 @@ mod tests {
             ..Migrator::DEFAULT
         };
         let pool = in_memory(&before).await;
-        let folder = folders::add_folder(&pool, "/scans", None).await.unwrap();
+        let folder =
+            sqlx::query("INSERT INTO watched_folders (path, added_at) VALUES ('/scans', 1)")
+                .execute(&pool)
+                .await
+                .unwrap()
+                .last_insert_rowid();
         sqlx::query(
             "INSERT INTO local_files (id, watched_folder_id, relative_path, size, mtime, sha256, md5, \
              state, linked_document_id, duplicate_copy_document_id, last_uploaded_sha256, \
@@ -242,6 +247,9 @@ mod tests {
             updated_at: 10,
         };
         assert_eq!(local_files::get(&pool, 5).await.unwrap(), Some(expected));
+        // Folders of earlier versions go on without a tag.
+        let watched = folders::get_folder(&pool, folder).await.unwrap().unwrap();
+        assert_eq!((watched.tag, watched.tag_refused), (None, false));
         // Ids go on, and removing the folder still removes its Local Files.
         let next = local_files::upsert_discovered(&pool, folder, "b.pdf", 1, 1)
             .await

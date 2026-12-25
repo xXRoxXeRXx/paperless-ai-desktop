@@ -307,7 +307,7 @@ mod tests {
         let file = dir.path().join("leak.pdf");
         std::fs::write(&file, b"%PDF leak check").unwrap();
         let uploaded = client
-            .upload_document(&file, "leak.pdf", "sha-leak")
+            .upload_document(&file, "leak.pdf", "sha-leak", None)
             .await
             .unwrap();
         assert_eq!(uploaded.status, UploadStatus::Stored);

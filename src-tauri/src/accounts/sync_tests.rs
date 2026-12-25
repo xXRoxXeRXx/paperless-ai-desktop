@@ -50,6 +50,7 @@ impl Side {
             &self.runtime.pool,
             &self.runtime.volumes,
             folder.to_str().unwrap(),
+            None,
         )
         .await
         .unwrap();
@@ -534,6 +535,9 @@ async fn copied_watched_folders_keep_their_exclusions_and_become_independent() {
     watched_folders::set_exclusion_patterns(&ai.pool, &ai.scans, folders[0].id, patterns.clone())
         .await
         .unwrap();
+    watched_folders::tag::set(&ai.pool, folders[0].id, Some("Private"))
+        .await
+        .unwrap();
     two.ai.synchronized(4).await;
     assert!(two.ngx.fake.documents().is_empty(), "no Watched Folder yet");
 
@@ -546,6 +550,7 @@ async fn copied_watched_folders_keep_their_exclusions_and_become_independent() {
     assert_eq!(copies.len(), 2);
     assert_eq!(copies[1].path, folders[0].path);
     assert_eq!(copies[1].exclusion_patterns, patterns);
+    assert_eq!(copies[1].tag.as_deref(), Some("Private"));
     let expected = [
         "private-01.pdf",
         "private-02.pdf",

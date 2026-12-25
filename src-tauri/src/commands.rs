@@ -19,7 +19,8 @@ use crate::sent_files::{self, FilesToSend, SendReport};
 use crate::sync::SyncStatus;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{
-    self, exclusions::ExclusionError, AddFolderError, SharedFolder, WatchedFolderSummary,
+    self, exclusions::ExclusionError, tag::TagError, AddFolderError, SharedFolder,
+    WatchedFolderSummary,
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -102,19 +103,21 @@ pub async fn list_watched_folders(
         .map_err(|error| error.to_string())
 }
 
-/// Adds a folder as a Watched Folder. A folder that equals, lies inside or contains an existing
+/// Adds a folder as a Watched Folder; new uploads from it carry `tag`. A folder that equals, lies inside or contains an existing
 /// Watched Folder is refused.
 #[tauri::command]
 pub async fn add_watched_folder(
     app: AppHandle,
     account_id: i64,
     path: String,
+    tag: Option<String>,
 ) -> Result<WatchedFolderSummary, AddFolderError> {
     let account =
         account(&app, account_id).map_err(|message| AddFolderError::Database { message })?;
     logging::for_account(account_id, async {
         let folder =
-            watched_folders::add_on_volumes(&account.pool, &account.volumes, &path).await?;
+            watched_folders::add_on_volumes(&account.pool, &account.volumes, &path, tag.as_deref())
+                .await?;
         if let Some(path) = FolderPath::parse(&folder.path) {
             if let Err(error) = account.watcher.watch(&path) {
                 log::warn!("cannot watch '{path}': {error}");
@@ -156,7 +159,7 @@ pub async fn find_shared_folders_to_copy(
         .map_err(|error| error.to_string())
 }
 
-/// Copies the Watched Folders of another Account with their Exclusion Patterns and starts to
+/// Copies the Watched Folders of another Account with their Exclusion Patterns and tags and starts to
 /// synchronize them. The two lists are independent afterwards.
 #[tauri::command]
 pub async fn copy_watched_folders(
@@ -184,6 +187,19 @@ pub async fn set_exclusion_patterns(
         account(&app, account_id).map_err(|message| ExclusionError::Database { message })?;
     watched_folders::set_exclusion_patterns(&account.pool, &account.scans, folder_id, patterns)
         .await
+}
+
+/// Changes the tag of a Watched Folder, or removes it (`None` or empty). Only later uploads carry the
+/// new one. Returns the tag as stored.
+#[tauri::command]
+pub async fn set_folder_tag(
+    app: AppHandle,
+    account_id: i64,
+    folder_id: i64,
+    tag: Option<String>,
+) -> Result<Option<String>, TagError> {
+    let account = account(&app, account_id).map_err(|message| TagError::Database { message })?;
+    watched_folders::tag::set(&account.pool, folder_id, tag.as_deref()).await
 }
 
 /// Removes a Watched Folder and forgets its Local Files. Files on disk and Documents stay.

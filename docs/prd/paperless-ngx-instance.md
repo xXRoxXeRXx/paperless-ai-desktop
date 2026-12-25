@@ -81,7 +81,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 **Acceptance Criteria:**
 - [ ] First, record real responses of `post_document` and `GET /api/tasks/?task_id=` from a Paperless-ngx 2.16+ and a 3.x server (stored, failed, Duplicate with and without `PAPERLESS_CONSUMER_DELETE_DUPLICATES`) as JSON fixtures under `src-tauri/tests/fixtures/ngx/`. Record the server versions in each file.
-- [ ] `upload` streams the file as multipart `document` with the original file name and answers `Pending { task_id }`. No title, tags, correspondent, document type or owner are sent (FR-25 of v1).
+- [ ] `upload` streams the file as multipart `document` with the original file name and answers `Pending { task_id }`. No title, correspondent, document type or owner are sent, only the tag of the Watched Folder (FR-25 of v1). Paperless-ngx takes tag ids, so the client looks the name up and creates a missing tag; a user without that permission uploads without it.
 - [ ] `upload_outcome` maps the task, for API 9 and API 10:
   - success → `Stored { document_id }`;
   - failure as a Duplicate → `Duplicate { document_id: <existing> }`;

@@ -1,7 +1,8 @@
 //! Carries out the [`Action`] decided for a Local File and records the outcome on its row.
 //!
 //! - Depends only on the [`InstanceClient`] trait (FR-30); tests use `FakeInstance`.
-//! - An upload carries `Idempotency-Key: <sha256>` and nothing but the file (FR-21): the Instance
+//! - An upload carries `Idempotency-Key: <sha256>` and nothing but the file (FR-21) and the tag of
+//!   its Watched Folder (FR-25). A Sent File and a Document Version have no tag. The Instance
 //!   picks the user's default Library and its AI fills in the metadata.
 //! - Right before every upload the file is checked again: it must be as it was hashed and must not
 //!   have become a link out of the Watched Folder. Between this check and opening the file a link
@@ -35,7 +36,7 @@
 
 use super::Action;
 use crate::db::activity::{self, ActivityKind, NewActivity};
-use crate::db::{local_files, local_files::LocalFile, now_ms, to_ms};
+use crate::db::{folders, local_files, local_files::LocalFile, now_ms, to_ms};
 use crate::failure::{FailureCode, FailureReason};
 use crate::hashing::{absolute_path, FileHash};
 use crate::instance::{
@@ -234,14 +235,37 @@ async fn upload_new(
         return Ok(Processed::FileChanged);
     };
     let id = file.id;
+    let folder = match file.watched_folder_id {
+        Some(folder) => folders::get_folder(pool, folder).await?,
+        None => None,
+    };
+    let tag = folder.and_then(|folder| folder.tag);
     local_files::mark_upload_started(pool, id, &hash.sha256).await?;
     let upload = UploadFile {
         path: &path,
         filename: file_name(&file.relative_path),
         sha256: &hash.sha256,
+        tag: tag.as_deref(),
     };
     match client.upload(&upload).await {
-        Ok(result) => record_upload(pool, id, &hash.sha256, result, None).await,
+        Ok(result) => {
+            let refused = result.tag_refused;
+            let processed = record_upload(pool, id, &hash.sha256, result, None).await?;
+            // Only a notice for the user: it must not cost the outcome of the upload.
+            if let (Some(folder), Some(tag)) = (file.watched_folder_id, &tag) {
+                if let Err(error) = folders::record_tag_refused(pool, folder, tag, refused).await {
+                    log::warn!("cannot note whether the tag was refused: {error}");
+                }
+            }
+            Ok(processed)
+        }
+        Err(InstanceError::NotSent(error)) => {
+            // An earlier upload of this content that was never answered still counts as started.
+            if file.upload_started_sha256.as_deref() != Some(&hash.sha256) {
+                local_files::unmark_upload_started(pool, id, &hash.sha256).await?;
+            }
+            record_error(pool, id, &hash.sha256, *error).await
+        }
         Err(error) => record_error(pool, id, &hash.sha256, error).await,
     }
 }
@@ -464,7 +488,7 @@ fn file_name(relative_path: &str) -> &str {
 mod tests {
     use super::*;
     use crate::db::activity::ActivityKind;
-    use crate::db::{folders, local_files::LocalFileState, test_pool};
+    use crate::db::{local_files::LocalFileState, test_pool};
     use crate::hashing::Hasher;
     use crate::instance::fake::{Call, CallKind, FakeInstance};
     use crate::instance::{ArchiveMode, Capabilities, ChecksumKind};
@@ -581,6 +605,7 @@ mod tests {
             duplicate_copy: None,
             reason: None,
             failure_code: None,
+            tag_refused: false,
         }
     }
 
@@ -612,8 +637,144 @@ mod tests {
             vec![Call::Upload {
                 filename: "invoice.pdf".into(),
                 idempotency_key: hash.sha256.clone(),
+                tag: None,
             }]
         );
+    }
+
+    /// The tags of the Documents on the fake, oldest first.
+    fn tags_of(fake: &FakeInstance) -> Vec<Option<String>> {
+        fake.documents()
+            .into_iter()
+            .map(|document| document.tag)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn uploads_carry_the_tag_the_folder_has_at_that_moment() {
+        for fake in [
+            FakeInstance::builtin(),
+            FakeInstance::ngx(9),
+            FakeInstance::ngx(10),
+        ] {
+            let fixture = Fixture::new(fake).await;
+            for (n, tag) in [Some("Paperless Desktop"), Some("Invoice"), None]
+                .into_iter()
+                .enumerate()
+            {
+                folders::update_tag(&fixture.pool, fixture.folder_id, tag)
+                    .await
+                    .unwrap();
+                let name = format!("{n}.pdf");
+                let (file, hash) = fixture.add(&name, name.as_bytes()).await;
+                let processed = fixture.run(&file, &hash, Action::UploadNew).await;
+                if let Processed::AwaitingOutcome { task_id } = processed {
+                    let tasks = fixture.fake.upload_tasks().unwrap();
+                    tasks.upload_outcome(&task_id).await.unwrap();
+                }
+            }
+            assert_eq!(
+                tags_of(&fixture.fake),
+                [
+                    Some("Paperless Desktop".to_owned()),
+                    Some("Invoice".to_owned()),
+                    None
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_repeated_after_the_tag_changed_makes_no_second_document() {
+        let fixture = Fixture::new(FakeInstance::builtin()).await;
+        let set_tag = |tag| folders::update_tag(&fixture.pool, fixture.folder_id, Some(tag));
+        let (file, hash) = fixture.add("a.pdf", b"a").await;
+        set_tag("First").await.unwrap();
+        fixture.run(&file, &hash, Action::UploadNew).await;
+        set_tag("Second").await.unwrap();
+
+        // As after a crash before the answer was recorded.
+        let again = fixture.run(&file, &hash, Action::UploadNew).await;
+
+        assert_eq!(
+            again,
+            Processed::Synchronized {
+                document_id: Some(1)
+            }
+        );
+        assert_eq!(fixture.fake.idempotent_replays(), 1);
+        assert_eq!(tags_of(&fixture.fake), [Some("First".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_was_not_sent_is_not_marked_as_started() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        let not_sent = || {
+            let error = InstanceError::Server { status: 503 };
+            fixture
+                .fake
+                .fail_next(CallKind::Upload, InstanceError::NotSent(Box::new(error)));
+        };
+        let interrupted = Processed::Interrupted(InstanceError::Server { status: 503 });
+        let (file, hash) = fixture.add("a.pdf", b"a").await;
+
+        not_sent();
+        let processed = fixture.run(&file, &hash, Action::UploadNew).await;
+        assert_eq!(processed, interrupted);
+        assert_eq!(fixture.row(file.id).await.upload_started_sha256, None);
+
+        // An earlier upload whose answer was lost may still have arrived.
+        fixture.fake.drop_next_upload_answer(false);
+        fixture.run(&file, &hash, Action::UploadNew).await;
+        let file = fixture.row(file.id).await;
+        assert_eq!(file.upload_started_sha256.as_ref(), Some(&hash.sha256));
+        not_sent();
+        fixture.run(&file, &hash, Action::UploadNew).await;
+        let row = fixture.row(file.id).await;
+        assert_eq!(row.upload_started_sha256.as_ref(), Some(&hash.sha256));
+    }
+
+    #[tokio::test]
+    async fn a_tag_notice_that_cannot_be_stored_does_not_lose_the_upload() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        folders::update_tag(&fixture.pool, fixture.folder_id, Some("Scan"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER broken BEFORE UPDATE ON watched_folders \
+             BEGIN SELECT RAISE(ABORT, 'broken'); END",
+        )
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+        fixture.fake.allow_tags(false);
+        let (file, hash) = fixture.add("a.pdf", b"a").await;
+
+        let processed = fixture.run(&file, &hash, Action::UploadNew).await;
+
+        let Processed::AwaitingOutcome { task_id } = processed else {
+            panic!("{processed:?}");
+        };
+        assert_eq!(fixture.row(file.id).await.task_id, Some(task_id));
+    }
+
+    #[tokio::test]
+    async fn a_refused_tag_is_noted_on_the_folder_until_an_upload_carries_it() {
+        let fixture = Fixture::new(FakeInstance::ngx(10)).await;
+        folders::update_tag(&fixture.pool, fixture.folder_id, Some("Scan"))
+            .await
+            .unwrap();
+        for (allowed, name) in [(false, "a.pdf"), (true, "b.pdf")] {
+            fixture.fake.allow_tags(allowed);
+            let (file, hash) = fixture.add(name, name.as_bytes()).await;
+            let processed = fixture.run(&file, &hash, Action::UploadNew).await;
+            assert!(matches!(processed, Processed::AwaitingOutcome { .. }));
+            let folder = folders::get_folder(&fixture.pool, fixture.folder_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(folder.tag_refused, !allowed);
+        }
     }
 
     #[tokio::test]

@@ -485,6 +485,24 @@ pub async fn mark_upload_started(
     Ok(())
 }
 
+/// Takes [`mark_upload_started`] back: the upload of `sha256` failed before the file was sent.
+pub async fn unmark_upload_started(
+    pool: &SqlitePool,
+    id: i64,
+    sha256: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE local_files SET upload_started_sha256 = NULL, updated_at = ? \
+         WHERE id = ? AND upload_started_sha256 = ?",
+    )
+    .bind(now_ms())
+    .bind(id)
+    .bind(sha256)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// An upload of `uploaded_sha256` was accepted as the task `task_id` (Paperless-ngx): the file stays
 /// `pending` (Queued Synchronization) and leaves the queue until the poller learns the outcome; the
 /// first poll is due at `next_poll_at`. `version_of` is the Linked Document a Document Version was

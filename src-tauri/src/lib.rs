@@ -128,6 +128,7 @@ pub fn run() {
             commands::copy_watched_folders,
             commands::remove_watched_folder,
             commands::set_exclusion_patterns,
+            commands::set_folder_tag,
             commands::get_sync_paused,
             commands::pause_sync,
             commands::resume_sync,

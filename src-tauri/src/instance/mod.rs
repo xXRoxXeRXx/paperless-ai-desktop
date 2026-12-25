@@ -35,12 +35,14 @@ pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
 
 /// The Local File an upload sends: where it is, the name it is sent as, and the SHA-256 of the
 /// content that was hashed before the upload. What a client does with the hash is its own
-/// business: the Paperless-AI client sends it as `Idempotency-Key`.
+/// business: the Paperless-AI client sends it as `Idempotency-Key`. The new Document gets the tag
+/// named `tag`, which is created when the Instance has none of that name.
 #[derive(Debug, Clone, Copy)]
 pub struct UploadFile<'a> {
     pub path: &'a Path,
     pub filename: &'a str,
     pub sha256: &'a str,
+    pub tag: Option<&'a str>,
 }
 
 /// The calls the sync engine makes, for both kinds of Instance (ADR-0005: none of them is shaped
@@ -58,10 +60,12 @@ pub trait InstanceClient: Send + Sync {
         Ok(self.capabilities())
     }
 
-    /// Uploads `file`, and nothing else: the Instance picks the user's default Library
+    /// Uploads `file` with its tag, and nothing else: the Instance picks the user's default Library
     /// (Paperless-AI) or leaves every field to its own rules (Paperless-ngx). An Instance that
     /// stores the file in the background answers [`UploadStatus::Pending`]; its outcome comes from
-    /// [`Self::upload_tasks`].
+    /// [`Self::upload_tasks`]. A tag the user may not set does not fail the upload
+    /// ([`UploadResult::tag_refused`]). [`InstanceError::NotSent`] when it failed before the file was
+    /// sent.
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError>;
 
     /// The file at `path` becomes a new Document Version of `document_id`. Only when
@@ -143,13 +147,14 @@ pub trait PaperlessAiClient: DocumentList {
     /// `DELETE /api/auth/token`: revokes the API Key the client uses.
     async fn sign_out(&self) -> Result<(), InstanceError>;
 
-    /// `POST /api/documents/upload` with only the file, and `idempotency_key` as the header
-    /// `Idempotency-Key`: a repeated key replays the first answer.
+    /// `POST /api/documents/upload` with only the file and its `tag`, and `idempotency_key` as the
+    /// header `Idempotency-Key`: a repeated key replays the first answer, whatever the tag.
     async fn upload_document(
         &self,
         path: &Path,
         filename: &str,
         idempotency_key: &str,
+        tag: Option<&str>,
     ) -> Result<UploadResult, InstanceError>;
 
     /// `POST /api/documents/{document_id}/versions` with `comment` and the file.

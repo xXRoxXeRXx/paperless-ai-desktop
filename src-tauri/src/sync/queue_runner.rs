@@ -1553,6 +1553,7 @@ mod tests {
             path: &path,
             filename: "scan.pdf",
             sha256: "abc",
+            tag: None,
         };
         assert_eq!(client.upload(&file).await, Err(InstanceError::SignedOut));
         assert_eq!(
@@ -1676,6 +1677,7 @@ mod tests {
             duplicate_copy: None,
             reason: None,
             failure_code: None,
+            tag_refused: false,
         };
         for first_answer in [None, Some(refused)] {
             let refused = first_answer.is_some();

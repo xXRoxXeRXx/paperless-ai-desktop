@@ -11,7 +11,7 @@
 //!   API 9 (Paperless-ngx 2.16) the client refuses with [`InstanceError::NgxVersionTooOld`].
 //!   [`InstanceClient::refresh_capabilities`] asks again, so a server upgraded while the app runs
 //!   (2.x to 3.x) is noticed at the next Synchronization run.
-//! - Uploads and their outcome: [`tasks`]. Checksum lookup, the Document list and Document
+//! - Uploads and their outcome: [`tasks`]; the tag of an upload: [`tags`]. Checksum lookup, the Document list and Document
 //!   Versions: [`documents`].
 //! - [`Capabilities`] follow the API version: Document Versions and SHA-256 from API 10, MD5 on
 //!   API 9; never Libraries. Before the first request they follow the version given to
@@ -22,6 +22,7 @@
 
 pub mod detect;
 mod documents;
+mod tags;
 mod tasks;
 pub mod token;
 
@@ -84,6 +85,8 @@ pub struct NgxInstanceClient {
     server: RwLock<Option<NgxServer>>,
     /// Lets one negotiation run at a time, so parallel first requests ask the server once.
     negotiating: tokio::sync::Mutex<()>,
+    /// Lets one upload at a time create a missing tag.
+    creating_tag: tokio::sync::Mutex<()>,
     /// The API version agreed on at an earlier connect, used until this client has asked.
     known_api_version: Option<u32>,
 }
@@ -119,6 +122,7 @@ impl NgxInstanceClient {
             authorization,
             server: RwLock::new(None),
             negotiating: tokio::sync::Mutex::new(()),
+            creating_tag: tokio::sync::Mutex::new(()),
             known_api_version: None,
         })
     }
@@ -308,10 +312,14 @@ fn map_status(
         StatusCode::NOT_FOUND => InstanceError::NotFound,
         // `post_document/` refuses a file it will never consume: `{"document": ["File type … not
         // supported"]}`. Too large for the server is just as final.
-        StatusCode::BAD_REQUEST if document_errors(body).is_some() => {
+        StatusCode::BAD_REQUEST if field_errors(body, "document").is_some() => {
             InstanceError::UnsupportedFile {
-                reason: document_errors(body).unwrap_or_default(),
+                reason: field_errors(body, "document").unwrap_or_default(),
             }
+        }
+        // `{"tags": ["Invalid pk \"7\" - object does not exist."]}`
+        StatusCode::BAD_REQUEST if field_errors(body, "tags").is_some() => {
+            InstanceError::UnknownTag
         }
         StatusCode::PAYLOAD_TOO_LARGE => InstanceError::UnsupportedFile {
             reason: status.to_string(),
@@ -333,11 +341,11 @@ fn map_status(
     }
 }
 
-/// The field errors of `document` in a Django REST framework 400, joined.
-fn document_errors(body: &str) -> Option<String> {
+/// The errors of `field` in a Django REST framework 400, joined.
+fn field_errors(body: &str, field: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let messages: Vec<&str> = value
-        .get("document")?
+        .get(field)?
         .as_array()?
         .iter()
         .filter_map(serde_json::Value::as_str)
@@ -419,7 +427,31 @@ impl InstanceClient for NgxInstanceClient {
     /// `post_document/`, which answers a task. Paperless-ngx has no `Idempotency-Key`: an upload
     /// whose answer was lost is found again by its checksum (see `sync::process`).
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
-        self.post_document(file.path, file.filename).await
+        let Some(name) = file.tag else {
+            return self.post_document(file.path, file.filename, None).await;
+        };
+        // A tag deleted between the lookup and the upload is looked up, and so created, again.
+        for _ in 0..2 {
+            let tag = self
+                .tag_id(name)
+                .await
+                .map_err(|error| InstanceError::NotSent(Box::new(error)))?;
+            let Some(tag) = tag else { break };
+            match self
+                .post_document(file.path, file.filename, Some(tag))
+                .await
+            {
+                Err(InstanceError::UnknownTag) => {
+                    log::warn!("tag {tag} was deleted before the upload");
+                }
+                answer => return answer,
+            }
+        }
+        let result = self.post_document(file.path, file.filename, None).await?;
+        Ok(UploadResult {
+            tag_refused: true,
+            ..result
+        })
     }
 
     /// `comment` becomes the `version_label`.

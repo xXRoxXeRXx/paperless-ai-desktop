@@ -3,11 +3,13 @@ import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import { DEMO_ACCOUNTS } from "../tauri/demo-accounts";
 import { DEMO_PICKED_FOLDER, FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
-import type { AddFolderRefusal, ExclusionRefusal, WatchedFolder } from "../tauri/desktop-adapter";
+import type { AddFolderRefusal, ExclusionRefusal, TagRefusal, WatchedFolder } from "../tauri/desktop-adapter";
 import {
+  DEFAULT_FOLDER_TAG,
   type FolderMessage,
   folderProblemMessage,
   patternProblemMessage,
+  tagProblemMessage,
   WatchedFoldersController,
 } from "./watched-folders-controller.svelte";
 
@@ -15,6 +17,8 @@ const paperless: WatchedFolder = {
   id: 1,
   path: "/home/anna/Documents/Paperless",
   exclusionPatterns: [],
+  tag: null,
+  tagRefused: false,
   counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
   available: true,
 };
@@ -22,6 +26,12 @@ const paperless: WatchedFolder = {
 function setup(initial: ConstructorParameters<typeof FakeDesktopAdapter>[0] = {}) {
   const fake = new FakeDesktopAdapter({ watchedFolders: [paperless], ...initial });
   return { fake, controller: new WatchedFoldersController(fake) };
+}
+
+/** Picks the folder and confirms the dialog with the tag it offers. */
+async function addPicked(controller: WatchedFoldersController): Promise<void> {
+  await controller.add("title");
+  await controller.confirmAdd();
 }
 
 describe("WatchedFoldersController", () => {
@@ -49,6 +59,13 @@ describe("WatchedFoldersController", () => {
     await controller.add("Choose a folder");
 
     expect(pick).toHaveBeenCalledWith("Choose a folder");
+    expect(controller.addCandidate).toBe(DEMO_PICKED_FOLDER);
+    expect(controller.tagDraft).toBe("Paperless Desktop");
+    expect(controller.folders).toHaveLength(1);
+    await controller.confirmAdd();
+
+    expect(controller.addCandidate).toBeNull();
+    expect(controller.folders[1].tag).toBe(DEFAULT_FOLDER_TAG);
     expect(controller.folders.map((folder) => folder.path)).toEqual([paperless.path, DEMO_PICKED_FOLDER]);
     expect(controller.folders[1].counts).toEqual({ pending: 0, synchronized: 0, duplicate: 0, failed: 0 });
     expect(controller.adding).toBe(false);
@@ -72,14 +89,17 @@ describe("WatchedFoldersController", () => {
     await expect(fake.forAccount(5).listWatchedFolders()).resolves.toEqual([]);
 
     await controller.add("Choose");
-    fake.failNext("addWatchedFolder");
-    await controller.confirmShared();
+    controller.confirmShared();
     expect(controller.sharedCandidate).toBeNull();
+    expect(controller.addCandidate).toBe("/home/anna/Documents");
+    fake.failNext("addWatchedFolder");
+    await controller.confirmAdd();
+    expect(controller.addCandidate).toBeNull();
     expect(controller.problem).toEqual({ kind: "addFailed" });
 
     await controller.add("Choose");
-    await controller.confirmShared();
-    expect(controller.sharedCandidate).toBeNull();
+    controller.confirmShared();
+    await controller.confirmAdd();
     expect(controller.problem).toBeNull();
     expect(controller.folders.map((folder) => folder.path)).toEqual(["/home/anna/Documents"]);
   });
@@ -88,12 +108,12 @@ describe("WatchedFoldersController", () => {
     const fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS });
     fake.setPickedFolder(paperless.path);
     const company = new WatchedFoldersController(fake.forAccount(2));
-    await company.add("Choose");
+    await addPicked(company);
     expect(company.sharedCandidate).toBeNull();
     expect(company.folders.map((folder) => folder.path)).toContain(paperless.path);
 
     const own = new WatchedFoldersController(fake.forAccount(1));
-    await own.add("Choose");
+    await addPicked(own);
     expect(own.sharedCandidate).toBeNull();
     expect(own.problem).toMatchObject({ kind: "refused", refusal: { kind: "alreadyWatched" } });
   });
@@ -103,15 +123,45 @@ describe("WatchedFoldersController", () => {
     const add = vi.spyOn(fake, "addWatchedFolder");
     await controller.load();
     await controller.add("title");
+    expect(controller.addCandidate).toBeNull();
+    await controller.confirmAdd();
     expect(add).not.toHaveBeenCalled();
     expect(controller.folders).toHaveLength(1);
     expect(controller.problem).toBeNull();
   });
 
+  it("adds nothing when the tag dialog is cancelled, and offers the default again", async () => {
+    const { fake, controller } = setup();
+    await controller.add("title");
+    controller.tagDraft = "Other";
+    controller.cancelAdd();
+    expect(controller.addCandidate).toBeNull();
+    expect(await fake.listWatchedFolders()).toHaveLength(1);
+
+    await controller.add("title");
+    expect(controller.tagDraft).toBe(DEFAULT_FOLDER_TAG);
+  });
+
+  it("keeps the dialog open for a refused tag, and adds without a tag when it is empty", async () => {
+    const { controller } = setup();
+    await controller.add("title");
+    controller.tagDraft = "a, b";
+    await controller.confirmAdd();
+    expect(controller.addCandidate).toBe(DEMO_PICKED_FOLDER);
+    expect(controller.tagProblemMessage).toEqual({ key: "folder_tag_refused_comma", values: {} });
+    expect(controller.problem).toBeNull();
+
+    controller.tagDraft = "  ";
+    await controller.confirmAdd();
+    expect(controller.addCandidate).toBeNull();
+    expect(controller.tagProblem).toBeNull();
+    expect(controller.folders.map((folder) => folder.tag)).toEqual([null, null]);
+  });
+
   it("shows an overlap refusal with both folders", async () => {
     const { controller } = setup({ pickedFolder: "/home/anna/Documents/Paperless/Inbox" });
     await controller.load();
-    await controller.add("title");
+    await addPicked(controller);
     expect(controller.problem).toEqual({
       kind: "refused",
       refusal: {
@@ -125,11 +175,11 @@ describe("WatchedFoldersController", () => {
 
   it("refuses a folder that contains a Watched Folder, and the same folder again", async () => {
     const { fake, controller } = setup({ pickedFolder: "/home/anna" });
-    await controller.add("title");
+    await addPicked(controller);
     expect(controller.problem).toMatchObject({ refusal: { kind: "containsWatchedFolder" } });
 
     fake.setPickedFolder("/home/anna/Documents/Paperless/");
-    await controller.add("title");
+    await addPicked(controller);
     expect(controller.problem).toMatchObject({ refusal: { kind: "alreadyWatched" } });
 
     controller.dismissProblem();
@@ -139,7 +189,7 @@ describe("WatchedFoldersController", () => {
   it("reports an add that fails unexpectedly", async () => {
     const { fake, controller } = setup();
     fake.failAlways("addWatchedFolder", new Error("ipc"));
-    await controller.add("title");
+    await addPicked(controller);
     expect(controller.problem).toEqual({ kind: "addFailed" });
     expect(controller.adding).toBe(false);
   });
@@ -189,11 +239,66 @@ describe("WatchedFoldersController", () => {
 
   it("adds the picked folder without asking first", async () => {
     const { fake, controller } = setup({ archiveMode: "builtin" });
-    await controller.add("title");
+    await addPicked(controller);
     expect(await fake.listWatchedFolders()).toHaveLength(2);
   });
 
   describe("folder settings", () => {
+    it("changes and removes the tag", async () => {
+      const { fake, controller } = setup();
+      await controller.load();
+      controller.openSettings(1);
+      expect(controller.tagDraft).toBe("");
+      expect(controller.tagChanged).toBe(false);
+
+      controller.tagDraft = " Invoice ";
+      expect(controller.tagChanged).toBe(true);
+      await controller.saveTag();
+      expect(controller.folders[0].tag).toBe("Invoice");
+      expect(controller.tagDraft).toBe("Invoice");
+      expect(controller.tagChanged).toBe(false);
+
+      controller.tagDraft = "";
+      await controller.saveTag();
+      expect((await fake.listWatchedFolders())[0].tag).toBeNull();
+    });
+
+    it("reads the list again after saving, in place of a read it overtook", async () => {
+      const { fake, controller } = setup();
+      await controller.load();
+      controller.openSettings(1);
+      fake.setFolderAvailable(1, false);
+      const release = fake.holdNext("listWatchedFolders");
+      const reading = controller.load();
+      controller.tagDraft = "Invoice";
+      await controller.saveTag();
+      release();
+      await reading;
+      expect(controller.folders[0]).toMatchObject({ tag: "Invoice", available: false });
+    });
+
+    it("keeps the typed tag when it is refused or saving fails", async () => {
+      const { fake, controller } = setup();
+      await controller.load();
+      controller.openSettings(1);
+      controller.tagDraft = "x".repeat(129);
+      await controller.saveTag();
+      expect(controller.tagProblemMessage).toEqual({ key: "folder_tag_refused_too_long", values: { max: 128 } });
+      expect(controller.folders[0].tag).toBeNull();
+
+      controller.tagDraft = "Invoice";
+      fake.failNext("setFolderTag");
+      await controller.saveTag();
+      expect(controller.tagProblemMessage).toEqual({ key: "folder_tag_save_failed" });
+      expect(controller.tagDraft).toBe("Invoice");
+      expect(controller.savingTag).toBe(false);
+
+      controller.closeSettings();
+      controller.openSettings(1);
+      expect(controller.tagDraft).toBe("");
+      expect(controller.tagProblem).toBeNull();
+    });
+
     it("opens for one folder at a time and closes again", async () => {
       const { controller } = setup();
       await controller.load();
@@ -310,6 +415,17 @@ describe("WatchedFoldersController", () => {
     expect(controller.folders[0].available).toBe(false);
   });
 
+  it("reloads when a run ends, so a refused tag shows", async () => {
+    const { fake, controller } = setup({ watchedFolders: [{ ...paperless, tag: "Scan" }] });
+    await controller.load();
+    const stop = controller.watchChanges();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    fake.refuseFolderTag(paperless.id);
+    fake.setSyncStatus("offline");
+    await vi.waitFor(() => expect(controller.folders[0].tagRefused).toBe(true));
+    stop();
+  });
+
   it("stops listening even when stopped before the listener was registered", async () => {
     const { fake, controller } = setup();
     const list = vi.spyOn(fake, "listWatchedFolders");
@@ -346,6 +462,8 @@ const ADD_REFUSALS: { [K in AddFolderRefusal["kind"]]: [Extract<AddFolderRefusal
     { kind: "containsWatchedFolder", path: "/home", existingPath: "/home/scans" },
     { key: "folders_refused_contains", values: { path: "/home", existingPath: "/home/scans" } },
   ],
+  tagHasComma: [{ kind: "tagHasComma" }, { key: "folder_tag_refused_comma", values: {} }],
+  tagTooLong: [{ kind: "tagTooLong", max: 128 }, { key: "folder_tag_refused_too_long", values: { max: 128 } }],
   database: [
     { kind: "database", message: "locked" },
     { key: "folders_refused_database", values: { message: "locked" } },
@@ -366,6 +484,16 @@ const EXCLUSION_REFUSALS: {
   ],
   folderNotFound: [{ kind: "folderNotFound" }, { key: "exclusions_refused_folder_not_found", values: {} }],
   database: [{ kind: "database", message: "locked" }, { key: "exclusions_refused_database", values: { message: "locked" } }],
+};
+
+const TAG_REFUSALS: { [K in TagRefusal["kind"]]: [Extract<TagRefusal, { kind: K }>, FolderMessage] } = {
+  tagHasComma: [{ kind: "tagHasComma" }, { key: "folder_tag_refused_comma", values: {} }],
+  tagTooLong: [{ kind: "tagTooLong", max: 128 }, { key: "folder_tag_refused_too_long", values: { max: 128 } }],
+  folderNotFound: [{ kind: "folderNotFound" }, { key: "exclusions_refused_folder_not_found", values: {} }],
+  database: [
+    { kind: "database", message: "disk full" },
+    { key: "folder_tag_refused_database", values: { message: "disk full" } },
+  ],
 };
 
 /** The `{name}` placeholders of a text. */
@@ -391,6 +519,11 @@ describe("Watched Folder messages", () => {
     expectTranslated(message);
   });
 
+  it.each(Object.values(TAG_REFUSALS))("names the tag refusal %o", (refusal, message) => {
+    expect(tagProblemMessage({ kind: "refused", refusal })).toEqual(message);
+    expectTranslated(message);
+  });
+
   it("names the calls that failed", () => {
     for (const [kind, key] of [
       ["loadFailed", "folders_load_failed"],
@@ -402,6 +535,8 @@ describe("Watched Folder messages", () => {
     }
     expect(patternProblemMessage({ kind: "saveFailed" })).toEqual({ key: "exclusions_save_failed" });
     expectTranslated({ key: "exclusions_save_failed" });
+    expect(tagProblemMessage({ kind: "saveFailed" })).toEqual({ key: "folder_tag_save_failed" });
+    expectTranslated({ key: "folder_tag_save_failed" });
   });
 
   it("exposes the message of the current problem", async () => {

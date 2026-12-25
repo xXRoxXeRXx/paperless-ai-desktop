@@ -112,7 +112,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     const added = await fake.addWatchedFolder("/home/anna/Scans/");
     expect(added).toEqual({
       kind: "added",
-      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 }, available: true },
+      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], tag: null, tagRefused: false, counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 }, available: true },
     });
     await expect(fake.addWatchedFolder("/home/anna/Scans")).resolves.toMatchObject({
       refusal: { kind: "alreadyWatched" },
@@ -477,14 +477,16 @@ describe("TauriDesktopAdapter", () => {
 
   it("manages Watched Folders through their commands", async () => {
     const adapter = new TauriDesktopAdapter().forAccount(4);
-    const folder = { id: 3, path: "/scans", exclusionPatterns: [], counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 }, available: true };
+    const folder = { id: 3, path: "/scans", exclusionPatterns: [], tag: null, tagRefused: false, counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 }, available: true };
     tauri.invoke.mockResolvedValue([folder]);
     await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
     expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders", { accountId: 4 });
 
     tauri.invoke.mockResolvedValue(folder);
     await expect(adapter.addWatchedFolder("/scans")).resolves.toEqual({ kind: "added", folder });
-    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { accountId: 4, path: "/scans" });
+    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { accountId: 4, path: "/scans", tag: null });
+    await adapter.addWatchedFolder("/scans", "Scan");
+    expect(tauri.invoke).toHaveBeenCalledWith("add_watched_folder", { accountId: 4, path: "/scans", tag: "Scan" });
 
     const refusal = { kind: "containsWatchedFolder", path: "/", existingPath: "/scans" };
     tauri.invoke.mockRejectedValue(refusal);
@@ -513,6 +515,14 @@ describe("TauriDesktopAdapter", () => {
     await expect(adapter.setExclusionPatterns(3, ["!x"])).resolves.toEqual({
       kind: "refused", refusal: { kind: "negation", pattern: "!x" },
     });
+
+    tauri.invoke.mockResolvedValue("Scan");
+    await expect(adapter.setFolderTag(3, " Scan ")).resolves.toEqual({ kind: "saved", tag: "Scan" });
+    expect(tauri.invoke).toHaveBeenCalledWith("set_folder_tag", { accountId: 4, folderId: 3, tag: " Scan " });
+    tauri.invoke.mockRejectedValue({ kind: "tagHasComma" });
+    await expect(adapter.setFolderTag(3, "a,b")).resolves.toEqual({ kind: "refused", refusal: { kind: "tagHasComma" } });
+    tauri.invoke.mockRejectedValue("ipc broke");
+    await expect(adapter.setFolderTag(3, "a")).rejects.toBe("ipc broke");
 
     tauri.invoke.mockResolvedValue(true);
     await expect(adapter.getSyncPaused()).resolves.toBe(true);

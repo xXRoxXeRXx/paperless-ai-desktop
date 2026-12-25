@@ -355,9 +355,16 @@ impl PaperlessAiClient for HttpInstanceClient {
         path: &Path,
         filename: &str,
         idempotency_key: &str,
+        tag: Option<&str>,
     ) -> Result<UploadResult, InstanceError> {
-        // Only the file: the Instance picks the default Library and its AI fills in the metadata.
-        let form = Form::new().part("file", file_part(path, filename).await?);
+        // Only the file and the tag of its Watched Folder: the Instance picks the default Library
+        // and its AI fills in the metadata.
+        let mut form = Form::new();
+        if let Some(tag) = tag {
+            // Names separated by commas; the Instance creates a missing one.
+            form = form.text("tags", tag.to_owned());
+        }
+        let form = form.part("file", file_part(path, filename).await?);
         let request = self
             .request(Method::POST, "/api/documents/upload")?
             .header("Idempotency-Key", idempotency_key)
@@ -922,6 +929,15 @@ mod tests {
         name: &str,
         content: &[u8],
     ) -> (Result<UploadResult, InstanceError>, Request) {
+        upload_tagged(answer, name, content, None).await
+    }
+
+    async fn upload_tagged(
+        answer: ResponseTemplate,
+        name: &str,
+        content: &[u8],
+        tag: Option<&str>,
+    ) -> (Result<UploadResult, InstanceError>, Request) {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/documents/upload"))
@@ -932,7 +948,7 @@ mod tests {
         let file = TempFile::new(name, content);
         let result = client(&server, Some(KEY))
             .await
-            .upload_document(&file.path, name, "sha-of-file")
+            .upload_document(&file.path, name, "sha-of-file", tag)
             .await;
         let request = server.received_requests().await.unwrap().remove(0);
         (result, request)
@@ -965,6 +981,7 @@ mod tests {
                 duplicate_copy: None,
                 reason: None,
                 failure_code: None,
+                tag_refused: false,
             }
         );
         assert_eq!(request.headers["idempotency-key"], "sha-of-file");
@@ -981,6 +998,23 @@ mod tests {
         );
         assert!(body.contains("Content-Type: application/pdf"), "{body}");
         assert!(body.contains("%PDF-1.7 scanned letter"));
+    }
+
+    #[tokio::test]
+    async fn upload_sends_the_tag_by_its_name() {
+        let (result, request) = upload_tagged(
+            results(json!({ "filename": "a.pdf", "status": "stored", "documentId": 1 })),
+            "a.pdf",
+            b"%PDF",
+            Some("Paperless Desktop"),
+        )
+        .await;
+        assert!(!result.unwrap().tag_refused);
+        let body = body_text(&request);
+        assert!(
+            body.contains("name=\"tags\"\r\n\r\nPaperless Desktop\r\n"),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -1102,7 +1136,7 @@ mod tests {
         let server = MockServer::start().await;
         let result = client(&server, Some(KEY))
             .await
-            .upload_document(Path::new("does/not/exist.pdf"), "exist.pdf", "k")
+            .upload_document(Path::new("does/not/exist.pdf"), "exist.pdf", "k", None)
             .await;
         assert!(matches!(result, Err(InstanceError::Other(_))));
         assert!(server.received_requests().await.unwrap().is_empty());

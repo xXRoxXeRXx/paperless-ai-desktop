@@ -2,6 +2,8 @@ import type {
   AddFolderRefusal,
   ExclusionRefusal,
   SharedFolder,
+  SyncPort,
+  TagRefusal,
   WatchedFolder,
   WatchedFoldersPort,
 } from "../tauri/desktop-adapter";
@@ -17,10 +19,16 @@ export type FolderProblem =
 /** Why the Exclusion Patterns were not saved. */
 export type PatternProblem = { kind: "refused"; refusal: ExclusionRefusal } | { kind: "saveFailed" };
 
+/** Why the tag was not saved. */
+export type TagProblem = { kind: "refused"; refusal: TagRefusal } | { kind: "saveFailed" };
+
+/** The tag a new Watched Folder is offered. It is the same in every language. */
+export const DEFAULT_FOLDER_TAG = "Paperless Desktop";
+
 /** A message of the Watched Folders section: an i18n key and its values. */
 export interface FolderMessage {
   key: string;
-  values?: Record<string, string>;
+  values?: Record<string, string | number>;
 }
 
 /** The i18n key for each reason the backend refuses a folder. */
@@ -32,6 +40,8 @@ const ADD_REFUSAL_KEYS: Record<AddFolderRefusal["kind"], string> = {
   alreadyWatched: "folders_refused_already_watched",
   insideWatchedFolder: "folders_refused_inside",
   containsWatchedFolder: "folders_refused_contains",
+  tagHasComma: "folder_tag_refused_comma",
+  tagTooLong: "folder_tag_refused_too_long",
   database: "folders_refused_database",
 };
 
@@ -44,10 +54,18 @@ const EXCLUSION_REFUSAL_KEYS: Record<ExclusionRefusal["kind"], string> = {
   database: "exclusions_refused_database",
 };
 
+/** The i18n key for each reason the backend refuses a tag. */
+const TAG_REFUSAL_KEYS: Record<TagRefusal["kind"], string> = {
+  tagHasComma: "folder_tag_refused_comma",
+  tagTooLong: "folder_tag_refused_too_long",
+  folderNotFound: "exclusions_refused_folder_not_found",
+  database: "folder_tag_refused_database",
+};
+
 /** A refusal's fields (path, pattern, message, …) fill the values of its text. */
 function refusalMessage<R extends { kind: string }>(keys: Record<R["kind"], string>, refusal: R): FolderMessage {
   const { kind, ...values } = refusal;
-  return { key: keys[kind as R["kind"]], values: values as Record<string, string> };
+  return { key: keys[kind as R["kind"]], values: values as FolderMessage["values"] };
 }
 
 export function folderProblemMessage(problem: FolderProblem): FolderMessage {
@@ -68,12 +86,18 @@ export function patternProblemMessage(problem: PatternProblem): FolderMessage {
   return refusalMessage(EXCLUSION_REFUSAL_KEYS, problem.refusal);
 }
 
+export function tagProblemMessage(problem: TagProblem): FolderMessage {
+  if (problem.kind === "saveFailed") return { key: "folder_tag_save_failed" };
+  return refusalMessage(TAG_REFUSAL_KEYS, problem.refusal);
+}
+
 /** The desktop adapter ports WatchedFoldersController uses. */
-export type WatchedFoldersControllerPorts = WatchedFoldersPort;
+export type WatchedFoldersControllerPorts = WatchedFoldersPort & Pick<SyncPort, "onSyncStatusChanged">;
 
 /**
  * The Watched Folders section of the main window: the list with counts, adding through the native
- * folder picker, removing after the user confirmed, and the settings (the Exclusion Patterns) of one folder.
+ * folder picker and a dialog for the tag, removing after the user confirmed, and the settings (the tag
+ * and the Exclusion Patterns) of one folder.
  */
 export class WatchedFoldersController {
   folders = $state<WatchedFolder[]>([]);
@@ -82,6 +106,8 @@ export class WatchedFoldersController {
   adding = $state(false);
   /** The picked folder that waits for the user's answer, because another Account watches it, too. */
   sharedCandidate = $state.raw<{ path: string; shared: SharedFolder[] } | null>(null);
+  /** The picked folder whose tag the user is asked for; it is added once they confirm. */
+  addCandidate = $state<string | null>(null);
   /** The folder the remove question is open for. */
   removalCandidate = $state<WatchedFolder | null>(null);
   removing = $state(false);
@@ -92,6 +118,10 @@ export class WatchedFoldersController {
   patternDraft = $state("");
   savingPatterns = $state(false);
   patternProblem = $state<PatternProblem | null>(null);
+  /** The tag typed for `addCandidate` or for the folder whose settings are open. */
+  tagDraft = $state("");
+  savingTag = $state(false);
+  tagProblem = $state<TagProblem | null>(null);
 
   /** What the section says about `problem`. */
   get problemMessage(): FolderMessage | null {
@@ -101,6 +131,16 @@ export class WatchedFoldersController {
   /** What the Exclusion Patterns editor says about `patternProblem`. */
   get patternProblemMessage(): FolderMessage | null {
     return this.patternProblem ? patternProblemMessage(this.patternProblem) : null;
+  }
+
+  /** What the tag field says about `tagProblem`. */
+  get tagProblemMessage(): FolderMessage | null {
+    return this.tagProblem ? tagProblemMessage(this.tagProblem) : null;
+  }
+
+  /** The typed tag differs from the one of the open folder. */
+  get tagChanged(): boolean {
+    return this.tagDraft.trim() !== (this.editedFolder?.tag ?? "");
   }
 
   readonly #adapter: WatchedFoldersControllerPorts;
@@ -117,10 +157,14 @@ export class WatchedFoldersController {
 
   /**
    * Reloads the list whenever the backend reports a change on its own (a folder became available
-   * or not). Returns the function that stops listening.
+   * or not), and when a run starts or ends: its uploads change the counts and tell whether the
+   * Instance takes the tags. Returns the function that stops listening.
    */
   watchChanges(): () => void {
-    return subscribeAll([this.#adapter.onWatchedFoldersChanged(() => void this.load())]);
+    return subscribeAll([
+      this.#adapter.onWatchedFoldersChanged(() => void this.load()),
+      this.#adapter.onSyncStatusChanged(() => void this.load()),
+    ]);
   }
 
   async load(): Promise<void> {
@@ -139,37 +183,58 @@ export class WatchedFoldersController {
   }
 
   /**
-   * Opens the folder picker (titled `pickerTitle`) and adds the chosen folder. When another Account
-   * of the same Instance watches its files already, `sharedCandidate` asks first.
+   * Opens the folder picker (titled `pickerTitle`); `addCandidate` then asks for the tag of the
+   * chosen folder. When another Account of the same Instance watches its files already,
+   * `sharedCandidate` asks first.
    */
   async add(pickerTitle: string): Promise<void> {
-    let question: typeof this.sharedCandidate = null;
+    let picked: { path: string; shared: SharedFolder[] } | null = null;
     await this.#runAdd(async () => {
       const path = await this.#adapter.pickFolder(pickerTitle);
       if (path === null) return;
-      const shared = await this.#adapter.findSharedFolders(path);
-      if (shared.length > 0) question = { path, shared };
-      else await this.#addPath(path);
+      picked = { path, shared: await this.#adapter.findSharedFolders(path) };
     });
     // Only now that nothing runs: a busy dialog cannot take the focus.
-    if (question) this.sharedCandidate = question;
+    const { path, shared } = picked ?? { path: null, shared: [] };
+    if (path === null) return;
+    if (shared.length > 0) this.sharedCandidate = { path, shared };
+    else this.#askTag(path);
   }
 
   /** The user wants the folder although another Account watches it, too. */
-  async confirmShared(): Promise<void> {
+  confirmShared(): void {
     const candidate = this.sharedCandidate;
     if (!candidate) return;
+    this.sharedCandidate = null;
+    this.#askTag(candidate.path);
+  }
+
+  cancelShared(): void {
+    this.sharedCandidate = null;
+  }
+
+  #askTag(path: string): void {
+    this.tagDraft = DEFAULT_FOLDER_TAG;
+    this.tagProblem = null;
+    this.addCandidate = path;
+  }
+
+  /** Adds the picked folder with the typed tag. The dialog stays open only when the tag is refused. */
+  async confirmAdd(): Promise<void> {
+    const path = this.addCandidate;
+    if (path === null) return;
+    this.tagProblem = null;
     await this.#runAdd(async () => {
       try {
-        await this.#addPath(candidate.path);
+        await this.#addPath(path, this.tagDraft);
       } finally {
-        this.sharedCandidate = null;
+        if (!this.tagProblem) this.addCandidate = null;
       }
     });
   }
 
-  cancelShared(): void {
-    if (!this.adding) this.sharedCandidate = null;
+  cancelAdd(): void {
+    if (!this.adding) this.addCandidate = null;
   }
 
   async #runAdd(step: () => Promise<void>): Promise<void> {
@@ -185,10 +250,12 @@ export class WatchedFoldersController {
     }
   }
 
-  async #addPath(path: string): Promise<void> {
-    const outcome = await this.#adapter.addWatchedFolder(path);
+  async #addPath(path: string, tag: string): Promise<void> {
+    const outcome = await this.#adapter.addWatchedFolder(path, tag);
     if (outcome.kind === "refused") {
-      this.problem = { kind: "refused", refusal: outcome.refusal };
+      const { refusal } = outcome;
+      if (refusal.kind === "tagHasComma" || refusal.kind === "tagTooLong") this.tagProblem = { kind: "refused", refusal };
+      else this.problem = { kind: "refused", refusal };
       return;
     }
     await this.load();
@@ -228,14 +295,43 @@ export class WatchedFoldersController {
     this.#settingsOf = folderId;
     this.patternDraft = "";
     this.patternProblem = null;
+    this.tagDraft = this.editedFolder?.tag ?? "";
+    this.tagProblem = null;
   }
 
-  /** Closes the settings; a pattern that was typed but not added is dropped. */
+  /** Closes the settings; a pattern or tag that was typed but not saved is dropped. */
   closeSettings(): void {
-    if (this.savingPatterns) return;
+    if (this.savingPatterns || this.savingTag) return;
     this.#settingsOf = null;
     this.patternDraft = "";
     this.patternProblem = null;
+  }
+
+  /** Saves the typed tag of the open folder; an empty one removes it. */
+  async saveTag(): Promise<void> {
+    const folder = this.editedFolder;
+    if (!folder || this.savingTag || !this.tagChanged) return;
+    this.savingTag = true;
+    this.tagProblem = null;
+    try {
+      const outcome = await this.#adapter.setFolderTag(folder.id, this.tagDraft);
+      if (outcome.kind === "refused") {
+        this.tagProblem = { kind: "refused", refusal: outcome.refusal };
+        return;
+      }
+      this.#generation += 1;
+      this.folders = this.folders.map((candidate) =>
+        candidate.id === folder.id ? { ...candidate, tag: outcome.tag, tagRefused: false } : candidate,
+      );
+      this.tagDraft = outcome.tag ?? "";
+    } catch {
+      this.tagProblem = { kind: "saveFailed" };
+      return;
+    } finally {
+      this.savingTag = false;
+    }
+    // A read that was under way is out of date now; what it would have shown is read again.
+    await this.load();
   }
 
   /** Adds the typed pattern to the open folder; the draft is kept when it is refused. */

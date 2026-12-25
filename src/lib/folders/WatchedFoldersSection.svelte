@@ -11,6 +11,7 @@
   import { _, number } from "svelte-i18n";
   import { instanceNameKey } from "../instance/instance-name";
   import type { InstanceKind, StateCounts } from "../tauri/desktop-adapter";
+  import AddFolderDialog from "./AddFolderDialog.svelte";
   import FolderSettingsDialog from "./FolderSettingsDialog.svelte";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
   import SharedFoldersDialog from "./SharedFoldersDialog.svelte";
@@ -122,6 +123,16 @@
                 </div>
               {/each}
             </dl>
+            {#if folder.tag}
+              <p class="mt-1.5 text-[0.8rem] break-words text-muted" data-testid="folder-tag">
+                {$_("folder_tag_value", { values: { tag: folder.tag } })}
+              </p>
+              {#if folder.tagRefused}
+                <p class="mt-0.5 text-[0.8rem] leading-relaxed text-warn" data-testid="folder-tag-refused">
+                  {$_("folder_tag_not_set", { values: { instance } })}
+                </p>
+              {/if}
+            {/if}
             {#if folder.exclusionPatterns.length > 0}
               <p class="mt-1.5 text-[0.8rem] text-muted" data-testid="folder-exclusions">
                 {$_("exclusions_count", { values: { count: folder.exclusionPatterns.length } })}
@@ -169,6 +180,10 @@
     onConfirm={() => controller.confirmShared()}
     onCancel={() => controller.cancelShared()}
   />
+{/if}
+
+{#if controller.addCandidate !== null}
+  <AddFolderDialog {controller} path={controller.addCandidate} {instance} />
 {/if}
 
 {#if controller.removalCandidate}

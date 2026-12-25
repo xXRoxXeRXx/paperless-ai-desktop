@@ -49,6 +49,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Duplicate Copy | Kopie | In context: "Paperless-ngx hat eine Kopie behalten (#…)". Not "Duplikat" (that is the Local File's state) and not "zweites Dokument". |
 | Processing Status | Verarbeitungsstatus | Mobile app. States: ausstehend, verarbeitet, fehlgeschlagen, übersprungen. |
 | Watched Folder | Überwachter Ordner | Plural "überwachte Ordner"; lower-case "überwachte" inside a sentence. |
+| Tag | Tag | Mobile app. Masculine: "der Tag"; plural "Tags". Not "Schlagwort". |
 | Synchronization | Synchronisierung | Verb "synchronisieren". Not "Backup" or "Import". |
 | Queued Synchronization | Ausstehende Synchronisierung | Plural "ausstehende Synchronisierungen". Not "Warteschlange" in UI copy. |
 | Failed Synchronization | Fehlgeschlagene Synchronisierung | Plural "fehlgeschlagene Synchronisierungen". Not "Upload-Fehler". |
@@ -76,6 +77,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Processing Status | État de traitement | Estado de procesamiento | Stato di elaborazione | Verwerkingsstatus | Status przetwarzania | Status de processamento | 处理状态 | 処理ステータス |
 | Watched Folder | Dossier surveillé | Carpeta supervisada | Cartella monitorata | Gevolgde map | Monitorowany folder | Pasta monitorada | 监控文件夹 | 監視フォルダー |
 | Exclusion Pattern | Motif d'exclusion | Patrón de exclusión | Modello di esclusione | Uitsluitingspatroon | Wzorzec wykluczenia | Padrão de exclusão | 排除规则 | 除外パターン |
+| Tag | Étiquette | Etiqueta | Tag | Tag | Tag | Etiqueta | 标签 | タグ |
 | Synchronization | Synchronisation | Sincronización | Sincronizzazione | Synchronisatie | Synchronizacja | Sincronização | 同步 | 同期 |
 | Queued Synchronization | En attente | Pendiente | In attesa | In afwachting | Oczekujące | Pendente | 待处理 | 保留中 |
 | Failed Synchronization | Synchronisation échouée | Sincronización fallida | Sincronizzazione non riuscita | Mislukte synchronisatie | Nieudana synchronizacja | Sincronização com falha | 同步失败 | 失敗した同期 |

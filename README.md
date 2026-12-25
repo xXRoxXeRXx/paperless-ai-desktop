@@ -32,7 +32,7 @@ Looking for your phone? See the [Paperless-AI Mobile App](https://github.com/xXR
 
 ## Features
 
-- **Watched Folders**: Add one or more folders. The app uploads every supported file in them and picks up new and changed files within seconds. Exclusion Patterns leave out what you don't want in the archive.
+- **Watched Folders**: Add one or more folders. The app uploads every supported file in them and picks up new and changed files within seconds. Exclusion Patterns leave out what you don't want in the archive. Each folder can give its uploads a tag, `Paperless Desktop` unless you choose another.
 - **Send single files**: Right-click files in your file manager and send them to your archive, without adding their folder. [More](#send-single-files)
 - **One-way**: Files go from your computer to the archive, never back.
 - **Your files stay untouched**: The app only reads them. It never changes, moves, renames or deletes a file or folder. Deleting a file on your computer changes nothing in the archive, and the app never deletes a Document.
@@ -167,7 +167,7 @@ The app checks first whether the archive already holds a file, as it does for Wa
 
 ## Several Accounts
 
-An Account is one user on one server. **Add account** in the sidebar signs you in to another one: a different server, or another user on the same server. You then give it a name, such as "Private" or "Company", and can copy the Watched Folders of an Account you already have, including their Exclusion Patterns. After that, each Account's folders are independent.
+An Account is one user on one server. **Add account** in the sidebar signs you in to another one: a different server, or another user on the same server. You then give it a name, such as "Private" or "Company", and can copy the Watched Folders of an Account you already have, including their tags and Exclusion Patterns. After that, each Account's folders are independent.
 
 All Accounts synchronize at the same time. If one is offline, paused or needs a new sign-in, the others carry on. The sidebar shows the state of each. **Pause** in the window stops only that Account; **Pause all** in the tray menu stops all of them.
 

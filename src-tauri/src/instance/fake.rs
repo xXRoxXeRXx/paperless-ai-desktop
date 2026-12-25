@@ -83,6 +83,7 @@ pub enum Call {
     Upload {
         filename: String,
         idempotency_key: String,
+        tag: Option<String>,
     },
     UploadVersion {
         document_id: i64,
@@ -142,6 +143,8 @@ pub struct FakeDocument {
     /// Paperless-ngx ≥ 3.0: the Documents this one duplicates (`duplicate_documents`), when it is a
     /// Duplicate Copy.
     pub duplicate_documents: Vec<i64>,
+    /// The tag it was uploaded with.
+    pub tag: Option<String>,
 }
 
 /// The checksums of an uploaded file.
@@ -157,6 +160,7 @@ enum TaskWork {
     New {
         filename: String,
         checksums: Checksums,
+        tag: Option<String>,
     },
     Version {
         document_id: i64,
@@ -189,6 +193,8 @@ struct State {
     next_task: u64,
     pending_polls: u32,
     task_failures: VecDeque<String>,
+    /// Paperless-ngx: the user may not view or create tags.
+    tags_forbidden: bool,
     /// Paperless-ngx: the next uploads are taken but their answers are lost (connection dropped);
     /// `true` when the consumer has already stored the file by the time the client asks again.
     dropped_answers: VecDeque<bool>,
@@ -245,6 +251,7 @@ impl FakeInstance {
                 next_task: 1,
                 pending_polls: 0,
                 task_failures: VecDeque::new(),
+                tags_forbidden: false,
                 dropped_answers: VecDeque::new(),
                 version: "4.9.0".to_owned(),
                 office_documents: false,
@@ -329,6 +336,12 @@ impl FakeInstance {
         self.state().dropped_answers.push_back(consumed);
     }
 
+    /// Paperless-ngx: whether the user may view and create tags (they may by default). Without, an
+    /// upload is stored without its tag.
+    pub fn allow_tags(&self, allowed: bool) {
+        self.state().tags_forbidden = !allowed;
+    }
+
     /// Paperless-ngx: the task of the next upload fails with `reason`. Several apply in order.
     pub fn fail_next_task(&self, reason: &str) {
         self.state().task_failures.push_back(reason.to_owned());
@@ -384,7 +397,7 @@ impl FakeInstance {
             sha256: checksum.to_owned(),
             md5: checksum.to_owned(),
         };
-        state.create_document(format!("document-{id}.pdf"), &checksums);
+        state.create_document(format!("document-{id}.pdf"), &checksums, None);
         id
     }
 
@@ -483,10 +496,12 @@ impl FakeInstance {
         path: &Path,
         filename: &str,
         idempotency_key: &str,
+        tag: Option<&str>,
     ) -> Result<UploadResult, InstanceError> {
         let mut state = self.begin(Call::Upload {
             filename: filename.to_owned(),
             idempotency_key: idempotency_key.to_owned(),
+            tag: tag.map(str::to_owned),
         })?;
         state.require_key()?;
         state.check_file_type(filename)?;
@@ -497,14 +512,19 @@ impl FakeInstance {
         }
         if state.ngx_api.is_some() {
             // No Idempotency-Key: every upload is a new task.
+            let tag_refused = tag.is_some() && state.tags_forbidden;
             let work = match state.task_failures.pop_front() {
                 Some(reason) => TaskWork::Fail(reason),
                 None => TaskWork::New {
                     filename: filename.to_owned(),
                     checksums,
+                    tag: tag.filter(|_| !tag_refused).map(str::to_owned),
                 },
             };
-            return Ok(state.start_task(work));
+            return Ok(UploadResult {
+                tag_refused,
+                ..state.start_task(work)
+            });
         }
 
         if let Some(earlier) = state.idempotent.get(idempotency_key) {
@@ -516,7 +536,7 @@ impl FakeInstance {
                 status: UploadStatus::Duplicate,
                 ..stored(existing)
             },
-            None => stored(state.create_document(filename.to_owned(), &checksums)),
+            None => stored(state.create_document(filename.to_owned(), &checksums, tag)),
         };
         state
             .idempotent
@@ -588,7 +608,12 @@ impl State {
         }
     }
 
-    fn create_document(&mut self, filename: String, checksums: &Checksums) -> i64 {
+    fn create_document(
+        &mut self,
+        filename: String,
+        checksums: &Checksums,
+        tag: Option<&str>,
+    ) -> i64 {
         let id = self.next_document_id;
         self.next_document_id += 1;
         let sha256 = match self.ngx_api {
@@ -615,6 +640,7 @@ impl State {
                 latest_checksum: checksum.clone(),
                 checksum,
                 duplicate_documents: Vec::new(),
+                tag: tag.map(str::to_owned),
             },
         );
         id
@@ -680,6 +706,7 @@ impl State {
             TaskWork::New {
                 filename,
                 checksums,
+                tag,
             } => {
                 let checksum = if api >= 10 {
                     &checksums.sha256
@@ -698,7 +725,7 @@ impl State {
                     },
                     // 3.x keeps a Duplicate Copy and flags it.
                     Some(existing) => {
-                        let copy = self.create_document(filename, &checksums);
+                        let copy = self.create_document(filename, &checksums, tag.as_deref());
                         if let Some(document) = self.documents.get_mut(&copy) {
                             document.duplicate_documents.push(existing);
                         }
@@ -708,7 +735,7 @@ impl State {
                             ..stored(existing)
                         }
                     }
-                    None => stored(self.create_document(filename, &checksums)),
+                    None => stored(self.create_document(filename, &checksums, tag.as_deref())),
                 }
             }
             TaskWork::Version {
@@ -804,6 +831,7 @@ fn stored(document_id: i64) -> UploadResult {
         duplicate_copy: None,
         reason: None,
         failure_code: None,
+        tag_refused: false,
     }
 }
 
@@ -817,6 +845,7 @@ fn pending(task_id: &str) -> UploadResult {
         duplicate_copy: None,
         reason: None,
         failure_code: None,
+        tag_refused: false,
     }
 }
 
@@ -828,6 +857,7 @@ fn failed(reason: String) -> UploadResult {
         duplicate_copy: None,
         reason: Some(reason),
         failure_code: None,
+        tag_refused: false,
     }
 }
 
@@ -924,8 +954,10 @@ impl PaperlessAiClient for FakeInstance {
         path: &Path,
         filename: &str,
         idempotency_key: &str,
+        tag: Option<&str>,
     ) -> Result<UploadResult, InstanceError> {
-        self.upload_with_key(path, filename, idempotency_key).await
+        self.upload_with_key(path, filename, idempotency_key, tag)
+            .await
     }
 
     async fn upload_document_version(
@@ -1060,7 +1092,7 @@ impl InstanceClient for FakeInstance {
     }
 
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
-        self.upload_with_key(file.path, file.filename, file.sha256)
+        self.upload_with_key(file.path, file.filename, file.sha256, file.tag)
             .await
     }
 
@@ -1131,9 +1163,10 @@ impl FakeInstance {
         path: &Path,
         filename: &str,
         idempotency_key: &str,
+        tag: Option<&str>,
     ) -> Result<UploadResult, InstanceError> {
         self.in_flight_delay().await;
-        let result = self.store_upload(path, filename, idempotency_key);
+        let result = self.store_upload(path, filename, idempotency_key, tag);
         if let Ok(UploadResult {
             status: UploadStatus::Pending { task_id },
             ..
@@ -1313,6 +1346,7 @@ mod tests {
                 path: &file.path,
                 filename: "scan.pdf",
                 sha256: &key,
+                tag: None,
             })
             .await
             .unwrap();
@@ -1328,6 +1362,7 @@ mod tests {
                 path: &file.path,
                 filename: "scan.pdf",
                 sha256: &key,
+                tag: None,
             })
             .await
             .unwrap();
@@ -1347,6 +1382,7 @@ mod tests {
                 path: &file.path,
                 filename: "copy.pdf",
                 sha256: "another-key",
+                tag: None,
             })
             .await
             .unwrap();
@@ -1363,7 +1399,8 @@ mod tests {
             off.upload(&UploadFile {
                 path: &file.path,
                 filename: "letter.docx",
-                sha256: "k"
+                sha256: "k",
+                tag: None,
             })
             .await,
             Err(InstanceError::UnsupportedFile { .. })
@@ -1373,7 +1410,8 @@ mod tests {
             on.upload(&UploadFile {
                 path: &file.path,
                 filename: "letter.docx",
-                sha256: "k"
+                sha256: "k",
+                tag: None,
             })
             .await
             .unwrap()
@@ -1611,7 +1649,8 @@ mod tests {
             fake.upload(&UploadFile {
                 path: &file.path,
                 filename: "scan.pdf",
-                sha256: "k"
+                sha256: "k",
+                tag: None,
             })
             .await,
             Err(InstanceError::Unauthorized { .. })
@@ -1646,7 +1685,8 @@ mod tests {
             fake.upload(&UploadFile {
                 path: &file.path,
                 filename: "scan.pdf",
-                sha256: "k"
+                sha256: "k",
+                tag: None,
             })
             .await,
             Err(InstanceError::Network("offline".into()))
@@ -1655,7 +1695,8 @@ mod tests {
             fake.upload(&UploadFile {
                 path: &file.path,
                 filename: "scan.pdf",
-                sha256: "k"
+                sha256: "k",
+                tag: None,
             })
             .await,
             Err(InstanceError::RateLimited {
@@ -1668,7 +1709,8 @@ mod tests {
             fake.upload(&UploadFile {
                 path: &file.path,
                 filename: "scan.pdf",
-                sha256: "k"
+                sha256: "k",
+                tag: None,
             })
             .await
             .unwrap()
@@ -1730,6 +1772,7 @@ mod tests {
                 path: &file.path,
                 filename: "scan.pdf",
                 sha256: "ignored",
+                tag: None,
             })
             .await
             .unwrap();
@@ -1760,6 +1803,7 @@ mod tests {
                     path: &file.path,
                     filename: "scan.pdf",
                     sha256: "k",
+                    tag: None,
                 })
                 .await
                 .unwrap(),
@@ -1790,6 +1834,7 @@ mod tests {
                     path: &file.path,
                     filename: "scan.pdf",
                     sha256: "k",
+                    tag: None,
                 })
                 .await
                 .unwrap(),
@@ -1812,6 +1857,7 @@ mod tests {
                     path: &file.path,
                     filename: "scan.pdf",
                     sha256: "k",
+                    tag: None,
                 })
                 .await
                 .unwrap(),
@@ -1836,6 +1882,7 @@ mod tests {
                 path: &file.path,
                 filename: "scan.pdf",
                 sha256: "same",
+                tag: None,
             })
             .await
             .unwrap();
@@ -1844,6 +1891,7 @@ mod tests {
                 path: &file.path,
                 filename: "scan.pdf",
                 sha256: "same",
+                tag: None,
             })
             .await
             .unwrap();
@@ -1861,6 +1909,7 @@ mod tests {
                     path: &file.path,
                     filename: "scan.pdf",
                     sha256: "k",
+                    tag: None,
                 })
                 .await
                 .unwrap(),

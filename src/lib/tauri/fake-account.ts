@@ -8,6 +8,7 @@ import type {
   ExclusionRefusal,
   FailedSynchronization,
   InstanceInfo,
+  InvalidTag,
   InstanceKind,
   RevealOutcome,
   SendRefusal,
@@ -16,6 +17,7 @@ import type {
   StateCounts,
   SyncProgress,
   SyncStatus,
+  TagOutcome,
   WatchedFolder,
 } from "./desktop-adapter";
 
@@ -84,6 +86,7 @@ export const ACCOUNT_METHODS: Record<keyof AccountPorts, { needsDatabase: boolea
   copyWatchedFoldersFrom: { needsDatabase: true },
   removeWatchedFolder: { needsDatabase: true },
   setExclusionPatterns: { needsDatabase: true },
+  setFolderTag: { needsDatabase: true },
   getSyncPaused: { needsDatabase: true },
   pauseSync: { needsDatabase: true },
   resumeSync: { needsDatabase: true },
@@ -182,8 +185,10 @@ export class FakeAccount implements AccountPorts {
   }
 
   /** Refuses overlaps like the Rust `watched_folders::check_overlap` (paths compared lexically). */
-  async addWatchedFolder(input: string): Promise<AddFolderOutcome> {
+  async addWatchedFolder(input: string, tag: string | null = null): Promise<AddFolderOutcome> {
     await this.#host.delay();
+    const normalised = normaliseTag(tag);
+    if (typeof normalised === "object" && normalised) return { kind: "refused", refusal: normalised };
     const path = trimFolderPath(input);
     for (const existing of this.state.watchedFolders) {
       const relation = folderRelation(path, existing.path);
@@ -200,6 +205,8 @@ export class FakeAccount implements AccountPorts {
       id,
       path,
       exclusionPatterns: [],
+      tag: normalised,
+      tagRefused: false,
       counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 },
       available: true,
     };
@@ -234,8 +241,8 @@ export class FakeAccount implements AccountPorts {
   /** Like the backend: leaves out what overlaps, so copying twice changes nothing. */
   async copyWatchedFoldersFrom(sourceAccountId: number): Promise<void> {
     const source = await this.#host.watchedFoldersOf(sourceAccountId);
-    for (const { path, exclusionPatterns } of source) {
-      const outcome = await this.addWatchedFolder(path);
+    for (const { path, exclusionPatterns, tag } of source) {
+      const outcome = await this.addWatchedFolder(path, tag);
       if (outcome.kind === "added") await this.setExclusionPatterns(outcome.folder.id, exclusionPatterns);
     }
   }
@@ -290,6 +297,23 @@ export class FakeAccount implements AccountPorts {
     }
     folder.exclusionPatterns = normalised;
     return { kind: "saved", patterns: [...normalised] };
+  }
+
+  async setFolderTag(folderId: number, tag: string | null): Promise<TagOutcome> {
+    await this.#host.delay();
+    const normalised = normaliseTag(tag);
+    if (typeof normalised === "object" && normalised) return { kind: "refused", refusal: normalised };
+    const folder = this.state.watchedFolders.find((candidate) => candidate.id === folderId);
+    if (!folder) return { kind: "refused", refusal: { kind: "folderNotFound" } };
+    folder.tag = normalised;
+    folder.tagRefused = false;
+    return { kind: "saved", tag: normalised };
+  }
+
+  /** Test and demo hook: an upload from the folder went without its tag. */
+  refuseFolderTag(id: number): void {
+    const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
+    if (folder) folder.tagRefused = true;
   }
 
   async getSyncPaused(): Promise<boolean> {
@@ -485,4 +509,12 @@ function folderRelation(candidate: string, existing: string): "same" | "inside" 
   if (shared === b.length) return "inside";
   if (shared === a.length) return "contains";
   return null;
+}
+
+/** Like the Rust `tag::normalize`: the tag as stored, or why it is refused. */
+function normaliseTag(raw: string | null): string | null | InvalidTag {
+  const tag = raw?.trim() ?? "";
+  if (tag === "") return null;
+  if (tag.includes(",")) return { kind: "tagHasComma" };
+  return [...tag].length > 128 ? { kind: "tagTooLong", max: 128 } : tag;
 }

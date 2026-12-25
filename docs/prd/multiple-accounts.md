@@ -86,7 +86,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 - [ ] "Add account" in the sidebar opens the existing connect and sign-in flow. With at least one Account it can be cancelled.
 - [ ] Without any Account, the app shows the connect screen as today.
 - [ ] After sign-in the user can change the Account Name, which starts as the display name. An empty name falls back to the display name.
-- [ ] If other Accounts have Watched Folders, the user can copy the folder list of one of them, including Exclusion Patterns. Nothing is preselected, and the step can be skipped. Afterwards the two lists are independent.
+- [ ] If other Accounts have Watched Folders, the user can copy the folder list of one of them, including tags and Exclusion Patterns. Nothing is preselected, and the step can be skipped. Afterwards the two lists are independent.
 - [ ] Synchronization of the new Account starts after these steps, and its tab opens.
 - [ ] Signing in as a user who is already an Account adds nothing: the app replaces that Account's credentials, opens its tab and says so. A replaced API Key is revoked (best effort) unless it is the same key.
 - [ ] The dialog "This is a different account. Reset the sync history …" and its command are gone.
@@ -191,7 +191,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 - FR-2: A Watched Folder belongs to exactly one Account, and its Local Files are sent only to that Account's Instance.
 - FR-3: All signed-in Accounts that are not paused synchronize at the same time and independently.
 - FR-4: For each Account the app talks to exactly one API (ADR-0001, ADR-0004).
-- FR-5: Synchronization history never passes from one Account to another. Copying a folder list copies only paths and Exclusion Patterns.
+- FR-5: Synchronization history never passes from one Account to another. Copying a folder list copies only paths, tags and Exclusion Patterns.
 - FR-6: Sign-out keeps the Account's local state; Account Removal deletes it. Neither changes Local Files or Documents.
 - FR-7: API Keys and API Tokens are stored only in the OS keyring and never logged.
 - FR-8: Log lines about Synchronization name the Account by its id, not by user name or credentials.

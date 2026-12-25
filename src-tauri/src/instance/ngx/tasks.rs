@@ -26,15 +26,20 @@ use serde_json::Value;
 use std::path::Path;
 
 impl NgxInstanceClient {
-    /// Streams the file at `path` as the multipart field `document` named `filename`, and nothing
-    /// else: no title, tags, correspondent, document type or owner (v1 FR-25). Answers
+    /// Streams the file at `path` as the multipart field `document` named `filename` and, when
+    /// given, the id `tag`; nothing else: no title, correspondent, document type or owner. Answers
     /// [`UploadStatus::Pending`] with Paperless-ngx's task id.
     pub(super) async fn post_document(
         &self,
         path: &Path,
         filename: &str,
+        tag: Option<i64>,
     ) -> Result<UploadResult, InstanceError> {
-        let form = Form::new().part("document", file_part(path, filename).await?);
+        let mut form = Form::new();
+        if let Some(tag) = tag {
+            form = form.text("tags", tag.to_string());
+        }
+        let form = form.part("document", file_part(path, filename).await?);
         let request = self
             .request(Method::POST, "/api/documents/post_document/")
             .await?
@@ -101,6 +106,7 @@ fn result(status: UploadStatus, document_id: Option<i64>) -> UploadResult {
         duplicate_copy: None,
         reason: None,
         failure_code: None,
+        tag_refused: false,
     }
 }
 
@@ -424,7 +430,7 @@ mod tests {
         client: &NgxInstanceClient,
         file: &Path,
     ) -> Result<(UploadResult, usize), InstanceError> {
-        let task = task_id(&client.post_document(file, "invoice.pdf").await?);
+        let task = task_id(&client.post_document(file, "invoice.pdf", None).await?);
         for pending_polls in 0..10 {
             let outcome = client.task_outcome(&task).await?;
             if !matches!(outcome.status, UploadStatus::Pending { .. }) {
@@ -526,7 +532,7 @@ mod tests {
         let client = NgxInstanceClient::new(&server.uri(), "token").unwrap();
 
         let answer = client
-            .post_document(&file, "Rechnung März.pdf")
+            .post_document(&file, "Rechnung März.pdf", None)
             .await
             .unwrap();
 
@@ -631,13 +637,16 @@ mod tests {
             }
         };
         let first = wait(task_id(
-            &client.post_document(&file, "real.pdf").await.unwrap(),
+            &client.post_document(&file, "real.pdf", None).await.unwrap(),
         ))
         .await;
         assert_eq!(first.status, UploadStatus::Stored, "{first:?}");
         let stored = first.document_id.unwrap();
         let again = wait(task_id(
-            &client.post_document(&file, "real-again.pdf").await.unwrap(),
+            &client
+                .post_document(&file, "real-again.pdf", None)
+                .await
+                .unwrap(),
         ))
         .await;
         assert_eq!(again.status, UploadStatus::Duplicate, "{again:?}");
@@ -696,6 +705,7 @@ mod tests {
                     path: &first,
                     filename: "lookup.pdf",
                     sha256: "",
+                    tag: None,
                 })
                 .await
                 .unwrap(),

@@ -5,6 +5,7 @@
   import { _ } from "svelte-i18n";
   import type { WatchedFolder } from "../tauri/desktop-adapter";
   import Modal from "../ui/Modal.svelte";
+  import FolderTagField from "./FolderTagField.svelte";
   import type { WatchedFoldersController } from "./watched-folders-controller.svelte";
 
   let {
@@ -17,13 +18,30 @@
     /** The product name of the Instance, e.g. "Paperless-ngx". */
     instance: string;
   } = $props();
+
+  const busy = $derived(controller.savingPatterns || controller.savingTag);
 </script>
 
-<!-- The settings of one Watched Folder: its Exclusion Patterns. Each change is saved at once. -->
-<Modal size="md" busy={controller.savingPatterns} onCancel={() => controller.closeSettings()} testid="folder-settings-dialog">
+<!-- The settings of one Watched Folder: its tag and its Exclusion Patterns. Each change is saved on its own. -->
+<Modal size="md" {busy} onCancel={() => controller.closeSettings()} testid="folder-settings-dialog">
   {#snippet title()}{$_("folder_settings_title")}{/snippet}
   {#snippet subtitle()}<p class="mt-1 text-[0.8rem] break-all text-muted">{folder.path}</p>{/snippet}
-  <h3 class="mt-4 text-[0.83rem] font-semibold text-fg">{$_("exclusions_title")}</h3>
+  <form
+    class="mt-4"
+    onsubmit={(event) => {
+      event.preventDefault();
+      void controller.saveTag();
+    }}
+  >
+    <h3 class="mb-2 text-[0.83rem] font-semibold text-fg"><label for="folder-tag">{$_("folder_tag_label")}</label></h3>
+    <FolderTagField {controller} {instance}>
+      <button class="btn btn-secondary" type="submit" disabled={controller.savingTag || !controller.tagChanged}>
+        {#if controller.savingTag}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{/if}
+        {$_("folder_tag_save")}
+      </button>
+    </FolderTagField>
+  </form>
+  <h3 class="mt-5 text-[0.83rem] font-semibold text-fg">{$_("exclusions_title")}</h3>
   {#if folder.exclusionPatterns.length === 0}
     <p class="mt-1 text-[0.8rem] text-muted" data-testid="exclusions-none">{$_("exclusions_none")}</p>
   {:else}
@@ -91,7 +109,7 @@
     <button
       class="btn btn-secondary"
       type="button"
-      disabled={controller.savingPatterns}
+      disabled={busy}
       onclick={() => controller.closeSettings()}
     >
       {$_("folder_settings_close")}

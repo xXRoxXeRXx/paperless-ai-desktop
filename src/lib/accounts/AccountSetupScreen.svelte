@@ -119,6 +119,11 @@
                 {#each folders as folder (folder.id)}
                   <span class="mt-1.5 block text-[0.78rem] break-all text-fg">
                     {folder.path}
+                    {#if folder.tag}
+                      <span class="block font-sans text-muted">
+                        {$_("folder_tag_value", { values: { tag: folder.tag } })}
+                      </span>
+                    {/if}
                     {#if folder.exclusionPatterns.length > 0}
                       <span class="block font-sans text-muted">
                         {$_("setup_folders_exclusions", { values: { patterns: folder.exclusionPatterns.join(", ") } })}

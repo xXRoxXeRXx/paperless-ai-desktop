@@ -27,6 +27,7 @@ import type {
   StateCounts,
   SyncProgress,
   SyncStatus,
+  TagOutcome,
   WatchedFolder,
 } from "./desktop-adapter";
 
@@ -92,6 +93,8 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
     id: 1,
     path: "/home/anna/Documents/Paperless",
     exclusionPatterns: ["**/tmp/**"],
+    tag: "Paperless Desktop",
+    tagRefused: false,
     counts: { synchronized: 128, duplicate: 4, failed: 2, pending: 7 },
     available: true,
   },
@@ -99,6 +102,8 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
     id: 2,
     path: "/media/anna/USB-STICK/Scans",
     exclusionPatterns: [],
+    tag: null,
+    tagRefused: false,
     counts: { synchronized: 31, duplicate: 0, failed: 0, pending: 0 },
     available: false,
   },
@@ -571,8 +576,8 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return this.#current.listWatchedFolders();
   }
 
-  addWatchedFolder(path: string): Promise<AddFolderOutcome> {
-    return this.#current.addWatchedFolder(path);
+  addWatchedFolder(path: string, tag: string | null = null): Promise<AddFolderOutcome> {
+    return this.#current.addWatchedFolder(path, tag);
   }
 
   findSharedFolders(path: string): Promise<SharedFolder[]> {
@@ -597,6 +602,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   setExclusionPatterns(folderId: number, patterns: string[]): Promise<ExclusionOutcome> {
     return this.#current.setExclusionPatterns(folderId, patterns);
+  }
+
+  setFolderTag(folderId: number, tag: string | null): Promise<TagOutcome> {
+    return this.#current.setFolderTag(folderId, tag);
   }
 
   getSyncPaused(): Promise<boolean> {
@@ -681,6 +690,11 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   setFolderAvailable(id: number, available: boolean): void {
     this.#current.setFolderAvailable(id, available);
+  }
+
+  /** Test and demo hook: an upload from the folder went without its tag. */
+  refuseFolderTag(id: number): void {
+    this.#current.refuseFolderTag(id);
   }
 
   emitSyncProgress(progress: SyncProgress): void {

@@ -101,6 +101,10 @@ pub struct UploadResult {
     /// the task); the frontend translates it. Never part of an answer's JSON.
     #[serde(default, skip_serializing)]
     pub failure_code: Option<crate::failure::FailureCode>,
+    /// The file was uploaded without its tag, because the user may not view or create tags on the
+    /// Instance. Never part of an answer's JSON.
+    #[serde(default, skip_serializing)]
+    pub tag_refused: bool,
 }
 
 /// Which checksum an Instance keeps of a Document's original, for looking it up before an upload.

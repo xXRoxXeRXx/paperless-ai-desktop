@@ -350,7 +350,7 @@ impl InstanceClient for PaperlessAiInstance {
 
     async fn upload(&self, file: &UploadFile<'_>) -> Result<UploadResult, InstanceError> {
         self.api
-            .upload_document(file.path, file.filename, file.sha256)
+            .upload_document(file.path, file.filename, file.sha256, file.tag)
             .await
     }
 
@@ -910,6 +910,7 @@ mod tests {
             path: &path,
             filename: "scan.pdf",
             sha256: "sha-of-scan",
+            tag: Some("Scan"),
         };
 
         let first = instance.upload(&file).await.unwrap();
@@ -921,6 +922,7 @@ mod tests {
             Call::Upload {
                 filename: "scan.pdf".into(),
                 idempotency_key: "sha-of-scan".into(),
+                tag: Some("Scan".into()),
             }
         );
     }
@@ -1155,9 +1157,10 @@ mod tests {
             path: &Path,
             filename: &str,
             idempotency_key: &str,
+            tag: Option<&str>,
         ) -> Result<UploadResult, InstanceError> {
             self.inner
-                .upload_document(path, filename, idempotency_key)
+                .upload_document(path, filename, idempotency_key, tag)
                 .await
         }
         async fn upload_document_version(
