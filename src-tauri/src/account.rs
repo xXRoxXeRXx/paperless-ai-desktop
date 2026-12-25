@@ -10,7 +10,7 @@ use crate::db::accounts::Account;
 use crate::instance::ngx::{token, NgxServer, NgxUser};
 use crate::instance::{
     CertificateProblem, ConnectionSettings, InstanceError, InstanceKind, PaperlessAiClient,
-    PaperlessNgxClient, SessionUser, SignInResult,
+    PaperlessNgxClient, SessionUser, SignInResult, EXPIRED_SSO_CODE,
 };
 use serde::Serialize;
 use std::time::Duration;
@@ -152,6 +152,16 @@ pub enum SignInFailure {
     CertificateGone,
     /// The options stored for the Account cannot be read right now; nothing was sent.
     StoredOptionsUnavailable,
+    /// Single sign-on: the user cancelled in the browser.
+    SsoCancelled,
+    /// Single sign-on: the Instance does not let the user or this app sign in.
+    SsoRefused,
+    /// Single sign-on: the Instance cannot reach the identity provider.
+    SsoProviderUnreachable,
+    /// Single sign-on: the one-time code has expired or was used.
+    SsoExpired,
+    /// Single sign-on: the browser cannot be opened, or could not return to the app.
+    BrowserUnavailable,
     /// Anything else.
     Other,
 }
@@ -227,6 +237,11 @@ pub enum Credentials<'a> {
         ticket: &'a str,
         code: &'a str,
     },
+    /// The one-time code of a single sign-on ([`crate::single_sign_on`]).
+    SingleSignOn {
+        code: &'a str,
+        verifier: &'a str,
+    },
 }
 
 /// What a sign-in step ended with: the credentials the Instance accepted, not saved yet
@@ -252,6 +267,9 @@ pub async fn sign_in(
             client
                 .sign_in_ticket(ticket, code.trim(), &device_name)
                 .await
+        }
+        Credentials::SingleSignOn { code, verifier } => {
+            client.sign_in_sso(code, verifier, &device_name).await
         }
     };
     let step = match answer {
@@ -494,6 +512,9 @@ fn failure(error: InstanceError, code_step: bool) -> SignInOutcome {
         InstanceError::Unauthorized { .. } if error.code() == Some("ticket_expired") => {
             SignInFailure::TicketExpired
         }
+        InstanceError::Unauthorized { .. } if error.code() == Some(EXPIRED_SSO_CODE) => {
+            SignInFailure::SsoExpired
+        }
         InstanceError::Unauthorized { .. } if code_step => SignInFailure::WrongCode,
         InstanceError::Unauthorized { .. } => SignInFailure::WrongCredentials,
         InstanceError::Forbidden { .. } if error.code() == Some("password_login_disabled") => {
@@ -550,6 +571,40 @@ mod tests {
             assert_eq!(ngx_failure(refused.clone()), expected);
             assert_eq!(ngx_password_failure(refused), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn a_single_sign_on_code_works_once_and_with_its_verifier() {
+        let sso = |code, verifier| Credentials::SingleSignOn { code, verifier };
+        let expired = |outcome| {
+            matches!(
+                outcome,
+                Err(SignInOutcome::Failed {
+                    reason: SignInFailure::SsoExpired,
+                    ..
+                })
+            )
+        };
+        // Also while password sign-in is off.
+        let fake = FakeInstance::builtin()
+            .signed_out()
+            .with_password_login_disabled()
+            .with_sso_code("c-1", "v-1");
+        let account = sign_in(&fake, &URL.into(), "pc", sso("c-1", "v-1"))
+            .await
+            .unwrap();
+        assert_eq!(account.kind, InstanceKind::PaperlessAi);
+        assert_eq!(account.credential, "pai_fake_1");
+        assert!(expired(
+            sign_in(&fake, &URL.into(), "pc", sso("c-1", "v-1")).await
+        ));
+
+        let fake = FakeInstance::builtin()
+            .signed_out()
+            .with_sso_code("c-1", "v-1");
+        assert!(expired(
+            sign_in(&fake, &URL.into(), "pc", sso("c-1", "other")).await
+        ));
     }
 
     #[tokio::test]

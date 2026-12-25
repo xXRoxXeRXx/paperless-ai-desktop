@@ -15,7 +15,7 @@ const URL = "https://paperless.example.com";
 
 /** A checked Instance, as `ConnectController` reports it. */
 function checked(url: string, instanceKind: ConnectedInstance["instanceKind"] = "paperlessAi"): ConnectedInstance {
-  return { kind: "connected", url, instanceKind, encrypted: true, version: null };
+  return { kind: "connected", url, instanceKind, encrypted: true, version: null, passwordSignIn: true, singleSignOn: "notOffered" };
 }
 
 /** A controller for the checked Paperless-AI Instance at `URL`. */
@@ -588,5 +588,144 @@ describe("SignInController and the checked Instance", () => {
 
     expect(controller.busy).toBe(false);
     expect(signedIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("SignInController with single sign-on", () => {
+  const SSO_URL = "https://appsso.example.com";
+
+  function offered(passwordSignIn = true, url = SSO_URL): ConnectedInstance {
+    return { ...checked(url), passwordSignIn, singleSignOn: "offered" };
+  }
+
+  function waiting(fake = new FakeDesktopAdapter()) {
+    const context = setup(fake);
+    context.controller.setInstance(offered());
+    context.controller.deviceName = "pc";
+    const done = context.controller.signInWithBrowser();
+    return { ...context, done };
+  }
+
+  it("waits for the browser and signs in with what it brings", async () => {
+    const { fake, controller, signedIn, done } = waiting();
+    expect(controller.step).toBe("browser");
+    expect(controller.waitsForBrowser).toBe(true);
+    // Nothing may discard it from outside.
+    expect(controller.busy).toBe(true);
+
+    fake.returnFromBrowser();
+    await done;
+    expect(signedIn).toHaveBeenCalledOnce();
+    expect(fake.deviceNames).toEqual(["pc"]);
+    expect(controller.step).toBe("password");
+    expect(controller.busy).toBe(false);
+  });
+
+  it("signs in only where the app offers it", async () => {
+    const { fake, controller } = setup();
+    const wait = vi.spyOn(fake, "waitForSingleSignOn");
+    for (const singleSignOn of ["notOffered", "needsHttps"] as const) {
+      controller.setInstance({ ...checked(URL), passwordSignIn: false, singleSignOn });
+      expect(controller.ssoOnly).toBe(false);
+      await controller.signInWithBrowser();
+    }
+    expect(wait).not.toHaveBeenCalled();
+    controller.setInstance(offered(false));
+    expect(controller.ssoOnly).toBe(true);
+  });
+
+  it("stops waiting, and a later return changes nothing", async () => {
+    const { fake, controller, signedIn, done } = waiting();
+    controller.stopWaiting();
+    expect(controller.step).toBe("password");
+    expect(controller.busy).toBe(false);
+    fake.returnFromBrowser();
+    await done;
+    expect(signedIn).not.toHaveBeenCalled();
+    expect(controller.message).toBeNull();
+  });
+
+  it("stops waiting when the form starts afresh or the address changes", () => {
+    for (const leave of [
+      (controller: SignInController) => controller.reset(),
+      (controller: SignInController) => controller.setInstance(null),
+    ]) {
+      const { fake, controller } = waiting();
+      const stop = vi.spyOn(fake, "stopSingleSignOn");
+      leave(controller);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(controller.step).toBe("password");
+      expect(controller.busy).toBe(false);
+    }
+  });
+
+  it("cannot be stopped once the browser is back", async () => {
+    const { fake, controller, signedIn, done } = waiting();
+    const answer = fake.holdNext("finishSingleSignOn");
+    fake.returnFromBrowser();
+    await vi.waitFor(() => expect(controller.finishing).toBe(true));
+    controller.stopWaiting();
+    expect(controller.step).toBe("browser");
+    answer();
+    await done;
+    expect(signedIn).toHaveBeenCalledOnce();
+    expect(controller.finishing).toBe(false);
+  });
+
+  it("has a message for every way it can fail", async () => {
+    const message = "This account is disabled";
+    for (const [reason, text, expected] of [
+      ["ssoCancelled", null, { key: "signin_error_sso_cancelled" }],
+      ["ssoRefused", message, { key: "signin_error_sso_refused", values: { reason: message } }],
+      ["ssoRefused", null, { key: "signin_error_forbidden" }],
+      ["ssoProviderUnreachable", null, { key: "signin_error_sso_provider" }],
+      ["browserUnavailable", null, { key: "signin_error_sso_browser" }],
+    ] as const) {
+      const { fake, controller, done } = waiting();
+      await controller.load();
+      fake.returnFromBrowser({ kind: "failed", reason, message: text });
+      await done;
+      expect(controller.step).toBe("password");
+      expect(controller.busy).toBe(false);
+      expect(controller.message).toEqual(expected);
+      expect(controller.showsReturnAddress).toBe(reason === "ssoRefused");
+      expect(controller.offersApiKey).toBe(reason === "browserUnavailable");
+    }
+  });
+
+  it("says when the code has expired", async () => {
+    const { fake, controller } = setup();
+    controller.setInstance(offered(true, "https://appsso-late.example.com"));
+    const done = controller.signInWithBrowser();
+    fake.returnFromBrowser();
+    await done;
+    expect(controller.message).toEqual({ key: "signin_error_sso_expired" });
+    expect(controller.finishing).toBe(false);
+  });
+
+  it("opens the browser again and says when that fails", async () => {
+    const { fake, controller } = waiting();
+    await controller.openBrowserAgain();
+    expect(controller.message).toBeNull();
+    fake.failNext("openSingleSignOnAgain");
+    await controller.openBrowserAgain();
+    expect(controller.message).toEqual({ key: "signin_error_sso_browser" });
+    expect(controller.waitsForBrowser).toBe(true);
+  });
+
+  it("asks when another user signs in to the Account again", async () => {
+    const { fake, controller, signedIn } = setup();
+    controller.setInstance(offered());
+    controller.useApiKey();
+    controller.apiKey = "pai_demo_bob";
+    await controller.submit();
+    const bob = signedIn.mock.calls[0][0].account;
+
+    controller.reset(bob.id);
+    const done = controller.signInWithBrowser();
+    fake.returnFromBrowser();
+    await done;
+    expect(controller.otherUser).toEqual({ displayName: "Anna", existing: null });
+    expect(signedIn).toHaveBeenCalledOnce();
   });
 });

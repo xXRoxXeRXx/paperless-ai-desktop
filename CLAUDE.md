@@ -28,6 +28,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 **Paperless-AI Instance**
 - Minimum version: 4.9.0. `GET /api/session` → `archive.mode` is `builtin` (Built-in Archive, supported) or `paperless` (Companion Mode, refused).
 - `Idempotency-Key` protects uploads to the Built-in Archive.
+- Single sign-on for apps (from 4.10, `login.appSso`) returns to `io.github.xxroxxerxx.paperlessai:/oauth/callback`. Administrators enter this address, so it must never change (ADR-0011).
 
 **Paperless-ngx Instance** (details and what still needs verifying against a real server: §3 of the Paperless-ngx PRD)
 - Minimum version: 2.16 (API 9). Document Versions (`update_version/`) only from 3.0 (API 10). Request the API version in the `Accept` header (`version=9` or `10`); `X-Api-Version` / `X-Version` name the server's.

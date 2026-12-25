@@ -25,8 +25,9 @@
 use super::ngx::{NgxServer, NgxUser, MAX_API_VERSION, MIN_API_VERSION};
 use super::{
     ArchiveInfo, ArchiveMode, Capabilities, DocumentList, DocumentPage, DocumentRow,
-    InstanceClient, InstanceError, PaperlessAiClient, PaperlessNgxClient, SessionInfo, SessionUser,
-    SignInResult, UploadFile, UploadResult, UploadStatus, UploadTasks,
+    InstanceClient, InstanceError, LoginInfo, PaperlessAiClient, PaperlessNgxClient, SessionInfo,
+    SessionUser, SignInResult, UploadFile, UploadResult, UploadStatus, UploadTasks,
+    EXPIRED_SSO_CODE,
 };
 use async_trait::async_trait;
 use md5::Md5;
@@ -55,6 +56,7 @@ pub enum CallKind {
     GetSession,
     SignIn,
     SignInTicket,
+    SignInSso,
     SignOut,
     Upload,
     UploadVersion,
@@ -77,6 +79,9 @@ pub enum Call {
     },
     SignInTicket {
         ticket: String,
+        device_name: String,
+    },
+    SignInSso {
         device_name: String,
     },
     SignOut,
@@ -111,6 +116,7 @@ impl Call {
             Call::GetSession => CallKind::GetSession,
             Call::SignIn { .. } => CallKind::SignIn,
             Call::SignInTicket { .. } => CallKind::SignInTicket,
+            Call::SignInSso { .. } => CallKind::SignInSso,
             Call::SignOut => CallKind::SignOut,
             Call::Upload { .. } => CallKind::Upload,
             Call::UploadVersion { .. } => CallKind::UploadVersion,
@@ -202,6 +208,8 @@ struct State {
     office_documents: bool,
     user: SessionUser,
     two_factor_code: Option<String>,
+    /// The one-time code of a single sign-on and the verifier it belongs to.
+    sso_code: Option<(String, String)>,
     password_login_disabled: bool,
     /// The API Key in use is the global legacy key: valid, but `/api/session` names no user.
     legacy_api_key: bool,
@@ -261,6 +269,7 @@ impl FakeInstance {
                     display_name: Some("Anna".to_owned()),
                 },
                 two_factor_code: None,
+                sso_code: None,
                 password_login_disabled: false,
                 legacy_api_key: false,
                 api_key: Some("pai_fake_0".to_owned()),
@@ -354,6 +363,12 @@ impl FakeInstance {
 
     pub fn with_office_documents(mut self, enabled: bool) -> Self {
         self.state_mut().office_documents = enabled;
+        self
+    }
+
+    /// Apps can use single sign-on, and the browser has returned with `code`.
+    pub fn with_sso_code(mut self, code: &str, verifier: &str) -> Self {
+        self.state_mut().sso_code = Some((code.to_owned(), verifier.to_owned()));
         self
     }
 
@@ -880,6 +895,10 @@ impl PaperlessAiClient for FakeInstance {
                 mode: state.session_mode,
                 office_documents: state.office_documents,
             }),
+            login: LoginInfo {
+                password: !state.password_login_disabled,
+                app_sso: state.sso_code.is_some(),
+            },
         })
     }
 
@@ -947,6 +966,26 @@ impl PaperlessAiClient for FakeInstance {
         }
         state.tickets.remove(position);
         Ok(state.issue_token())
+    }
+
+    async fn sign_in_sso(
+        &self,
+        code: &str,
+        verifier: &str,
+        device_name: &str,
+    ) -> Result<SignInResult, InstanceError> {
+        let mut state = self.begin(Call::SignInSso {
+            device_name: device_name.to_owned(),
+        })?;
+        state.require_paperless_ai()?;
+        // Used up also by a wrong verifier.
+        match state.sso_code.take_if(|(known, _)| known == code) {
+            Some((_, expected)) if expected == verifier => Ok(state.issue_token()),
+            _ => Err(InstanceError::Unauthorized {
+                code: Some(EXPIRED_SSO_CODE.to_owned()),
+                message: Some("The sign-in has expired or was already used".to_owned()),
+            }),
+        }
     }
 
     async fn upload_document(

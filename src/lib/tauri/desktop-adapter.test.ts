@@ -85,16 +85,28 @@ describe("FakeDesktopAdapter", () => {
     expect(demoNgxServer("https://paperless.example")).toBeNull();
   });
 
+  it("has demo addresses for single sign-on", () => {
+    const ways = (url: string) => {
+      const check = demoCheck(url);
+      return check.kind === "connected" ? [check.passwordSignIn, check.singleSignOn] : null;
+    };
+    expect(ways("https://sso.example.com")).toEqual([false, "notOffered"]);
+    expect(ways("https://appsso.example.com")).toEqual([true, "offered"]);
+    expect(ways("https://ssoonly.example.com")).toEqual([false, "offered"]);
+    expect(ways("http://appsso.local")).toEqual([true, "needsHttps"]);
+    expect(ways("http://192.168.1.5:3000")).toEqual([true, "offered"]);
+  });
+
   it("has a demo answer for every outcome", () => {
     expect(demoCheck("https://paperless.example.com")).toEqual({
-      kind: "connected", url: "https://paperless.example.com", instanceKind: "paperlessAi", encrypted: true, version: "4.9.0",
+      kind: "connected", url: "https://paperless.example.com", instanceKind: "paperlessAi", encrypted: true, version: "4.9.0", passwordSignIn: true, singleSignOn: "notOffered",
     });
     expect(demoCheck("http://192.168.1.5:3000")).toMatchObject({ kind: "connected", encrypted: false });
     expect(demoCheck("http://100.101.102.103:3000")).toMatchObject({ kind: "connected", encrypted: false });
     expect(demoCheck("http://100.128.0.0")).toEqual({ kind: "httpRefused" });
     for (const host of ["ngx2.example", "ngx3.example", "ngxold.example"]) {
       expect(demoCheck(`https://${host}`)).toEqual({
-        kind: "connected", url: `https://${host}`, instanceKind: "paperlessNgx", encrypted: true, version: null,
+        kind: "connected", url: `https://${host}`, instanceKind: "paperlessNgx", encrypted: true, version: null, passwordSignIn: true, singleSignOn: "notOffered",
       });
     }
     expect(demoCheck("http://ngx.local:8000")).toMatchObject({ instanceKind: "paperlessNgx", encrypted: false });
@@ -582,6 +594,22 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("sign_in_with_code", {
       url: "https://x", ticket: "t-1", code: "123456", deviceName: "pc",
     });
+  });
+
+  it("signs in with single sign-on through its commands", async () => {
+    const adapter = new TauriDesktopAdapter();
+    tauri.invoke.mockResolvedValue({ kind: "returned" });
+    const request = { url: "https://x", accountId: 2, deviceName: "pc" };
+    await expect(adapter.waitForSingleSignOn(request)).resolves.toEqual({ kind: "returned" });
+    expect(tauri.invoke).toHaveBeenLastCalledWith("wait_for_single_sign_on", request);
+    await adapter.finishSingleSignOn();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("finish_single_sign_on");
+    await adapter.openSingleSignOnAgain();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("open_single_sign_on_again");
+    await adapter.stopSingleSignOn();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("stop_single_sign_on");
+    await adapter.getSingleSignOnAddress();
+    expect(tauri.invoke).toHaveBeenLastCalledWith("get_single_sign_on_address");
   });
 
   it("signs in with an API key through the sign_in_with_api_key command", async () => {

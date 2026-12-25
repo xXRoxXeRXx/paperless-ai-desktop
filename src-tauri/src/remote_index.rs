@@ -1149,6 +1149,15 @@ mod tests {
         ) -> Result<crate::instance::SignInResult, InstanceError> {
             self.inner.sign_in_ticket(ticket, code, device_name).await
         }
+        async fn sign_in_sso(
+            &self,
+            code: &str,
+            verifier: &str,
+            device_name: &str,
+        ) -> Result<crate::instance::SignInResult, InstanceError> {
+            self.inner.sign_in_sso(code, verifier, device_name).await
+        }
+
         async fn sign_out(&self) -> Result<(), InstanceError> {
             self.inner.sign_out().await
         }

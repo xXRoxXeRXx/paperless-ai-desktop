@@ -9,6 +9,7 @@ import type {
   ApiKeySignIn,
   ApiTokenSignIn,
   AvailableUpdate,
+  BrowserAnswer,
   CertificateInfo,
   CertificateProblem,
   CodeSignIn,
@@ -29,6 +30,7 @@ import type {
   SignInFailure,
   SignInOutcome,
   SignInTarget,
+  SingleSignOnRequest,
   StateCounts,
   StoredOptions,
   SyncProgress,
@@ -237,6 +239,11 @@ const APP_METHODS: Record<AppMethod, true> = {
   signInWithApiKey: true,
   signInWithApiToken: true,
   signInWithNgxPassword: true,
+  waitForSingleSignOn: true,
+  openSingleSignOnAgain: true,
+  stopSingleSignOn: true,
+  finishSingleSignOn: true,
+  getSingleSignOnAddress: true,
   acceptOtherUser: true,
   declineOtherUser: true,
   onOtherUserDeclined: true,
@@ -271,7 +278,7 @@ export interface FakeDesktopState {
   apiTokens: Record<string, { id: number; displayName: string }>;
   /**
    * Whether the Instance refuses password sign-in. In the browser, an address whose host contains
-   * `sso` behaves like this as well.
+   * `sso` but not `appsso` behaves like this as well.
    */
   passwordLoginDisabled: boolean;
   /** Fixed answers of `checkInstance`, by normalised address. Other addresses follow `demoCheck`. */
@@ -302,6 +309,8 @@ export interface FakeDesktopState {
   pickedFolder: string | null;
   /** What the dialog for a Client Certificate answers. */
   pickedCertificateFile: string | null;
+  /** After how long the browser returns from a single sign-on; `null`: only by `returnFromBrowser`. */
+  browserReturnMs: number | null;
   /** Simulated time a backend call takes, so `npm run dev` shows loading states. */
   latencyMs: number;
 }
@@ -393,6 +402,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       fileManagerFailure: null,
       pickedFolder: DEMO_PICKED_FOLDER,
       pickedCertificateFile: DEMO_CERTIFICATE_FILE,
+      browserReturnMs: null,
       latencyMs: 0,
       ...initial,
     };
@@ -805,7 +815,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     const refused = this.#refusedOnTheWay(request);
     if (refused) return refused;
     this.deviceNames.push(deviceName);
-    if (this.state.passwordLoginDisabled || hostOf(url).includes("sso")) {
+    if (this.state.passwordLoginDisabled || withoutPassword(hostOf(url))) {
       return { kind: "failed", reason: "passwordLoginDisabled", message: PASSWORD_LOGIN_DISABLED_MESSAGE };
     }
     const user = this.state.users.find((candidate) => candidate.username === username.trim());
@@ -887,6 +897,58 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       entry.state.archiveMode = null;
       entry.state.instanceVersion = server.version;
     });
+  }
+
+  /** The single sign-on that waits for the browser, and the one it returned from. */
+  #waitingSso: { request: SingleSignOnRequest; answer: (answer: BrowserAnswer) => void } | null = null;
+  #returnedSso: SingleSignOnRequest | null = null;
+
+  async waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer> {
+    this.returnFromBrowser({ kind: "stopped" });
+    this.#returnedSso = null;
+    const waiting = new Promise<BrowserAnswer>((answer) => (this.#waitingSso = { request, answer }));
+    const current = this.#waitingSso;
+    const answer = demoBrowserAnswer(hostOf(request.url));
+    if (this.state.browserReturnMs !== null && answer) {
+      setTimeout(() => {
+        if (this.#waitingSso === current) this.returnFromBrowser(answer);
+      }, this.state.browserReturnMs);
+    }
+    return waiting;
+  }
+
+  /** Test and demo hook: the browser returns to the app. Without a waiting sign-in it does nothing. */
+  returnFromBrowser(answer: BrowserAnswer = { kind: "returned" }): void {
+    const waiting = this.#waitingSso;
+    if (!waiting) return;
+    this.#waitingSso = null;
+    if (answer.kind === "returned") this.#returnedSso = waiting.request;
+    waiting.answer(answer);
+  }
+
+  async openSingleSignOnAgain(): Promise<boolean> {
+    return this.#waitingSso !== null;
+  }
+
+  async stopSingleSignOn(): Promise<void> {
+    this.returnFromBrowser({ kind: "stopped" });
+    this.#returnedSso = null;
+  }
+
+  async finishSingleSignOn(): Promise<SignInOutcome> {
+    const request = this.#returnedSso;
+    this.#returnedSso = null;
+    await this.delay();
+    if (!request || hostOf(request.url).includes("late")) {
+      return { kind: "failed", reason: "ssoExpired", message: null };
+    }
+    this.deviceNames.push(request.deviceName);
+    const refused = this.#refusedOnTheWay(request);
+    return refused ?? this.signedIn(request, this.state.users[0]);
+  }
+
+  async getSingleSignOnAddress(): Promise<string> {
+    return "io.github.xxroxxerxx.paperlessai:/oauth/callback";
   }
 
   async acceptOtherUser(): Promise<SignInOutcome> {
@@ -1160,11 +1222,46 @@ export function demoCheck(url: string): InstanceCheck {
   }
   const encrypted = parsed.protocol === "https:";
   if (!encrypted && !looksLocal(host)) return { kind: "httpRefused" };
-  if (demoNgxServer(url)) return { kind: "connected", url, instanceKind: "paperlessNgx", encrypted, version: null };
+  if (demoNgxServer(url)) {
+    return {
+      kind: "connected",
+      url,
+      instanceKind: "paperlessNgx",
+      encrypted,
+      version: null,
+      passwordSignIn: true,
+      singleSignOn: "notOffered",
+    };
+  }
   if (host.includes("badhost")) return { kind: "hostNotAllowed", host };
   if (host.includes("old")) return { kind: "versionTooOld", found: "4.8.2" };
   if (host.includes("setup")) return { kind: "archiveNotSetUp" };
-  return { kind: "connected", url, instanceKind: "paperlessAi", encrypted, version: "4.9.0" };
+  const isIp = /^[\d.]+$/.test(host) || host.startsWith("[");
+  const sso = host.includes("appsso") || host.includes("ssoonly") || isIp;
+  return {
+    kind: "connected",
+    url,
+    instanceKind: "paperlessAi",
+    encrypted,
+    version: sso ? "4.12.0" : "4.9.0",
+    passwordSignIn: !withoutPassword(host),
+    singleSignOn: !sso ? "notOffered" : encrypted || isIp ? "offered" : "needsHttps",
+  };
+}
+
+/** A demo Paperless-AI without password sign-in. */
+function withoutPassword(host: string): boolean {
+  return host.includes("sso") && !host.includes("appsso");
+}
+
+/** How the browser returns from the single sign-on of a demo address; `null`: it does not. */
+function demoBrowserAnswer(host: string): BrowserAnswer | null {
+  if (host.includes("notallowed")) return null;
+  if (host.includes("cancelled")) return { kind: "failed", reason: "ssoCancelled", message: null };
+  if (host.includes("denied")) return { kind: "failed", reason: "ssoRefused", message: "This account is disabled" };
+  if (host.includes("provider")) return { kind: "failed", reason: "ssoProviderUnreachable", message: null };
+  if (host.includes("nobrowser")) return { kind: "failed", reason: "browserUnavailable", message: null };
+  return { kind: "returned" };
 }
 
 function hostOf(url: string): string {

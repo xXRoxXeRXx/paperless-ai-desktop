@@ -31,8 +31,8 @@ pub use http::HttpInstanceClient;
 pub use kind::InstanceKind;
 pub use ngx::NgxInstanceClient;
 pub use types::{
-    ArchiveInfo, ArchiveMode, Capabilities, ChecksumKind, DocumentPage, DocumentRow, SessionInfo,
-    SessionUser, SignInResult, UploadResult, UploadStatus,
+    ArchiveInfo, ArchiveMode, Capabilities, ChecksumKind, DocumentPage, DocumentRow, LoginInfo,
+    SessionInfo, SessionUser, SignInResult, SingleSignOnOffer, UploadResult, UploadStatus,
 };
 
 use async_trait::async_trait;
@@ -40,6 +40,9 @@ use std::path::Path;
 
 /// The comment every Document Version uploaded by this client carries.
 pub const VERSION_COMMENT: &str = "Updated by Paperless-AI Desktop";
+
+/// The Instance's error code for a one-time code of a single sign-on that expired or was used.
+pub const EXPIRED_SSO_CODE: &str = "invalid_code";
 
 /// The Local File an upload sends: where it is, the name it is sent as, and the SHA-256 of the
 /// content that was hashed before the upload. What a client does with the hash is its own
@@ -149,6 +152,16 @@ pub trait PaperlessAiClient: DocumentList {
         &self,
         ticket: &str,
         code: &str,
+        device_name: &str,
+    ) -> Result<SignInResult, InstanceError>;
+
+    /// `POST /api/auth/token` with the one-time code of a single sign-on and the PKCE `verifier` it
+    /// belongs to (from 4.10). A code that expired or was used is [`InstanceError::Unauthorized`] with
+    /// the code [`EXPIRED_SSO_CODE`].
+    async fn sign_in_sso(
+        &self,
+        code: &str,
+        verifier: &str,
         device_name: &str,
     ) -> Result<SignInResult, InstanceError>;
 

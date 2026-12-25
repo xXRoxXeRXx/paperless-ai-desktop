@@ -16,7 +16,9 @@ use super::options::{EnteredOptions, InvalidOptions};
 use super::proxy_headers::{HeaderProblem, InvalidProxyHeader};
 use super::{
     ArchiveMode, HttpInstanceClient, InstanceError, InstanceKind, PaperlessAiClient, SessionInfo,
+    SingleSignOnOffer,
 };
+use crate::single_sign_on;
 use serde::Serialize;
 
 /// The outcome of checking an address, one per message on the connect screen.
@@ -37,6 +39,10 @@ pub enum InstanceCheck {
         encrypted: bool,
         /// The Paperless-AI version; `None` for Paperless-ngx, which names it only after sign-in.
         version: Option<String>,
+        /// Users can sign in with username and password.
+        password_sign_in: bool,
+        /// Whether the app offers single sign-on.
+        single_sign_on: SingleSignOnOffer,
     },
     /// Paperless-AI in Companion Mode: the user connects to its Paperless-ngx instead.
     CompanionMode,
@@ -115,13 +121,20 @@ pub fn session_outcome(
         Ok(SessionInfo {
             archive: Some(archive),
             version,
+            login,
             ..
         }) => match archive.mode {
             ArchiveMode::Builtin => InstanceCheck::Connected {
+                single_sign_on: if login.app_sso {
+                    single_sign_on::offer(&url, encrypted)
+                } else {
+                    SingleSignOnOffer::NotOffered
+                },
                 url,
                 instance_kind: InstanceKind::PaperlessAi,
                 encrypted,
                 version: Some(version),
+                password_sign_in: login.password,
             },
             ArchiveMode::Paperless => InstanceCheck::CompanionMode,
         },
@@ -143,6 +156,8 @@ pub fn ngx_outcome(url: String, encrypted: bool, probe: NgxProbe) -> InstanceChe
             instance_kind: InstanceKind::PaperlessNgx,
             encrypted,
             version: None,
+            password_sign_in: true,
+            single_sign_on: SingleSignOnOffer::NotOffered,
         },
         NgxProbe::HostNotAllowed { host } => InstanceCheck::HostNotAllowed { host },
         NgxProbe::ProxyAnswers => InstanceCheck::ProxyAnswers,
@@ -155,7 +170,7 @@ pub fn ngx_outcome(url: String, encrypted: bool, probe: NgxProbe) -> InstanceChe
 mod tests {
     use super::*;
     use crate::instance::proxy_headers::EnteredHeader;
-    use crate::instance::FakeInstance;
+    use crate::instance::{FakeInstance, LoginInfo};
     use serde_json::json;
     use wiremock::matchers::{any, header, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -267,7 +282,9 @@ mod tests {
                 url: "https://x".into(),
                 instance_kind: InstanceKind::PaperlessAi,
                 encrypted: true,
-                version: Some("4.9.0".into())
+                version: Some("4.9.0".into()),
+                password_sign_in: true,
+                single_sign_on: SingleSignOnOffer::NotOffered,
             }
         );
         assert_eq!(
@@ -284,6 +301,37 @@ mod tests {
     }
 
     #[test]
+    fn the_session_says_how_users_sign_in() {
+        let outcome = |url: &str, login: serde_json::Value| {
+            let mut answer = json!({ "version": "4.12.0", "archive": { "mode": "builtin" } });
+            if !login.is_null() {
+                answer["login"] = login;
+            }
+            let session = serde_json::from_value(answer).unwrap();
+            match session_outcome(url.into(), url.starts_with("https"), Ok(session)) {
+                InstanceCheck::Connected {
+                    password_sign_in,
+                    single_sign_on,
+                    ..
+                } => (password_sign_in, single_sign_on),
+                other => panic!("{other:?}"),
+            }
+        };
+        use SingleSignOnOffer::{NeedsHttps, NotOffered, Offered};
+        let (https, name) = ("https://docs.example", "http://nas.local:3000");
+        assert_eq!(outcome(https, json!(null)), (true, NotOffered));
+        // 4.9 does not know `appSso`.
+        let old = json!({ "password": false, "sso": "Company" });
+        assert_eq!(outcome(https, old), (false, NotOffered));
+        let both = json!({ "password": true, "sso": "Company", "appSso": true });
+        assert_eq!(outcome(https, both.clone()), (true, Offered));
+        assert_eq!(outcome(name, both.clone()), (true, NeedsHttps));
+        assert_eq!(outcome("http://192.168.1.5:3000", both), (true, Offered));
+        let only = json!({ "password": false, "sso": "Company", "appSso": true });
+        assert_eq!(outcome(https, only), (false, Offered));
+    }
+
+    #[test]
     fn outcome_for_every_probe() {
         assert_eq!(
             ngx_outcome("http://nas".into(), false, NgxProbe::PaperlessNgx),
@@ -291,7 +339,9 @@ mod tests {
                 url: "http://nas".into(),
                 instance_kind: InstanceKind::PaperlessNgx,
                 encrypted: false,
-                version: None
+                version: None,
+                password_sign_in: true,
+                single_sign_on: SingleSignOnOffer::NotOffered,
             }
         );
         assert_eq!(
@@ -314,6 +364,7 @@ mod tests {
             version: "4.9.0".into(),
             user: None,
             archive: None,
+            login: LoginInfo::default(),
         };
         assert_eq!(
             session_outcome("u".into(), true, Ok(not_set_up)),
@@ -351,20 +402,24 @@ mod tests {
             instance_kind: InstanceKind::PaperlessAi,
             encrypted: false,
             version: Some("4.9.0".into()),
+            password_sign_in: true,
+            single_sign_on: SingleSignOnOffer::NotOffered,
         };
         assert_eq!(
             serde_json::to_value(connected).unwrap(),
-            json!({ "kind": "connected", "url": "https://x", "instanceKind": "paperlessAi", "encrypted": false, "version": "4.9.0" })
+            json!({ "kind": "connected", "url": "https://x", "instanceKind": "paperlessAi", "encrypted": false, "version": "4.9.0", "passwordSignIn": true, "singleSignOn": "notOffered" })
         );
         let ngx = InstanceCheck::Connected {
             url: "https://x".into(),
             instance_kind: InstanceKind::PaperlessNgx,
             encrypted: true,
             version: None,
+            password_sign_in: true,
+            single_sign_on: SingleSignOnOffer::NotOffered,
         };
         assert_eq!(
             serde_json::to_value(ngx).unwrap(),
-            json!({ "kind": "connected", "url": "https://x", "instanceKind": "paperlessNgx", "encrypted": true, "version": null })
+            json!({ "kind": "connected", "url": "https://x", "instanceKind": "paperlessNgx", "encrypted": true, "version": null, "passwordSignIn": true, "singleSignOn": "notOffered" })
         );
         assert_eq!(
             serde_json::to_value(InstanceCheck::CompanionMode).unwrap(),
@@ -417,7 +472,9 @@ mod tests {
                 url: server.uri(),
                 instance_kind: InstanceKind::PaperlessAi,
                 encrypted: false,
-                version: Some("4.9.3".into())
+                version: Some("4.9.3".into()),
+                password_sign_in: true,
+                single_sign_on: SingleSignOnOffer::NotOffered,
             }
         );
     }
@@ -469,7 +526,9 @@ mod tests {
                 url: server.uri(),
                 instance_kind: InstanceKind::PaperlessNgx,
                 encrypted: false,
-                version: None
+                version: None,
+                password_sign_in: true,
+                single_sign_on: SingleSignOnOffer::NotOffered,
             }
         );
     }

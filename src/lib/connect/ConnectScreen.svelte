@@ -10,6 +10,7 @@
   import AdvancedSignInOptions from "./AdvancedSignInOptions.svelte";
   import type { ConnectController } from "./connect-controller.svelte";
   import OtherUserDialog from "./OtherUserDialog.svelte";
+  import ReturnAddressHint from "./ReturnAddressHint.svelte";
   import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
 
   let {
@@ -29,6 +30,7 @@
   let codeInput = $state<HTMLInputElement | null>(null);
   let apiKeyInput = $state<HTMLInputElement | null>(null);
   let apiTokenInput = $state<HTMLInputElement | null>(null);
+  let ssoButton = $state<HTMLButtonElement | null>(null);
   let optionsOpen = $state(false);
 
   /** The Account the user signs in to again; its address cannot be changed. */
@@ -52,6 +54,8 @@
         return "signin_api_key_heading";
       case "apiToken":
         return "signin_api_token_heading";
+      case "browser":
+        return "signin_sso_heading";
     }
   });
 
@@ -70,6 +74,8 @@
       if (step === "code") codeInput?.focus();
       else if (step === "apiKey") apiKeyInput?.focus();
       else if (step === "apiToken") apiTokenInput?.focus();
+      else if (step === "browser") return;
+      else if (signIn.ssoOnly) ssoButton?.focus();
       else if (signIn.username === "") usernameInput?.focus();
       else passwordInput?.focus();
     });
@@ -131,7 +137,7 @@
       <h1 class="text-[26px] leading-tight font-semibold tracking-[-0.03em] text-fg" id="connect-title">{$_(title)}</h1>
       {#if !controller.atSignIn}
         <p class="mt-2 text-[15px] text-muted">{$_("connect_intro")}</p>
-      {:else if account && signIn.step !== "code"}
+      {:else if account && signIn.step !== "code" && signIn.step !== "browser"}
         <p class="mt-2 text-[15px] break-words text-muted">
           {$_("connect_again_hint", { values: { name: account.name, user: account.displayName } })}
         </p>
@@ -241,7 +247,13 @@
                 bind:value={signIn.apiToken}
               />
             </div>
-          {:else if signIn.step === "password"}
+          {:else if signIn.step === "browser"}
+            <p class="text-[0.9rem] leading-relaxed text-muted">{$_("signin_sso_hint")}</p>
+            <p class="flex items-center gap-2 text-sm text-fg" role="status">
+              <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+              {$_(signIn.finishing ? "signin_signing_in" : "signin_sso_waiting")}
+            </p>
+          {:else if signIn.step === "password" && !signIn.ssoOnly}
             <div>
               <label class="label" for="username">{$_("signin_username")}</label>
               <input id="username" class="input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" bind:this={usernameInput} bind:value={signIn.username} />
@@ -274,7 +286,7 @@
                 bind:value={signIn.apiKey}
               />
             </div>
-          {:else}
+          {:else if signIn.step === "code"}
             <p class="mb-4 text-[0.9rem] text-muted">{$_("signin_code_hint")}</p>
             <div>
               <label class="label" for="two-factor-code">{$_("signin_code")}</label>
@@ -312,15 +324,44 @@
             {/if}
           </div>
 
-          {#if signIn.step === "password"}
-            <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
-              {#if signIn.busy}
-                <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
-                {$_("signin_signing_in")}
-              {:else}
-                {$_("signin_submit")}
+          {#if signIn.step === "browser"}
+            <div class="flex gap-2">
+              <button class="btn btn-secondary" type="button" disabled={signIn.finishing} onclick={() => signIn.stopWaiting()}>{$_("connect_cancel")}</button>
+              <button class="btn btn-secondary flex-1" type="button" disabled={signIn.finishing} onclick={() => void signIn.openBrowserAgain()}>
+                {$_("signin_sso_open_again")}
+              </button>
+            </div>
+          {:else if signIn.step === "password"}
+            {#if !signIn.ssoOnly}
+              <button class="btn btn-primary w-full" type="submit" disabled={!signIn.canSubmit}>
+                {#if signIn.busy}
+                  <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                  {$_("signin_signing_in")}
+                {:else}
+                  {$_("signin_submit")}
+                {/if}
+              </button>
+            {/if}
+            {#if signIn.singleSignOn === "offered"}
+              {#if !signIn.ssoOnly}
+                <div class="flex items-center gap-3 text-[13px] text-muted">
+                  <span class="h-px flex-1 bg-border"></span>
+                  {$_("signin_or")}
+                  <span class="h-px flex-1 bg-border"></span>
+                </div>
               {/if}
-            </button>
+              <button
+                class="btn w-full {signIn.ssoOnly ? 'btn-primary' : 'btn-secondary'}"
+                type="button"
+                disabled={signIn.busy}
+                bind:this={ssoButton}
+                onclick={() => void signIn.signInWithBrowser()}
+              >
+                {$_("signin_sso")}
+              </button>
+            {:else if signIn.singleSignOn === "needsHttps"}
+              <p class="hint" data-testid="sso-needs-https">{$_("signin_sso_needs_https")}</p>
+            {/if}
             <div>
               <button
                 class="link-button flex items-center gap-1"
@@ -383,11 +424,15 @@
               </button>
             </div>
           {/if}
+          {#if signIn.showsReturnAddress}
+            <ReturnAddressHint address={signIn.returnAddress} />
+          {/if}
         </fieldset>
       </form>
     {/if}
 
-    {#if onCancel}
+    <!-- The browser step has its own Cancel. -->
+    {#if onCancel && signIn.step !== "browser"}
       <p class="mt-4 text-center">
         <button class="link-button" type="button" disabled={signIn.busy} onclick={onCancel} data-testid="connect-cancel">
           {$_("connect_cancel")}

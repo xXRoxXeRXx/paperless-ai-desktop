@@ -43,6 +43,38 @@ pub struct SessionInfo {
     pub user: Option<SessionUser>,
     /// `None` while the archive of the Instance is not set up.
     pub archive: Option<ArchiveInfo>,
+    #[serde(default)]
+    pub login: LoginInfo,
+}
+
+/// How the Instance lets users sign in, from `GET /api/session` → `login`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoginInfo {
+    /// With username and password.
+    pub password: bool,
+    /// Apps can use single sign-on: from 4.10, once an administrator has allowed an address.
+    pub app_sso: bool,
+}
+
+impl Default for LoginInfo {
+    fn default() -> Self {
+        LoginInfo {
+            password: true,
+            app_sso: false,
+        }
+    }
+}
+
+/// Whether the app offers single sign-on for an Instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SingleSignOnOffer {
+    /// The Instance does not offer it to apps.
+    NotOffered,
+    /// The Instance offers it, but the address is a name without encryption.
+    NeedsHttps,
+    Offered,
 }
 
 /// The answer of `POST /api/auth/token`.
