@@ -128,7 +128,7 @@ describe("FakeDesktopAdapter Watched Folders", () => {
     const added = await fake.addWatchedFolder("/home/anna/Scans/");
     expect(added).toEqual({
       kind: "added",
-      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], tag: null, tagRefused: false, counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 }, available: true },
+      folder: { id: 1, path: "/home/anna/Scans", exclusionPatterns: [], tag: null, tagRefused: false, available: true },
     });
     await expect(fake.addWatchedFolder("/home/anna/Scans")).resolves.toMatchObject({
       refusal: { kind: "alreadyWatched" },
@@ -493,7 +493,7 @@ describe("TauriDesktopAdapter", () => {
 
   it("manages Watched Folders through their commands", async () => {
     const adapter = new TauriDesktopAdapter().forAccount(4);
-    const folder = { id: 3, path: "/scans", exclusionPatterns: [], tag: null, tagRefused: false, counts: { pending: 1, synchronized: 0, duplicate: 0, failed: 0 }, available: true };
+    const folder = { id: 3, path: "/scans", exclusionPatterns: [], tag: null, tagRefused: false, available: true };
     tauri.invoke.mockResolvedValue([folder]);
     await expect(adapter.listWatchedFolders()).resolves.toEqual([folder]);
     expect(tauri.invoke).toHaveBeenCalledWith("list_watched_folders", { accountId: 4 });

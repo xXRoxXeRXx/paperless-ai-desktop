@@ -19,7 +19,6 @@ const paperless: WatchedFolder = {
   exclusionPatterns: [],
   tag: null,
   tagRefused: false,
-  counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
   available: true,
 };
 
@@ -35,7 +34,7 @@ async function addPicked(controller: WatchedFoldersController): Promise<void> {
 }
 
 describe("WatchedFoldersController", () => {
-  it("loads the folders with their counts", async () => {
+  it("loads the folders", async () => {
     const { controller } = setup();
     expect(controller.loaded).toBe(false);
     await controller.load();
@@ -67,7 +66,6 @@ describe("WatchedFoldersController", () => {
     expect(controller.addCandidate).toBeNull();
     expect(controller.folders[1].tag).toBe(DEFAULT_FOLDER_TAG);
     expect(controller.folders.map((folder) => folder.path)).toEqual([paperless.path, DEMO_PICKED_FOLDER]);
-    expect(controller.folders[1].counts).toEqual({ pending: 0, synchronized: 0, duplicate: 0, failed: 0 });
     expect(controller.adding).toBe(false);
     expect(controller.problem).toBeNull();
   });
@@ -368,7 +366,7 @@ describe("WatchedFoldersController", () => {
       expect(controller.patternDraft).toBe("tmp");
     });
 
-    it("is free for the next pattern while the counts reload", async () => {
+    it("is free for the next pattern while the list reloads", async () => {
       const { fake, controller } = setup();
       await controller.load();
       controller.openSettings(1);
@@ -389,14 +387,14 @@ describe("WatchedFoldersController", () => {
       expect(controller.folders[0].exclusionPatterns).toEqual(["tmp", "*.draft.pdf"]);
     });
 
-    it("reloads the counts after saving", async () => {
+    it("reloads the list after saving", async () => {
       const { fake, controller } = setup();
       await controller.load();
       controller.openSettings(1);
-      fake.setFolderCounts(paperless.id, { ...paperless.counts, pending: 0 });
+      fake.setFolderAvailable(paperless.id, false);
       controller.patternDraft = "tmp";
       await controller.addPattern();
-      expect(controller.folders[0].counts.pending).toBe(0);
+      expect(controller.folders[0].available).toBe(false);
     });
   });
 

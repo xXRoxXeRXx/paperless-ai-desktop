@@ -435,10 +435,6 @@ mod tests {
         assert_eq!(names, ["a.pdf", "b.PDF", "first.pdf"]);
         assert_eq!(rows[0].sent_from, Some(fixture.path("Downloads")));
         assert_eq!(rows[0].watched_folder_id, None);
-        // The counts of the Watched Folders stay those of their Local Files.
-        let counts = local_files::counts_by_folder(&fixture.pool).await.unwrap();
-        assert_eq!(counts.len(), 1);
-        assert_eq!(counts[&folder].pending, 1);
     }
 
     #[tokio::test]

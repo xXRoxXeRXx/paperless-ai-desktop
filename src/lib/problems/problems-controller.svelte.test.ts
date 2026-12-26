@@ -24,18 +24,15 @@ describe("ProblemsController", () => {
     ]);
   });
 
-  it("retries one file and tells the caller", async () => {
+  it("retries one file", async () => {
     const fake = demo();
-    const onRetried = vi.fn();
-    const controller = new ProblemsController(fake, onRetried);
+    const controller = new ProblemsController(fake);
     await controller.load();
 
     await controller.retry(101);
 
     expect(controller.items.map((item) => item.id)).toEqual([102]);
     expect((await fake.listFailedSynchronizations()).map((item) => item.id)).toEqual([102]);
-    expect((await fake.listWatchedFolders())[0].counts).toMatchObject({ failed: 1, pending: 8 });
-    expect(onRetried).toHaveBeenCalledOnce();
     expect(controller.retrying).toEqual([]);
   });
 
@@ -74,15 +71,13 @@ describe("ProblemsController", () => {
   it("keeps the list and reports when retrying fails", async () => {
     const fake = demo();
     fake.failAlways("retryFailedSynchronizations", new Error("db locked"));
-    const onRetried = vi.fn();
-    const controller = new ProblemsController(fake, onRetried);
+    const controller = new ProblemsController(fake);
     await controller.load();
 
     await controller.retry(101);
 
     expect(controller.error).toEqual({ kind: "retryFailed" });
     expect(controller.items).toHaveLength(2);
-    expect(onRetried).not.toHaveBeenCalled();
   });
 
   it("reveals a file and reports a missing one", async () => {

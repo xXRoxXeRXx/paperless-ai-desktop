@@ -73,12 +73,8 @@ describe("FakeDesktopAdapter scenarios", () => {
     expect(await fake.listFailedSynchronizations()).toHaveLength(DEMO_FAILED_SYNCHRONIZATIONS.length);
   });
 
-  it("moves a folder's counts and picks the folder the user chose", async () => {
-    const fake = new FakeDesktopAdapter({ watchedFolders: DEMO_WATCHED_FOLDERS });
-    const id = DEMO_WATCHED_FOLDERS[0].id;
-    fake.setFolderCounts(id, { synchronized: 1, duplicate: 0, failed: 0, pending: 0 });
-    expect((await fake.listWatchedFolders())[0].counts).toEqual({ synchronized: 1, duplicate: 0, failed: 0, pending: 0 });
-
+  it("picks the folder the user chose", async () => {
+    const fake = new FakeDesktopAdapter();
     fake.setPickedFolder("/media/stick");
     await expect(fake.pickFolder("title")).resolves.toBe("/media/stick");
     fake.setPickedFolder(null);

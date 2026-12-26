@@ -14,7 +14,7 @@ pub mod scan_requests;
 pub mod tag;
 
 use crate::db::folders;
-use crate::db::local_files::{self, StateCounts};
+use crate::db::local_files;
 use crate::removable::{detect_location, ActiveRemovableVolumes};
 use availability::FolderAvailability;
 use cancel::FolderCancellations;
@@ -26,7 +26,7 @@ use sqlx::SqlitePool;
 use std::path::Path;
 use tag::TagError;
 
-/// A Watched Folder with the number of its Local Files per state.
+/// A Watched Folder as the frontend lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchedFolderSummary {
@@ -37,7 +37,6 @@ pub struct WatchedFolderSummary {
     pub tag: Option<String>,
     /// The last upload went without the tag, because the Instance refused it.
     pub tag_refused: bool,
-    pub counts: StateCounts,
     /// False while the folder cannot be reached ("Not available").
     pub available: bool,
 }
@@ -92,17 +91,15 @@ impl From<sqlx::Error> for AddFolderError {
     }
 }
 
-/// Every Watched Folder with its counts and availability, oldest first.
+/// Every Watched Folder with its availability, oldest first.
 pub async fn list(
     pool: &SqlitePool,
     availability: &FolderAvailability,
 ) -> Result<Vec<WatchedFolderSummary>, sqlx::Error> {
-    let mut counts = local_files::counts_by_folder(pool).await?;
     Ok(folders::get_folders(pool)
         .await?
         .into_iter()
         .map(|folder| WatchedFolderSummary {
-            counts: counts.remove(&folder.id).unwrap_or_default(),
             available: availability.is_available(folder.id),
             id: folder.id,
             path: folder.path,
@@ -160,7 +157,6 @@ pub async fn add_on_volumes(
         exclusion_patterns: Vec::new(),
         tag,
         tag_refused: false,
-        counts: StateCounts::default(),
         available: true,
     })
 }
@@ -399,7 +395,6 @@ mod tests {
 
         let added = add(&pool, &scans).await.unwrap();
         assert_eq!(added.path, parse(&scans).to_string());
-        assert_eq!(added.counts, StateCounts::default());
 
         assert!(matches!(
             add(&pool, &scans).await,
@@ -456,37 +451,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_reports_counts_per_state() {
+    async fn list_is_oldest_first() {
         let pool = test_pool().await;
         let root = TempDir::new("list");
         let a = add(&pool, &root.dir("A")).await.unwrap();
         let b = add(&pool, &root.dir("B")).await.unwrap();
-        let first = local_files::upsert_discovered(&pool, a.id, "one.pdf", 1, 1)
-            .await
-            .unwrap();
-        local_files::upsert_discovered(&pool, a.id, "two.pdf", 1, 1)
-            .await
-            .unwrap();
-        local_files::mark_failed(
-            &pool,
-            first.id,
-            &crate::failure::FailureReason::instance("too large"),
-        )
-        .await
-        .unwrap();
 
         let listed = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(listed[0].id, a.id);
-        assert_eq!(
-            listed[0].counts,
-            StateCounts {
-                pending: 1,
-                failed: 1,
-                ..Default::default()
-            }
-        );
         assert_eq!(listed[1].id, b.id);
-        assert_eq!(listed[1].counts, StateCounts::default());
     }
 
     #[tokio::test]
@@ -621,7 +594,10 @@ mod tests {
         );
         let remaining = list(&pool, &FolderAvailability::default()).await.unwrap();
         assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].counts.pending, 1);
+        assert_eq!(remaining[0].id, other.id);
+        let kept = local_files::list_for_folder(&pool, other.id).await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].state, LocalFileState::Pending);
         assert_eq!(std::fs::read(&on_disk).unwrap(), b"%PDF-1.7 letter");
 
         // Removing again is not an error, and the folder can be added back.
