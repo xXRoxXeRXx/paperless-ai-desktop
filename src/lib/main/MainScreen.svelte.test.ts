@@ -108,7 +108,6 @@ describe("Accounts in the sidebar", () => {
     expect(tabs()[0]).toHaveAttribute("aria-current", "page");
     expect(await screen.findAllByTestId("failed-synchronization")).toHaveLength(2);
     fake.holdAll("listWatchedFolders");
-    fake.holdAll("getInstanceInfo");
 
     await fireEvent.click(tabs()[1]);
     expect(tabs()[1]).toHaveAttribute("aria-current", "page");
@@ -116,7 +115,6 @@ describe("Accounts in the sidebar", () => {
     expect(screen.getByTestId("account-name")).toHaveTextContent("Company");
     expect(screen.queryByTestId("failed-synchronization")).not.toBeInTheDocument();
     expect(screen.getByTestId("sync-view")).not.toHaveTextContent("/home/anna/Documents/Paperless");
-    expect(screen.queryByTestId("account-mode")).not.toBeInTheDocument();
   });
 
   it("keeps running progress while another tab is open", async () => {
@@ -226,25 +224,16 @@ describe("MainScreen", () => {
     expect(onSignInAgain).toHaveBeenCalledOnce();
   });
 
-  it("names the archive mode", async () => {
+  it("shows the address of the Instance without a warning when it is encrypted", async () => {
     await locale.set("en");
-    await openWith({ archiveMode: "builtin" });
-    expect(await screen.findByTestId("account-mode")).toHaveTextContent(en.main_mode_builtin);
+    await openWith();
+    expect(screen.getByTestId("account-instance")).toHaveTextContent(account.instanceUrl);
     expect(screen.queryByTestId("account-not-encrypted")).not.toBeInTheDocument();
   });
 
-  it("names Paperless-ngx with its version", async () => {
-    await locale.set("en");
-    const ngx = { ...account, kind: "paperlessNgx" as const, instanceUrl: "https://ngx2.example" };
-    await openWith({ instanceKind: "paperlessNgx", instanceVersion: "2.16.3" }, ngx);
-    expect(await screen.findByTestId("account-mode")).toHaveTextContent("Paperless-ngx 2.16.3");
-    expect(screen.getByTestId("account-instance")).toHaveTextContent("https://ngx2.example");
-  });
-
-  it("shows Not encrypted for an http:// Instance and the Built-in Archive in German", async () => {
+  it("shows Not encrypted for an http:// Instance in German", async () => {
     await locale.set("de");
-    await openWith({ archiveMode: "builtin" }, { ...account, instanceUrl: "http://192.168.1.20:3000" });
-    expect(await screen.findByTestId("account-mode")).toHaveTextContent(de.main_mode_builtin);
+    await openWith({}, { ...account, instanceUrl: "http://192.168.1.20:3000" });
     expect(screen.getByTestId("account-not-encrypted")).toHaveTextContent(de.connect_not_encrypted);
   });
 });

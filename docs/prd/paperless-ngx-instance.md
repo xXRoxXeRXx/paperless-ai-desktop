@@ -201,7 +201,7 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 **Description:** As a user, I want the main window to name my archive correctly.
 
 **Acceptance Criteria:**
-- [ ] The header shows "Paperless-ngx <version>" instead of the archive mode.
+- [ ] The Account details show "Paperless-ngx <version>" instead of the archive mode.
 - [ ] Activity links open `<url>/documents/<id>/details`, labelled "Open in Paperless-ngx". For a Paperless-AI Instance they stay as in v1.
 - [ ] A Duplicate with a Duplicate Copy shows: "Paperless-ngx kept a copy (#<id>). Set `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true` to stop this." with a link to the copy.
 - [ ] Verify in the browser.
