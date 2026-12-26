@@ -73,7 +73,7 @@ async fn classify(response: Response, host: String, presented: Presented) -> Ngx
             let value = value.trim();
             value.starts_with("Token") || value.starts_with("Basic realm=\"api\"")
         });
-    let body = response.text().await.unwrap_or_default();
+    let body = transport::read_text(response).await;
     match status {
         StatusCode::UNAUTHORIZED if asks_for_credentials && has_detail(&body) => {
             NgxProbe::PaperlessNgx
