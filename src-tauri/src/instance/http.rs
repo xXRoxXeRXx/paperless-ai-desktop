@@ -9,8 +9,8 @@
 //! - TLS is rustls with the platform verifier, so certificates trusted by the OS (including a
 //!   private CA at home) are accepted.
 
-use super::address::http_allowed;
-use super::local_only::{LocalOnlyResolver, SystemResolver};
+use super::address::{http_allowed, via_vpn, ViaVpn};
+use super::local_only::{LocalOnlyResolver, SystemResolver, VpnOnly};
 use super::transport::{self, Refusal};
 use super::{
     DocumentList, DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser,
@@ -23,9 +23,11 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use tower::filter::FilterLayer;
 use url::{Host, Url};
 
 /// The oldest Paperless-AI version the client works with.
@@ -126,15 +128,16 @@ fn user_agent() -> String {
 /// redirects (a credential must not follow them elsewhere), the app's User-Agent.
 ///
 /// For an `http://` address the client connects only within the user's network, checked at each
-/// new connection ([`LocalOnlyResolver`]), and never through a proxy: the proxy would resolve the
+/// new connection ([`LocalOnlyResolver`], [`VpnOnly`]), and never through a proxy: the proxy would resolve the
 /// name itself.
 pub(super) fn build_http_client(base_url: &str) -> Result<reqwest::Client, InstanceError> {
-    build_http_client_with(base_url, Arc::new(SystemResolver))
+    build_http_client_with(base_url, Arc::new(SystemResolver), via_vpn)
 }
 
 fn build_http_client_with(
     base_url: &str,
     resolver: Arc<dyn Resolve>,
+    via_vpn: ViaVpn,
 ) -> Result<reqwest::Client, InstanceError> {
     let mut builder = reqwest::Client::builder()
         .user_agent(user_agent())
@@ -145,16 +148,25 @@ fn build_http_client_with(
         .ok()
         .filter(|url| url.scheme() == "http")
     {
-        // An IP address is never resolved, so it is checked here.
-        let host = url.host_str().unwrap_or_default();
-        if !matches!(url.host(), Some(Host::Domain(_))) && !http_allowed(host, &[]) {
-            return Err(InstanceError::HttpRefused {
-                host: host.to_owned(),
-            });
+        // An IP address is never resolved, so it is checked here, and whether a VPN reaches it
+        // before each connection: the VPN may be off now and on later.
+        let ip: Option<IpAddr> = match url.host() {
+            Some(Host::Ipv4(ip)) => Some(ip.into()),
+            Some(Host::Ipv6(ip)) => Some(ip.into()),
+            _ => None,
+        };
+        if let Some(ip) = ip {
+            let host = url.host_str().unwrap_or_default();
+            if !http_allowed(host, &[]) {
+                return Err(InstanceError::HttpRefused {
+                    host: host.to_owned(),
+                });
+            }
+            builder = builder.connector_layer(FilterLayer::new(VpnOnly { ip, via_vpn }));
         }
         builder = builder
             .no_proxy()
-            .dns_resolver(LocalOnlyResolver::new(resolver));
+            .dns_resolver(LocalOnlyResolver::new(resolver, via_vpn));
     }
     builder
         .build()
@@ -598,7 +610,7 @@ mod tests {
         let client = HttpInstanceClient {
             base_url: base_url.clone(),
             api_key: RwLock::new(Some(KEY.to_owned())),
-            http: build_http_client_with(&base_url, resolver.clone()).unwrap(),
+            http: build_http_client_with(&base_url, resolver.clone(), |_| true).unwrap(),
         };
 
         // Away: refused, and nothing is sent.
@@ -621,12 +633,61 @@ mod tests {
         assert!(client.get_session().await.is_ok());
     }
 
+    #[tokio::test]
+    async fn plain_http_goes_to_the_local_address_of_a_name_that_is_public_too() {
+        use crate::instance::local_only::test_resolver::FixedResolver;
+        let server = MockServer::start().await;
+        Mock::given(path("/api/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session_body("4.9.0")))
+            .mount(&server)
+            .await;
+        let base_url = format!("http://paperless.example.com:{}", server.address().port());
+        let client = HttpInstanceClient {
+            base_url: base_url.clone(),
+            api_key: RwLock::new(Some(KEY.to_owned())),
+            http: build_http_client_with(
+                &base_url,
+                FixedResolver::new(&["203.0.113.7", "127.0.0.1"]),
+                |_| true,
+            )
+            .unwrap(),
+        };
+        assert!(client.get_session().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_shared_ip_address_is_checked_for_the_vpn_at_each_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        let base_url = "http://100.101.102.103:3000";
+        let client = HttpInstanceClient {
+            base_url: base_url.to_owned(),
+            api_key: RwLock::new(Some(KEY.to_owned())),
+            http: build_http_client_with(base_url, Arc::new(SystemResolver), |_| {
+                CHECKS.fetch_add(1, Ordering::SeqCst);
+                false
+            })
+            .unwrap(),
+        };
+        for checks in 1..=2 {
+            assert_eq!(
+                client.get_session().await.unwrap_err(),
+                InstanceError::HttpRefused {
+                    host: "100.101.102.103".into()
+                }
+            );
+            assert_eq!(CHECKS.load(Ordering::SeqCst), checks);
+        }
+    }
+
     #[test]
     fn plain_http_to_a_public_ip_address_gets_no_client() {
         for (url, allowed) in [
             ("http://203.0.113.7:8000", false),
             ("HTTP://[2001:db8::1]", false),
             ("http://192.168.1.5", true),
+            ("http://100.101.102.103:3000", true),
+            ("http://100.128.0.0", false),
             ("http://[fd00::2]:8000", true),
             ("https://203.0.113.7", true),
         ] {

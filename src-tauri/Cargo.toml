@@ -34,6 +34,8 @@ md-5 = "0.10"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+# The check before each connection to an IP address (instance/local_only.rs); reqwest uses the same version.
+tower = { version = "0.5", default-features = false, features = ["filter"] }
 url = "2"
 gethostname = "1"
 tauri-plugin-dialog = "2"
