@@ -5,8 +5,8 @@ export type InstanceControllerPorts = InstancePort;
 
 /**
  * The signed-in Instance as the backend last stored it: kind, archive mode, version and the
- * Paperless-ngx Tika setting. The only reader of `getInstanceInfo`; Synchronization, Settings and
- * Info all show this one copy.
+ * Paperless-ngx Tika setting. The only reader of `getInstanceInfo`; the Account details show this
+ * copy.
  */
 export class InstanceController {
   /** `null` until read, or when it cannot be read. */

@@ -255,7 +255,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 **Description:** As a user, I want one window that shows whether everything is synchronized.
 
 **Acceptance Criteria:**
-- [ ] Header: Account (name, Instance URL, archive mode), overall state (Synchronized / Synchronizing n of m / Paused / Offline / Sign-in required).
+- [ ] Header: Account (name, Instance URL), overall state (Synchronized / Synchronizing n of m / Paused / Offline / Sign-in required).
 - [ ] While running: current file, transfer rate, remaining count.
 - [ ] Sections: Watched Folders (US-009), Problems (US-019), Activity (the last 500 events: uploaded, Duplicate, version uploaded, failed, with time and file name).
 - [ ] Each Document in Activity has "Open in Paperless-AI", which opens `<Instance>/documents/<id>` in the browser.

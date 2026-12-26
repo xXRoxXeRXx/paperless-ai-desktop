@@ -14,11 +14,9 @@
   }: { session: AccountSession; onSignInAgain?: () => void; onAddAccount?: () => void } = $props();
 
   const account = $derived(session.account);
-  const instance = $derived(session.instance);
 
-  // The kind, archive mode, version and problems are read each time the page opens.
+  // The problems are read each time the page opens.
   onMount(() => {
-    void instance.load();
     void session.problems.load();
   });
 
@@ -33,35 +31,16 @@
       <p class="min-w-0 flex-1 truncate text-[0.8rem] text-muted" data-testid="account-instance">
         {account.instanceUrl}
       </p>
-      <div class="flex flex-wrap gap-1.5">
-        {#if instance.info?.kind === "paperlessNgx"}
-          <span
-            class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
-            data-testid="account-mode"
-          >
-            {instance.info.version
-              ? $_("main_kind_ngx", { values: { version: instance.info.version } })
-              : $_("main_kind_ngx_unknown")}
-          </span>
-        {:else if instance.info?.archiveMode === "builtin"}
-          <span
-            class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.72rem] font-medium text-muted"
-            data-testid="account-mode"
-          >
-            {$_("main_mode_builtin")}
-          </span>
-        {/if}
-        {#if !encrypted}
-          <span
-            class="inline-flex items-center gap-1 rounded-full border border-warn/15 bg-warn-soft px-2 py-0.5 text-[0.72rem] font-medium text-warn"
-            title={$_("connect_not_encrypted_hint")}
-            data-testid="account-not-encrypted"
-          >
-            <LockOpen class="size-3" aria-hidden="true" />
-            {$_("connect_not_encrypted")}
-          </span>
-        {/if}
-      </div>
+      {#if !encrypted}
+        <span
+          class="inline-flex items-center gap-1 rounded-full border border-warn/15 bg-warn-soft px-2 py-0.5 text-[0.72rem] font-medium text-warn"
+          title={$_("connect_not_encrypted_hint")}
+          data-testid="account-not-encrypted"
+        >
+          <LockOpen class="size-3" aria-hidden="true" />
+          {$_("connect_not_encrypted")}
+        </span>
+      {/if}
     </div>
     <div class="px-4 py-3.5">
       <SyncStatusPanel
