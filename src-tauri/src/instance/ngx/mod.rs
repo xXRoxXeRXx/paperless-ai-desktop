@@ -22,6 +22,7 @@
 
 pub mod detect;
 mod documents;
+pub mod headless;
 mod tags;
 mod tasks;
 pub mod token;

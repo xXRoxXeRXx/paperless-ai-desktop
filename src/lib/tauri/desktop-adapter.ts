@@ -31,6 +31,8 @@ export type InstanceCheck =
       /** Users can sign in with username and password. */
       passwordSignIn: boolean;
       singleSignOn: SingleSignOnOffer;
+      /** The identity providers of a Paperless-ngx Instance, one button each; empty for Paperless-AI. */
+      providers: SignInProvider[];
     }
   | { kind: "companionMode" }
   | { kind: "versionTooOld"; found: string }
@@ -48,6 +50,12 @@ export type InstanceCheck =
   /** The options stored for the Account cannot be read right now; nothing was sent. */
   | { kind: "storedOptionsUnavailable" }
   | { kind: "notFound" };
+
+/** An identity provider for single sign-on (Rust `SignInProvider`); `name` is the administrator's. */
+export interface SignInProvider {
+  id: string;
+  name: string;
+}
 
 /**
  * Whether the app offers single sign-on (Rust `SingleSignOnOffer`). `needsHttps`: the Instance offers
@@ -173,6 +181,12 @@ export type SignInFailure =
   | "ssoProviderUnreachable"
   /** Single sign-on: the one-time code has expired or was used. */
   | "ssoExpired"
+  /** Single sign-on: the identity provider of Paperless-ngx refused; `message` is its text. */
+  | "ssoProviderRefused"
+  /** Single sign-on: Paperless-ngx does not take the sign-in of the identity provider. */
+  | "ssoTokenRefused"
+  /** Single sign-on: Paperless-ngx has no user for this sign-in. */
+  | "ssoNoAccount"
   /** Single sign-on: the browser cannot be opened, or could not return to the app. */
   | "browserUnavailable"
   | "other";
@@ -220,6 +234,14 @@ export interface CodeSignIn extends SignInTarget {
 
 export interface SingleSignOnRequest extends SignInTarget {
   deviceName: string;
+  /** The `id` of the identity provider, for Paperless-ngx. */
+  provider?: string;
+}
+
+/** The two-factor code after a single sign-on to Paperless-ngx; `ticket` from its `twoFactor` answer. */
+export interface SingleSignOnCode extends SignInTarget {
+  ticket: string;
+  code: string;
 }
 
 export interface ApiKeySignIn extends SignInTarget {
@@ -535,13 +557,21 @@ export interface AccountPort {
   signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome>;
   /** Opens the single sign-on in the system browser and waits for its return to the app. */
   waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer>;
-  /** Opens the page of the waiting single sign-on once more; false when the browser does not open. */
+  /**
+   * Opens the page of the waiting single sign-on once more; false when the browser does not open.
+   * True while the sign-in is still being prepared: the browser then opens by itself.
+   */
   openSingleSignOnAgain(): Promise<boolean>;
   /** Stops waiting for the browser; a later return is ignored. */
   stopSingleSignOn(): Promise<void>;
-  /** After `returned`: gets the API Key and saves it, as after a password sign-in. */
+  /** After `returned`: gets the API Key or API Token and saves it, as after a password sign-in. */
   finishSingleSignOn(): Promise<SignInOutcome>;
-  /** The address the browser returns to, which an administrator has to allow in Paperless-AI. */
+  /** After `twoFactor` from `finishSingleSignOn`: sends the code to the Paperless-ngx Instance. */
+  confirmSingleSignOn(request: SingleSignOnCode): Promise<SignInOutcome>;
+  /**
+   * The address the browser returns to, which an administrator has to allow in Paperless-AI or at the
+   * identity provider of Paperless-ngx.
+   */
   getSingleSignOnAddress(): Promise<string>;
   /** After `otherUser`: adds that user as a new Account, or signs in to the one they already have. */
   acceptOtherUser(): Promise<SignInOutcome>;
@@ -800,6 +830,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   finishSingleSignOn(): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("finish_single_sign_on");
+  }
+
+  confirmSingleSignOn(request: SingleSignOnCode): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("confirm_single_sign_on", { ...request });
   }
 
   getSingleSignOnAddress(): Promise<string> {

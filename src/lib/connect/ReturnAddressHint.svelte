@@ -5,10 +5,11 @@
   import { _ } from "svelte-i18n";
 
   /**
-   * Which address an administrator has to allow for the single sign-on of apps. Paperless-AI refuses
-   * an unknown app in the browser only, so this app cannot tell when it is needed.
+   * Which address an administrator has to allow for the single sign-on of apps, in Paperless-AI or for
+   * Paperless-ngx at the identity provider. An unknown app is refused in the browser only, so this app
+   * cannot tell when it is needed.
    */
-  let { address }: { address: string } = $props();
+  let { address, isNgx = false }: { address: string; isNgx?: boolean } = $props();
 
   let copied = $state(false);
 
@@ -23,8 +24,8 @@
 </script>
 
 <div class="rounded-xl border border-border bg-surface p-4 text-[13px]" data-testid="return-address">
-  <p class="font-medium text-fg">{$_("signin_sso_not_allowed_title")}</p>
-  <p class="mt-1 leading-relaxed text-muted">{$_("signin_sso_not_allowed_hint")}</p>
+  <p class="font-medium text-fg">{$_(isNgx ? "signin_sso_setup_ngx_title" : "signin_sso_not_allowed_title")}</p>
+  <p class="mt-1 leading-relaxed text-muted">{$_(isNgx ? "signin_sso_setup_ngx_hint" : "signin_sso_not_allowed_hint")}</p>
   <code class="mt-2 block break-all text-fg select-text">{address}</code>
   <button class="link-button mt-2 flex items-center gap-1" type="button" onclick={() => void copy()}>
     {#if copied}

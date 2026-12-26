@@ -37,6 +37,7 @@ Verified against the Paperless-ngx client in Paperless-AI (`src/server/paperless
 | Document Versions | none | `POST /api/documents/{id}/update_version/` (multipart `document`, optional `version_label`), answers a task id. The document's `versions` list: newest first, including the first upload (`is_root`), each with its SHA-256. |
 | Host name check | – | Since 3.5, a host name outside `PAPERLESS_ALLOWED_HOSTS` answers HTTP 400. |
 | Document link | `<url>/documents/<id>/details` | same |
+| Sign-in for apps | none | `/api/auth/headless/` (django-allauth, checked against 3.5.1), when an OpenID Connect provider is set up. Answers are `{status, data, meta}`. `app/v1/config` lists the providers; `app/v1/auth/provider/token` trades an `id_token` for the API Token in `meta.access_token`; 401 with a pending `mfa_authenticate` asks for the code, with a pending `provider_signup` the user is unknown; 400 `invalid_token`. `app/v1/auth/2fa/authenticate` takes the code with `X-Session-Token`: 400 is a wrong code, 401, 409 and 410 an expired sign-in. |
 | Revoking a token | No API. Regenerating it (`POST /api/profile/generate_auth_token/`) would break the user's other uses. | same |
 
 ## 4. User Stories
@@ -233,7 +234,8 @@ Every story also requires: **`npm run check`, `npm test`, `cargo fmt --check`, `
 
 ## 6. Non-Goals
 
-- No single sign-on in the app, and no two-factor recovery codes (`/api/token/` accepts only codes from an authenticator app). These users paste their API Token.
+- ~~No single sign-on in the app~~: added later for 3.0 and newer (#79, ADR-0012).
+- No two-factor recovery codes for a sign-in with username and password (`/api/token/` accepts only codes from an authenticator app). These users paste their API Token.
 - No support for Paperless-ngx below 2.16, and no Document Versions below 3.0.
 - No Libraries, owners or permissions for Paperless-ngx uploads: Paperless-ngx's defaults apply.
 - No Processing Status for a Paperless-ngx Instance.

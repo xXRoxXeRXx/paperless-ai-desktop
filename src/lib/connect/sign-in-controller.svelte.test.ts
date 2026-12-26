@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { Account, DesktopAdapter, SignInOutcome } from "../tauri/desktop-adapter";
+import type { Account, BrowserAnswer, DesktopAdapter, SignInOutcome } from "../tauri/desktop-adapter";
 import {
   FAKE_PASSWORD,
   FakeDesktopAdapter,
@@ -15,7 +15,7 @@ const URL = "https://paperless.example.com";
 
 /** A checked Instance, as `ConnectController` reports it. */
 function checked(url: string, instanceKind: ConnectedInstance["instanceKind"] = "paperlessAi"): ConnectedInstance {
-  return { kind: "connected", url, instanceKind, encrypted: true, version: null, passwordSignIn: true, singleSignOn: "notOffered" };
+  return { kind: "connected", url, instanceKind, encrypted: true, version: null, passwordSignIn: true, singleSignOn: "notOffered", providers: [] };
 }
 
 /** A controller for the checked Paperless-AI Instance at `URL`. */
@@ -727,5 +727,97 @@ describe("SignInController with single sign-on", () => {
     await done;
     expect(controller.otherUser).toEqual({ displayName: "Anna", existing: null });
     expect(signedIn).toHaveBeenCalledOnce();
+  });
+});
+
+describe("SignInController with single sign-on to Paperless-ngx", () => {
+  function ngx(host = "ngx-sso.example.com"): ConnectedInstance {
+    const providers = [{ id: "authentik", name: "Authentik" }];
+    return { ...checked(`https://${host}`, "paperlessNgx"), singleSignOn: "offered", providers };
+  }
+
+  /** Signs in at the provider; the browser returns at once. */
+  async function signInAt(host?: string, answer?: BrowserAnswer) {
+    const context = setup();
+    await context.controller.load();
+    context.controller.setInstance(ngx(host));
+    const done = context.controller.signInWithBrowser("authentik");
+    context.fake.returnFromBrowser(answer);
+    await done;
+    return context;
+  }
+
+  it("signs in at the chosen provider and keeps the password form", async () => {
+    const { fake, controller, signedIn } = setup();
+    const wait = vi.spyOn(fake, "waitForSingleSignOn");
+    controller.setInstance(ngx());
+    expect(controller.ssoOnly).toBe(false);
+    const done = controller.signInWithBrowser("authentik");
+    fake.returnFromBrowser();
+    await done;
+    expect(wait).toHaveBeenCalledWith(expect.objectContaining({ provider: "authentik" }));
+    expect(signedIn.mock.calls[0][0].account.kind).toBe("paperlessNgx");
+  });
+
+  it("asks for the two-factor code, and a wrong one can be corrected", async () => {
+    const { fake, controller, signedIn } = await signInAt("ngx-sso-mfa.example.com");
+    const password = vi.spyOn(fake, "signInWithNgxPassword");
+    expect(controller.step).toBe("code");
+    expect(controller.busy).toBe(false);
+
+    controller.code = "999999";
+    await controller.submit();
+    expect(controller.message).toEqual({ key: "signin_error_wrong_code" });
+    expect(controller.step).toBe("code");
+    expect(controller.code).toBe("");
+
+    controller.code = "123456";
+    await controller.submit();
+    expect(signedIn).toHaveBeenCalledOnce();
+    expect(password).not.toHaveBeenCalled();
+  });
+
+  it("starts over when the sign-in no longer waits for the code", async () => {
+    const { controller, signedIn } = await signInAt("ngx-sso-mfa.example.com");
+    controller.code = "000000";
+    await controller.submit();
+    expect(controller.step).toBe("password");
+    expect(controller.message).toEqual({ key: "signin_error_sso_expired" });
+    expect(signedIn).not.toHaveBeenCalled();
+  });
+
+  it("sends the code of a password sign-in with the password after a single sign-on was left", async () => {
+    const { controller, signedIn } = await signInAt("ngx-sso-mfa.example.com");
+    controller.backToPassword();
+    controller.username = "bob";
+    controller.password = "correct horse";
+    await controller.submit();
+    controller.code = "123456";
+    await controller.submit();
+    expect(signedIn).toHaveBeenCalledOnce();
+  });
+
+  it("has a message for every way it can fail, and offers the API Token", async () => {
+    const reasonText = "Not in the group";
+    for (const [reason, message, expected, address, token] of [
+      ["ssoCancelled", null, { key: "signin_error_sso_cancelled" }, false, false],
+      ["ssoProviderUnreachable", null, { key: "signin_error_sso_provider_ngx" }, false, true],
+      [
+        "ssoProviderRefused",
+        reasonText,
+        { key: "signin_error_sso_provider_refused", values: { reason: reasonText } },
+        true,
+        true,
+      ],
+      ["ssoTokenRefused", null, { key: "signin_error_sso_token_refused" }, true, true],
+      ["ssoNoAccount", null, { key: "signin_error_sso_no_account" }, false, true],
+      ["browserUnavailable", null, { key: "signin_error_sso_browser_ngx" }, false, true],
+    ] as const) {
+      const { controller } = await signInAt(undefined, { kind: "failed", reason, message });
+      expect(controller.message).toEqual(expected);
+      expect(controller.showsReturnAddress).toBe(address);
+      expect(controller.offersApiToken).toBe(token);
+      expect(controller.offersApiKey).toBe(false);
+    }
   });
 });

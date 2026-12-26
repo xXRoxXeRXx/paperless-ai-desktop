@@ -7,7 +7,8 @@
 
 use crate::credentials::{on_keyring, CredentialError, SharedCredentialStore, StoredAccount};
 use crate::db::accounts::Account;
-use crate::instance::ngx::{token, NgxServer, NgxUser};
+use crate::identity_provider::{IdentityProvider, ProviderSignIn};
+use crate::instance::ngx::{headless, token, NgxServer, NgxUser};
 use crate::instance::{
     CertificateProblem, ConnectionSettings, InstanceError, InstanceKind, PaperlessAiClient,
     PaperlessNgxClient, SessionUser, SignInResult, EXPIRED_SSO_CODE,
@@ -160,6 +161,12 @@ pub enum SignInFailure {
     SsoProviderUnreachable,
     /// Single sign-on: the one-time code has expired or was used.
     SsoExpired,
+    /// Single sign-on: the identity provider of a Paperless-ngx Instance refused. `message` is its text.
+    SsoProviderRefused,
+    /// Single sign-on: Paperless-ngx does not take the sign-in of the identity provider.
+    SsoTokenRefused,
+    /// Single sign-on: Paperless-ngx has no user for this sign-in and does not add one.
+    SsoNoAccount,
     /// Single sign-on: the browser cannot be opened, or could not return to the app.
     BrowserUnavailable,
     /// Anything else.
@@ -205,7 +212,7 @@ pub enum SignInOutcome {
         /// The Account this user already has in the client.
         existing: Option<Box<AccountSummary>>,
     },
-    /// The Account uses two-factor authentication: ask for the code and send it with `ticket`.
+    /// The user has two-factor authentication: ask for the code and send it with `ticket`.
     TwoFactor { ticket: String },
     /// Paperless-ngx wants the two-factor code. It issues no ticket: send the code together with the
     /// username and password again.
@@ -291,6 +298,11 @@ fn log_step(connection: &ConnectionSettings, step: Result<&StoredAccount, &SignI
     let instance_url = &connection.address;
     match step {
         Ok(account) => log::info!("signed in to {instance_url} as user {}", account.user_id),
+        // The text of an identity provider stays out of the log: it could repeat what was sent.
+        Err(SignInOutcome::Failed {
+            reason: reason @ SignInFailure::SsoProviderRefused,
+            ..
+        }) => log::warn!("sign-in to {instance_url} failed: {reason:?}"),
         Err(SignInOutcome::Failed { reason, message }) => log::warn!(
             "sign-in to {instance_url} failed: {reason:?}{}",
             message
@@ -363,7 +375,67 @@ pub async fn fetch_ngx_api_token(
         })
 }
 
-/// The outcome of a sign-in with a token from [`fetch_ngx_api_token`]. When that token is refused
+/// Fetches the user's API Token after the browser returned from the identity provider: exchanges the
+/// one-time `code` there, and what it answers at the Instance. Answers [`SignInOutcome::TwoFactor`] when
+/// Paperless-ngx wants a code; [`confirm_ngx_sso`] goes on with it.
+pub async fn fetch_ngx_api_token_by_sso(
+    connection: &ConnectionSettings,
+    sign_in: &ProviderSignIn,
+    code: &str,
+    verifier: &str,
+) -> SignInStep<String> {
+    let exchange = async {
+        let id_token = IdentityProvider::new()?
+            .id_token(
+                &sign_in.endpoints.token,
+                &sign_in.provider.client_id,
+                code,
+                verifier,
+            )
+            .await?;
+        match headless::sign_in(connection, &sign_in.provider, &id_token).await {
+            Ok(headless::TokenAnswer::ApiToken(token)) => Ok(token),
+            Ok(headless::TokenAnswer::CodeRequired { session }) => {
+                Err(SignInOutcome::TwoFactor { ticket: session })
+            }
+            Err(error) => Err(ngx_sso_failure(error)),
+        }
+    };
+    let step = exchange.await;
+    if let Err(outcome) = &step {
+        log_step(connection, Err(outcome));
+    }
+    step
+}
+
+/// Finishes a single sign-on that waits for the two-factor `code`, and answers the user's API Token.
+pub async fn confirm_ngx_sso(
+    connection: &ConnectionSettings,
+    ticket: &str,
+    code: &str,
+) -> SignInStep<String> {
+    headless::confirm_code(connection, ticket, code.trim())
+        .await
+        .map_err(|error| {
+            let outcome = ngx_sso_failure(error);
+            log_step(connection, Err(&outcome));
+            outcome
+        })
+}
+
+/// The sign-in failure for an error of [`headless`]. No API Token was sent.
+pub fn ngx_sso_failure(error: InstanceError) -> SignInOutcome {
+    let reason = match error.code() {
+        Some(headless::TOKEN_REFUSED) => SignInFailure::SsoTokenRefused,
+        Some(headless::NO_ACCOUNT) => SignInFailure::SsoNoAccount,
+        Some(headless::WRONG_CODE) => SignInFailure::WrongCode,
+        Some(headless::EXPIRED) => SignInFailure::SsoExpired,
+        _ => return without_token_refusal(ngx_failure(error)),
+    };
+    SignInOutcome::failed(reason)
+}
+
+/// The outcome of a sign-in with a token the app fetched. When that token is refused
 /// (e.g. a proxy drops the `Authorization` header), "invalid token" would name something the user
 /// never entered, so it becomes [`SignInFailure::Other`].
 pub fn without_token_refusal(outcome: SignInOutcome) -> SignInOutcome {

@@ -49,7 +49,7 @@ The credential of a Paperless-ngx Instance that authorises the client to act wit
 _Avoid_: API Key, auth token, password
 
 **Single Sign-on**:
-Signing in to an Instance through the user's identity provider in the system browser instead of with a password. On a Paperless-AI Instance that offers it to apps, the client gets its API Key this way.
+Signing in to an Instance through the user's identity provider in the system browser instead of with a password. On an Instance that offers it to apps, the client gets its API Key or API Token this way.
 _Avoid_: OIDC login, SSO login, social login
 
 **Proxy Header**:

@@ -248,7 +248,7 @@
               />
             </div>
           {:else if signIn.step === "browser"}
-            <p class="text-[0.9rem] leading-relaxed text-muted">{$_("signin_sso_hint")}</p>
+            <p class="text-[0.9rem] leading-relaxed text-muted">{$_(signIn.isNgx ? "signin_sso_hint_ngx" : "signin_sso_hint")}</p>
             <p class="flex items-center gap-2 text-sm text-fg" role="status">
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
               {$_(signIn.finishing ? "signin_signing_in" : "signin_sso_waiting")}
@@ -350,15 +350,28 @@
                   <span class="h-px flex-1 bg-border"></span>
                 </div>
               {/if}
-              <button
-                class="btn w-full {signIn.ssoOnly ? 'btn-primary' : 'btn-secondary'}"
-                type="button"
-                disabled={signIn.busy}
-                bind:this={ssoButton}
-                onclick={() => void signIn.signInWithBrowser()}
-              >
-                {$_("signin_sso")}
-              </button>
+              {#if signIn.isNgx}
+                {#each signIn.providers as provider (provider.id)}
+                  <button
+                    class="btn btn-secondary h-auto min-h-10 w-full py-2 break-words whitespace-normal"
+                    type="button"
+                    disabled={signIn.busy}
+                    onclick={() => void signIn.signInWithBrowser(provider.id)}
+                  >
+                    {$_("signin_sso_with", { values: { provider: provider.name } })}
+                  </button>
+                {/each}
+              {:else}
+                <button
+                  class="btn w-full {signIn.ssoOnly ? 'btn-primary' : 'btn-secondary'}"
+                  type="button"
+                  disabled={signIn.busy}
+                  bind:this={ssoButton}
+                  onclick={() => void signIn.signInWithBrowser()}
+                >
+                  {$_("signin_sso")}
+                </button>
+              {/if}
             {:else if signIn.singleSignOn === "needsHttps"}
               <p class="hint" data-testid="sso-needs-https">{$_("signin_sso_needs_https")}</p>
             {/if}
@@ -425,7 +438,7 @@
             </div>
           {/if}
           {#if signIn.showsReturnAddress}
-            <ReturnAddressHint address={signIn.returnAddress} />
+            <ReturnAddressHint address={signIn.returnAddress} isNgx={signIn.isNgx} />
           {/if}
         </fieldset>
       </form>

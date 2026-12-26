@@ -10,6 +10,7 @@ pub mod file_types;
 #[cfg(target_os = "macos")]
 mod finder_service;
 pub mod hashing;
+pub mod identity_provider;
 pub mod instance;
 pub mod instance_session;
 pub mod instance_settings;
@@ -126,6 +127,7 @@ pub fn run() {
             commands::open_single_sign_on_again,
             commands::stop_single_sign_on,
             commands::finish_single_sign_on,
+            commands::confirm_single_sign_on,
             commands::get_single_sign_on_address,
             commands::sign_in_with_api_key,
             commands::sign_in_with_api_token,
