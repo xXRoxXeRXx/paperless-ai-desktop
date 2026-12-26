@@ -72,10 +72,13 @@ pub struct Returned {
     pub verifier: String,
 }
 
-/// How waiting for the browser ended.
+/// How waiting for the browser ended, or why the browser is not open yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BrowserAnswer {
+    /// The user has to check the servers of the identity provider first;
+    /// [`SingleSignOn::take_held`] has the sign-in.
+    Confirm { hosts: Vec<String> },
     /// The code is there; [`SingleSignOn::take_returned`] has it.
     Returned,
     /// The user stopped waiting in the app, or started another sign-in.
@@ -113,6 +116,8 @@ pub struct Attempt(u64);
 struct State {
     /// Counts the sign-ins begun and stopped: only the latest one may open the browser.
     attempt: u64,
+    /// The sign-in the user has not confirmed yet.
+    held: Option<SignInTarget>,
     waiting: Option<Waiting>,
     returned: Option<Returned>,
 }
@@ -144,6 +149,27 @@ impl SingleSignOn {
             ..State::default()
         };
         Attempt(current.attempt)
+    }
+
+    /// Keeps the sign-in `target` at an identity provider until the user has checked its servers. The
+    /// Instance is not asked again after that, so it cannot name others then.
+    pub fn hold(&self, attempt: Attempt, target: SignInTarget) -> BrowserAnswer {
+        let mut current = self.state();
+        match &target.provider {
+            Some(provider) if Attempt(current.attempt) == attempt => {
+                let hosts = provider.hosts();
+                current.held = Some(target);
+                BrowserAnswer::Confirm { hosts }
+            }
+            _ => BrowserAnswer::Stopped,
+        }
+    }
+
+    /// The sign-in the user has confirmed, once; `None` when they stopped it.
+    pub fn take_held(&self) -> Option<(Attempt, SignInTarget)> {
+        let mut current = self.state();
+        let target = current.held.take()?;
+        Some((Attempt(current.attempt), target))
     }
 
     /// Opens the sign-in page and waits until the browser returns or the user stops. When the user
@@ -664,6 +690,34 @@ mod tests {
         let returned = sso.take_returned().unwrap();
         assert_eq!(challenge(&returned.verifier), query["code_challenge"]);
         assert!(returned.target.provider.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_identity_provider_waits_for_the_user_to_confirm_it() {
+        let (browser, sso) = setup();
+        let at_provider = || SignInTarget {
+            provider: Some(provider()),
+            ..target()
+        };
+        let attempt = sso.begin();
+        let hosts = vec!["auth.example".to_owned()];
+        assert_eq!(
+            sso.hold(attempt, at_provider()),
+            BrowserAnswer::Confirm { hosts }
+        );
+        assert!(sso.open_again().await);
+        assert!(browser.opened.lock().unwrap().is_empty());
+
+        let (held, confirmed) = sso.take_held().unwrap();
+        assert!(held == attempt && confirmed.provider.is_some());
+        assert!(sso.take_held().is_none(), "only once");
+
+        // Stopped while the user looks at it, or before.
+        sso.hold(attempt, at_provider());
+        sso.stop();
+        assert!(sso.take_held().is_none());
+        assert_eq!(sso.hold(attempt, at_provider()), BrowserAnswer::Stopped);
+        assert!(sso.take_held().is_none());
     }
 
     #[test]

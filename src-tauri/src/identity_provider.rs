@@ -99,6 +99,25 @@ impl ProviderSignIn {
         })
     }
 
+    /// The servers this sign-in goes to, for the user to check: the one with the sign-in page, and the
+    /// one that gets the code when that is another. A name with special characters is in its ASCII form
+    /// (`xn--…`), so that it cannot look like another name.
+    pub fn hosts(&self) -> Vec<String> {
+        let host = |url: &Url| {
+            let host = url.host_str().unwrap_or_default();
+            match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            }
+        };
+        let mut hosts = vec![
+            host(&self.endpoints.authorization),
+            host(&self.endpoints.token),
+        ];
+        hosts.dedup();
+        hosts
+    }
+
     /// The address the browser opens. It has the `challenge`, never the verifier.
     pub fn page(&self, challenge: &str, state: &str) -> String {
         let mut url = self.endpoints.authorization.clone();
@@ -254,6 +273,34 @@ mod tests {
         ] {
             assert!(https_url(refused).is_none(), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_user_sees_every_server_of_the_sign_in() {
+        let hosts = |authorization: &str, token: &str| {
+            ProviderSignIn {
+                provider: provider("https://auth.example"),
+                endpoints: Endpoints {
+                    authorization: Url::parse(authorization).unwrap(),
+                    token: Url::parse(token).unwrap(),
+                },
+                scope: DEFAULT_SCOPE.into(),
+            }
+            .hosts()
+        };
+        assert_eq!(
+            hosts("https://auth.example/a?x=1", "https://auth.example:443/t"),
+            ["auth.example"]
+        );
+        assert_eq!(
+            hosts("https://auth.example/a", "https://auth.example:8443/t"),
+            ["auth.example", "auth.example:8443"]
+        );
+        // With a Cyrillic "a".
+        assert_eq!(
+            hosts("https://\u{430}uth.example/a", "https://evil.example/t"),
+            ["xn--uth-5cd.example", "evil.example"]
+        );
     }
 
     #[tokio::test]

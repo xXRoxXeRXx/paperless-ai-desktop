@@ -708,6 +708,9 @@ pub async fn sign_in_with_code(
 /// Opens the single sign-on in the system browser and waits until it returns to the app or the user
 /// stops waiting: at a Paperless-AI Instance, or at the identity provider `provider` of a Paperless-ngx
 /// Instance. After `returned`, [`finish_single_sign_on`] signs in.
+///
+/// For an identity provider the answer is first `confirm` with its servers, and the browser stays closed
+/// until [`continue_single_sign_on`].
 #[tauri::command]
 pub async fn wait_for_single_sign_on(
     app: AppHandle,
@@ -750,7 +753,21 @@ pub async fn wait_for_single_sign_on(
         device_name: account::clean_device_name(&device_name, &account::this_device_name()),
         provider,
     };
+    if target.provider.is_some() {
+        return sso.hold(attempt, target);
+    }
     sso.sign_in(attempt, target).await
+}
+
+/// After `confirm` from [`wait_for_single_sign_on`]: opens the identity provider the user has checked, and
+/// waits as that command does.
+#[tauri::command]
+pub async fn continue_single_sign_on(app: AppHandle) -> BrowserAnswer {
+    let sso = app.state::<SingleSignOn>().inner().clone();
+    match sso.take_held() {
+        Some((attempt, target)) => sso.sign_in(attempt, target).await,
+        None => BrowserAnswer::Stopped,
+    }
 }
 
 /// Opens the page of the waiting single sign-on in the browser once more; false when that fails. While

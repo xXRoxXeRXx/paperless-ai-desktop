@@ -204,8 +204,10 @@ export type SignInOutcome =
   | { kind: "codeRequired" }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
-/** How waiting for the browser ended (Rust `BrowserAnswer`). */
+/** How waiting for the browser ended, or why it is not open yet (Rust `BrowserAnswer`). */
 export type BrowserAnswer =
+  /** The user has to check the servers of the identity provider; then `continueSingleSignOn`. */
+  | { kind: "confirm"; hosts: string[] }
   /** The browser is back: `finishSingleSignOn` signs in. */
   | { kind: "returned" }
   /** The user stopped waiting in the app. */
@@ -544,8 +546,13 @@ export interface AccountPort {
    * Token. Only the token is saved. Answers `codeRequired` when the two-factor code is missing.
    */
   signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome>;
-  /** Opens the single sign-on in the system browser and waits for its return to the app. */
+  /**
+   * Opens the single sign-on in the system browser and waits for its return to the app. With a
+   * `provider` it answers `confirm` first, and the browser stays closed until `continueSingleSignOn`.
+   */
   waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer>;
+  /** After `confirm`: opens the identity provider and waits for the return to the app. */
+  continueSingleSignOn(): Promise<BrowserAnswer>;
   /**
    * Opens the page of the waiting single sign-on once more; false when the browser does not open.
    * True while the sign-in is still being prepared: the browser then opens by itself.
@@ -801,6 +808,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer> {
     return invoke<BrowserAnswer>("wait_for_single_sign_on", { ...request });
+  }
+
+  continueSingleSignOn(): Promise<BrowserAnswer> {
+    return invoke<BrowserAnswer>("continue_single_sign_on");
   }
 
   openSingleSignOnAgain(): Promise<boolean> {

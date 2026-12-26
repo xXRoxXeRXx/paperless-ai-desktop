@@ -239,6 +239,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   signInWithApiToken: true,
   signInWithNgxPassword: true,
   waitForSingleSignOn: true,
+  continueSingleSignOn: true,
   openSingleSignOnAgain: true,
   stopSingleSignOn: true,
   finishSingleSignOn: true,
@@ -888,10 +889,23 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   /** The single sign-on that waits for the browser, and the one it returned from. */
   #waitingSso: { request: SingleSignOnRequest; answer: (answer: BrowserAnswer) => void } | null = null;
   #returnedSso: SingleSignOnRequest | null = null;
+  /** The one whose identity provider the user has not confirmed yet. */
+  #heldSso: SingleSignOnRequest | null = null;
 
   async waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer> {
-    this.returnFromBrowser({ kind: "stopped" });
-    this.#returnedSso = null;
+    void this.stopSingleSignOn();
+    if (request.provider === undefined) return this.#openBrowser(request);
+    this.#heldSso = request;
+    return { kind: "confirm", hosts: DEMO_PROVIDER_HOSTS[request.provider] ?? [] };
+  }
+
+  async continueSingleSignOn(): Promise<BrowserAnswer> {
+    const request = this.#heldSso;
+    this.#heldSso = null;
+    return request ? this.#openBrowser(request) : { kind: "stopped" };
+  }
+
+  #openBrowser(request: SingleSignOnRequest): Promise<BrowserAnswer> {
     const waiting = new Promise<BrowserAnswer>((answer) => (this.#waitingSso = { request, answer }));
     const current = this.#waitingSso;
     const answer = demoBrowserAnswer(hostOf(request.url), request.provider !== undefined);
@@ -917,6 +931,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   }
 
   async stopSingleSignOn(): Promise<void> {
+    this.#heldSso = null;
     this.returnFromBrowser({ kind: "stopped" });
     this.#returnedSso = null;
   }
@@ -1261,6 +1276,12 @@ export function demoCheck(url: string): InstanceCheck {
     providers: [],
   };
 }
+
+/** The servers of the demo identity providers; the second one has another for the code. */
+const DEMO_PROVIDER_HOSTS: Record<string, string[]> = {
+  authentik: ["auth.example.com"],
+  company: ["login.company.example", "tokens.company.example"],
+};
 
 /** The identity providers of a demo Paperless-ngx: one with `sso` in the host, two with `sso2`. */
 function demoProviders(host: string): SignInProvider[] {

@@ -741,7 +741,8 @@ describe("SignInController with single sign-on to Paperless-ngx", () => {
     const context = setup();
     await context.controller.load();
     context.controller.setInstance(ngx(host));
-    const done = context.controller.signInWithBrowser("authentik");
+    await context.controller.signInWithBrowser("authentik");
+    const done = context.controller.continueInBrowser();
     context.fake.returnFromBrowser(answer);
     await done;
     return context;
@@ -752,11 +753,49 @@ describe("SignInController with single sign-on to Paperless-ngx", () => {
     const wait = vi.spyOn(fake, "waitForSingleSignOn");
     controller.setInstance(ngx());
     expect(controller.ssoOnly).toBe(false);
-    const done = controller.signInWithBrowser("authentik");
+    await controller.signInWithBrowser("authentik");
+    const done = controller.continueInBrowser();
     fake.returnFromBrowser();
     await done;
     expect(wait).toHaveBeenCalledWith(expect.objectContaining({ provider: "authentik" }));
     expect(signedIn.mock.calls[0][0].account.kind).toBe("paperlessNgx");
+  });
+
+  it("opens the browser only once the user has confirmed the servers of the provider", async () => {
+    const { fake, controller, signedIn } = setup();
+    await controller.load();
+    const open = vi.spyOn(fake, "continueSingleSignOn");
+    controller.setInstance(ngx());
+    await controller.signInWithBrowser("authentik");
+    expect(controller.providerHosts).toEqual(["auth.example.com"]);
+    expect(controller.step).toBe("browser");
+    expect(controller.busy).toBe(true);
+    expect(controller.showsReturnAddress).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+
+    const done = controller.continueInBrowser();
+    expect(controller.providerHosts).toBeNull();
+    expect(controller.showsReturnAddress).toBe(true);
+    // A second click changes nothing.
+    await controller.continueInBrowser();
+    expect(open).toHaveBeenCalledOnce();
+    fake.returnFromBrowser();
+    await done;
+    expect(signedIn).toHaveBeenCalledOnce();
+  });
+
+  it("forgets the sign-in when the user does not know the provider", async () => {
+    const { fake, controller, signedIn } = setup();
+    controller.setInstance(ngx());
+    await controller.signInWithBrowser("authentik");
+    const stop = vi.spyOn(fake, "stopSingleSignOn");
+    controller.stopWaiting();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(controller.providerHosts).toBeNull();
+    expect(controller.step).toBe("password");
+    expect(controller.busy).toBe(false);
+    expect(await fake.continueSingleSignOn()).toEqual({ kind: "stopped" });
+    expect(signedIn).not.toHaveBeenCalled();
   });
 
   it("asks for the two-factor code, and a wrong one can be corrected", async () => {

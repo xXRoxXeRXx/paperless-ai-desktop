@@ -31,6 +31,7 @@
   let apiKeyInput = $state<HTMLInputElement | null>(null);
   let apiTokenInput = $state<HTMLInputElement | null>(null);
   let ssoButton = $state<HTMLButtonElement | null>(null);
+  let openBrowserButton = $state<HTMLButtonElement | null>(null);
   let optionsOpen = $state(false);
 
   /** The Account the user signs in to again; its address cannot be changed. */
@@ -79,6 +80,11 @@
       else if (signIn.username === "") usernameInput?.focus();
       else passwordInput?.focus();
     });
+  });
+
+  // The question about the identity provider appears within the browser step.
+  $effect(() => {
+    if (signIn.providerHosts) openBrowserButton?.focus();
   });
 
   // The options of a new Account are at the address; those of an Account are in view here.
@@ -247,6 +253,16 @@
                 bind:value={signIn.apiToken}
               />
             </div>
+          {:else if signIn.providerHosts}
+            <div class="space-y-3 text-[0.9rem]" id="provider-hosts" data-testid="provider-hosts">
+              <p class="text-muted">{$_("signin_sso_hosts_label")}</p>
+              <ul class="space-y-1 rounded-xl border border-border bg-surface px-4 py-3 font-medium text-fg select-text">
+                {#each signIn.providerHosts as host (host)}
+                  <li class="break-all">{host}</li>
+                {/each}
+              </ul>
+              <p class="leading-relaxed text-muted">{$_("signin_sso_hosts_hint")}</p>
+            </div>
           {:else if signIn.step === "browser"}
             <p class="text-[0.9rem] leading-relaxed text-muted">{$_(signIn.isNgx ? "signin_sso_hint_ngx" : "signin_sso_hint")}</p>
             <p class="flex items-center gap-2 text-sm text-fg" role="status">
@@ -324,7 +340,20 @@
             {/if}
           </div>
 
-          {#if signIn.step === "browser"}
+          {#if signIn.providerHosts}
+            <div class="flex gap-2">
+              <button class="btn btn-secondary" type="button" onclick={() => signIn.stopWaiting()}>{$_("connect_cancel")}</button>
+              <button
+                class="btn btn-primary flex-1"
+                type="button"
+                aria-describedby="provider-hosts"
+                bind:this={openBrowserButton}
+                onclick={() => void signIn.continueInBrowser()}
+              >
+                {$_("signin_sso_open")}
+              </button>
+            </div>
+          {:else if signIn.step === "browser"}
             <div class="flex gap-2">
               <button class="btn btn-secondary" type="button" disabled={signIn.finishing} onclick={() => signIn.stopWaiting()}>{$_("connect_cancel")}</button>
               <button class="btn btn-secondary flex-1" type="button" disabled={signIn.finishing} onclick={() => void signIn.openBrowserAgain()}>

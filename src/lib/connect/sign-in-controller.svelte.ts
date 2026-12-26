@@ -128,6 +128,7 @@ export type SignInControllerPorts = Pick<
   | "signInWithApiToken"
   | "signInWithNgxPassword"
   | "waitForSingleSignOn"
+  | "continueSingleSignOn"
   | "openSingleSignOnAgain"
   | "stopSingleSignOn"
   | "finishSingleSignOn"
@@ -155,6 +156,8 @@ export class SignInController {
   busy = $state(false);
   /** The browser is back, and the app gets its API Key: too late to stop waiting. */
   finishing = $state(false);
+  /** The servers of the identity provider while the user checks them; the browser is not open yet. */
+  providerHosts = $state.raw<string[] | null>(null);
   /** Where the browser returns to; empty until it is known. */
   returnAddress = $state("");
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
@@ -268,7 +271,7 @@ export class SignInController {
   /** An administrator may have to allow the app: show the return address. */
   get showsReturnAddress(): boolean {
     if (this.returnAddress === "") return false;
-    if (this.step === "browser") return !this.finishing;
+    if (this.step === "browser") return !this.finishing && this.providerHosts === null;
     return this.failure !== null && NEEDS_RETURN_ADDRESS.has(this.failure.reason);
   }
 
@@ -343,7 +346,8 @@ export class SignInController {
 
   /**
    * Single sign-on: opens the browser and waits until it returns or the user stops waiting, then
-   * signs in with what it brought. `provider`: the `id` of the chosen one, for Paperless-ngx.
+   * signs in with what it brought. `provider`: the `id` of the chosen one, for Paperless-ngx. The user
+   * then sees `providerHosts` first, and `continueInBrowser` opens the browser.
    */
   async signInWithBrowser(provider?: string): Promise<void> {
     const url = this.#instance?.url;
@@ -352,18 +356,30 @@ export class SignInController {
     this.step = "browser";
     this.busy = true;
     this.#url = url;
+    const target = { ...this.#target(url), deviceName: this.deviceName, provider };
+    await this.#useBrowser(() => this.#adapter.waitForSingleSignOn(target));
+  }
+
+  /** The user knows the servers of the identity provider: opens the browser there. */
+  async continueInBrowser(): Promise<void> {
+    if (this.providerHosts === null) return;
+    this.providerHosts = null;
+    await this.#useBrowser(() => this.#adapter.continueSingleSignOn());
+  }
+
+  async #useBrowser(call: () => Promise<BrowserAnswer>): Promise<void> {
     const request = this.#request;
     let answer: BrowserAnswer;
     try {
-      answer = await this.#adapter.waitForSingleSignOn({
-        ...this.#target(url),
-        deviceName: this.deviceName,
-        provider,
-      });
+      answer = await call();
     } catch {
       answer = { kind: "failed", reason: "other", message: null };
     }
     if (request !== this.#request) return;
+    if (answer.kind === "confirm") {
+      this.providerHosts = answer.hosts;
+      return;
+    }
     let outcome: SignInOutcome | null = answer.kind === "failed" ? answer : null;
     if (answer.kind === "returned") {
       this.finishing = true;
@@ -499,6 +515,7 @@ export class SignInController {
     // The backend must not go on waiting for a sign-in the window has given up.
     if (this.waitsForBrowser && this.busy) this.#adapter.stopSingleSignOn().catch(() => {});
     this.finishing = false;
+    this.providerHosts = null;
     this.#request += 1;
     this.busy = false;
     this.step = "password";

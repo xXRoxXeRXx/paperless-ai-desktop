@@ -375,6 +375,11 @@ describe("ConnectScreen", () => {
     expect(screen.getByLabelText(en.signin_password)).toBeInTheDocument();
 
     await fireEvent.click(button);
+    expect(await screen.findByTestId("provider-hosts")).toHaveTextContent("auth.example.com");
+    expect(screen.queryByTestId("return-address")).not.toBeInTheDocument();
+    const open = screen.getByRole("button", { name: en.signin_sso_open });
+    expect(open).toHaveFocus();
+    await fireEvent.click(open);
     expect(screen.getByText(en.signin_sso_hint_ngx)).toBeInTheDocument();
     expect(screen.getByTestId("return-address")).toHaveTextContent(en.signin_sso_setup_ngx_hint);
     fake.returnFromBrowser();
@@ -383,11 +388,23 @@ describe("ConnectScreen", () => {
     await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
   });
 
+  it("names every server of the provider, and Cancel leads back", async () => {
+    setup();
+    await checkAddress("ngx-sso2.example.com");
+    await fireEvent.click(await screen.findByRole("button", { name: "Sign in with Company Login" }));
+    const hosts = within(await screen.findByTestId("provider-hosts")).getAllByRole("listitem");
+    expect(hosts.map((host) => host.textContent)).toEqual(["login.company.example", "tokens.company.example"]);
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_cancel }));
+    expect(screen.getByRole("button", { name: "Sign in with Company Login" })).toBeEnabled();
+    expect(screen.queryByTestId("provider-hosts")).not.toBeInTheDocument();
+  });
+
   it("explains the setup when Paperless-ngx does not take the sign-in, and leads to the API token", async () => {
     const { fake, signIn } = setup();
     await signIn.load();
     await checkAddress("ngx-sso-tokenrefused.example.com");
     await fireEvent.click(await screen.findByRole("button", { name: "Sign in with Authentik" }));
+    await fireEvent.click(await screen.findByRole("button", { name: en.signin_sso_open }));
     fake.returnFromBrowser();
     const message = await screen.findByTestId("sign-in-message");
     expect(message).toHaveTextContent(en.signin_error_sso_token_refused);

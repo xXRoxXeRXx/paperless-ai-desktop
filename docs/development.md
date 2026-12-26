@@ -118,7 +118,7 @@ Sign-in:
 - Password: `anna` / `correct horse`, or `bob` / `correct horse` with the code `123456`. The code `000000` lets the sign-in expire.
 - On a Paperless-ngx address the same names, password and code sign in as other users (`Anna Muster`, `bob`); there is no ticket, so nothing expires.
 - Single sign-on signs in as `anna`. Add one of these to the host to see how it can fail, for example `appsso-denied.example.com`: `cancelled`, `denied`, `provider`, `nobrowser`, `late` (the code has expired), `notallowed` (the browser never returns). `returnFromBrowser()` plays the return at once.
-- With `ngx-sso` it signs in as `Anna Muster`, and these work as well: `mfa` (asks for the code of `bob`), `tokenrefused`, `nouser`.
+- With `ngx-sso` it first shows the servers of the provider (the second one of `ngx-sso2` has two), then signs in as `Anna Muster`, and these work as well: `mfa` (asks for the code of `bob`), `tokenrefused`, `nouser`.
 - API Key: `pai_demo_anna`, `pai_demo_bob`, or the global key `legacy-demo-key`.
 - API Token: `ngx_demo_anna`, `ngx_demo_bob`.
 

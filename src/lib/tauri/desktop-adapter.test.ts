@@ -604,6 +604,8 @@ describe("TauriDesktopAdapter", () => {
     const request = { url: "https://x", accountId: 2, deviceName: "pc" };
     await expect(adapter.waitForSingleSignOn(request)).resolves.toEqual({ kind: "returned" });
     expect(tauri.invoke).toHaveBeenLastCalledWith("wait_for_single_sign_on", request);
+    await expect(adapter.continueSingleSignOn()).resolves.toEqual({ kind: "returned" });
+    expect(tauri.invoke).toHaveBeenLastCalledWith("continue_single_sign_on");
     await adapter.finishSingleSignOn();
     expect(tauri.invoke).toHaveBeenLastCalledWith("finish_single_sign_on");
     await adapter.openSingleSignOnAgain();

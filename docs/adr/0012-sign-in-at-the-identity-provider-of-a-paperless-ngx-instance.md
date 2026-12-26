@@ -9,6 +9,7 @@ Paperless-ngx 3.0 and newer have a sign-in for apps (django-allauth, `/api/auth/
 - **Only the addresses the Instance names.** `GET /api/auth/headless/app/v1/config` lists the providers with the address of their discovery document. The client reads that document and uses only the authorization and token endpoints in it. The window sends just the id of the chosen provider; the backend asks the Instance again.
 - **Only while the user signs in.** Afterwards the client keeps nothing but the API Token. The code, the provider's tokens, the cookies and the PKCE verifier are in memory for that one sign-in, and never in the log. The provider's texts are shown but not logged, because they could repeat what was sent.
 - **Always `https://`,** even when the Instance is on a local `http://` address, and no redirects. Because the browser opens only the provider, single sign-on works at such an Instance by name, too, unlike with Paperless-AI (ADR-0011).
+- **The user sees where the sign-in goes before the browser opens.** The app names the host of the sign-in page, and the one that gets the code when that is another. The backend keeps the sign-in until the user continues and does not ask the Instance again, so the hosts shown are the ones used. This is for `https://` Instances, too.
 - **Neither Proxy Headers nor the Client Certificate.** They are for the Instance (ADR-0009, ADR-0010). The provider gets a client of its own that does not know them.
 - **The browser, the return address and `state` are those of ADR-0011.**
 - **The scope is the administrator's.** The client reads it from the address the Instance would send a browser to, without following it, so that Paperless-ngx gets the same claims, such as groups. When that fails it asks for `openid profile email`.
@@ -17,7 +18,9 @@ Paperless-ngx 3.0 and newer have a sign-in for apps (django-allauth, `/api/auth/
 
 The client learns the provider's address from the Instance. Over plain `http://`, someone who can change the traffic, or whose device has the Instance's address in another network, can name a provider of their own. The browser then opens a page of theirs, which can ask for the user's password. Or they name the real sign-in page with a token endpoint of theirs, get the code with the PKCE verifier, and exchange it for the user's tokens at the provider. `https://` to the provider does not help, because the attacker chooses which provider that is.
 
-This is accepted. Whoever can do that at an `http://` Instance also gets the `id_token` and the API Token, which the client sends there unencrypted, and the password of a password sign-in. Single sign-on adds the provider's page and tokens to that. The README tells users to use `https://` when they take the computer to other networks.
+The app shows the hosts before it opens the browser, so a user who knows their provider can notice both. It cannot tell them apart itself.
+
+The rest is accepted. Whoever can do that at an `http://` Instance also gets the `id_token` and the API Token, which the client sends there unencrypted, and the password of a password sign-in. Single sign-on adds the provider's page and tokens to that. The README tells users to use `https://` when they take the computer to other networks.
 
 ## Considered Options
 

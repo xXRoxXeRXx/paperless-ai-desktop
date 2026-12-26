@@ -128,6 +128,7 @@ pub fn run() {
             commands::sign_in,
             commands::sign_in_with_code,
             commands::wait_for_single_sign_on,
+            commands::continue_single_sign_on,
             commands::open_single_sign_on_again,
             commands::stop_single_sign_on,
             commands::finish_single_sign_on,
