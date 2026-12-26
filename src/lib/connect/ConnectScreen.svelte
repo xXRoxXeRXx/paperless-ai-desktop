@@ -7,6 +7,7 @@
   import LockOpen from "lucide-svelte/icons/lock-open";
   import { untrack } from "svelte";
   import { _ } from "svelte-i18n";
+  import AdvancedSignInOptions from "./AdvancedSignInOptions.svelte";
   import type { ConnectController } from "./connect-controller.svelte";
   import OtherUserDialog from "./OtherUserDialog.svelte";
   import { DEVICE_NAME_MAX_LENGTH, type SignInController } from "./sign-in-controller.svelte";
@@ -72,6 +73,11 @@
       else if (signIn.username === "") usernameInput?.focus();
       else passwordInput?.focus();
     });
+  });
+
+  // The options of a new Account are at the address; those of an Account are in view here.
+  $effect(() => {
+    if (account && signIn.failure?.reason === "proxyRefused") controller.headers.open = true;
   });
 
   /** Back to the address: it and the username stay, a password, API Key or API Token does not. */
@@ -152,6 +158,7 @@
           />
           <p class="hint" id="instance-url-hint">{$_("connect_url_hint")}</p>
         </div>
+        <AdvancedSignInOptions headers={controller.headers} />
         <div aria-live="polite">{@render checkMessage()}</div>
         <button class="btn btn-primary w-full" type="submit" disabled={!controller.canCheck}>
           {#if controller.checking}
@@ -205,6 +212,15 @@
             <button class="btn btn-secondary" type="button" onclick={() => void controller.check()}>{$_("connect_retry")}</button>
           {/if}
         </div>
+        {#if account}
+          <form class="space-y-3" onsubmit={submitAddress} novalidate>
+            <AdvancedSignInOptions headers={controller.headers} disabled={signIn.busy || controller.headersUnknown} />
+            <!-- An edited header has to be checked before the user can sign in. -->
+            {#if !controller.instance && !controller.checking && !controller.message}
+              <button class="btn btn-secondary" type="submit">{$_("connect_continue")}</button>
+            {/if}
+          </form>
+        {/if}
       </div>
 
       <form onsubmit={submitSignIn} novalidate>

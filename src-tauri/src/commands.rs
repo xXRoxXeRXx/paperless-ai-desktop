@@ -4,12 +4,15 @@ use crate::account::{
     self, AccountEntry, AccountSummary, Credentials, SignInFailure, SignInOutcome,
 };
 use crate::accounts::{AccountRuntime, Accounts};
-use crate::credentials::StoredAccount;
+use crate::credentials::{CredentialError, StoredAccount};
 use crate::db;
 use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{
-    self, connect::InstanceCheck, ConnectionSettings, HttpInstanceClient, NgxInstanceClient,
+    self,
+    connect::InstanceCheck,
+    proxy_headers::{self, EnteredHeader},
+    ConnectionSettings, HttpInstanceClient, NgxInstanceClient,
 };
 use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
@@ -52,10 +55,66 @@ pub fn get_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Checks an Instance address the user typed: HTTP policy, reachability, version, archive mode.
+/// Checks an Instance address the user typed with its Proxy Headers: HTTP policy, reachability,
+/// version, archive mode. `account_id` is the Account the user signs in to again; a header without a
+/// value keeps the one stored for it.
 #[tauri::command]
-pub async fn check_instance(url: String) -> InstanceCheck {
-    instance::connect::check_instance(&url).await
+pub async fn check_instance(
+    app: AppHandle,
+    url: String,
+    account_id: Option<i64>,
+    proxy_headers: Option<Vec<EnteredHeader>>,
+) -> InstanceCheck {
+    let entered = proxy_headers.unwrap_or_default();
+    let Ok(stored) = stored_connection(&app, account_id, &entered).await else {
+        return InstanceCheck::StoredHeadersUnavailable;
+    };
+    instance::connect::check_instance(&url, &entered, stored.as_ref()).await
+}
+
+/// The names of the Proxy Headers stored for an Account. The values never go to the window. Fails
+/// when they cannot be read right now.
+#[tauri::command]
+pub async fn list_proxy_header_names(
+    app: AppHandle,
+    account_id: i64,
+) -> Result<Vec<String>, String> {
+    let accounts = app.state::<Accounts>().inner().clone();
+    let stored = accounts
+        .stored_connection(account_id)
+        .await
+        .map_err(|error| unreadable_connection(account_id, error).to_string())?;
+    Ok(stored
+        .map(|connection| connection.secrets.proxy_headers)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|header| header.name)
+        .collect())
+}
+
+/// The stored settings of the Account the user signs in to again, when `entered` needs a value of
+/// them.
+async fn stored_connection(
+    app: &AppHandle,
+    account_id: Option<i64>,
+    entered: &[EnteredHeader],
+) -> Result<Option<ConnectionSettings>, CredentialError> {
+    let Some(id) = account_id else {
+        return Ok(None);
+    };
+    if entered.iter().all(|header| header.value.is_some()) {
+        return Ok(None);
+    }
+    let accounts = app.state::<Accounts>().inner().clone();
+    accounts
+        .stored_connection(id)
+        .await
+        .map_err(|error| unreadable_connection(id, error))
+}
+
+fn unreadable_connection(id: i64, error: CredentialError) -> CredentialError {
+    log::warn!("Account {id}: its stored connection settings cannot be read: {error}");
+    error
 }
 
 /// The device name the sign-in form starts with: `Paperless-AI Desktop (<host name>)`.
@@ -556,6 +615,7 @@ pub async fn sign_in(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
+    proxy_headers: Option<Vec<EnteredHeader>>,
     username: String,
     password: String,
     device_name: String,
@@ -564,7 +624,11 @@ pub async fn sign_in(
         username: &username,
         password: &password,
     };
-    run_sign_in(&app, account_id, &url, &device_name, credentials).await
+    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+        Ok(connection) => connection,
+        Err(outcome) => return outcome,
+    };
+    run_sign_in(&app, account_id, &connection, &device_name, credentials).await
 }
 
 /// The second sign-in step: the two-factor code with the ticket from [`sign_in`].
@@ -573,6 +637,7 @@ pub async fn sign_in_with_code(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
+    proxy_headers: Option<Vec<EnteredHeader>>,
     ticket: String,
     code: String,
     device_name: String,
@@ -581,7 +646,11 @@ pub async fn sign_in_with_code(
         ticket: &ticket,
         code: &code,
     };
-    run_sign_in(&app, account_id, &url, &device_name, credentials).await
+    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+        Ok(connection) => connection,
+        Err(outcome) => return outcome,
+    };
+    run_sign_in(&app, account_id, &connection, &device_name, credentials).await
 }
 
 /// Signs in with an API Key the user pasted, after checking it with an authenticated request.
@@ -590,9 +659,10 @@ pub async fn sign_in_with_api_key(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
+    proxy_headers: Option<Vec<EnteredHeader>>,
     api_key: String,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(&url).await {
+    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -617,9 +687,10 @@ pub async fn sign_in_with_api_token(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
+    proxy_headers: Option<Vec<EnteredHeader>>,
     api_token: String,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(&url).await {
+    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -634,11 +705,12 @@ pub async fn sign_in_with_ngx_password(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
+    proxy_headers: Option<Vec<EnteredHeader>>,
     username: String,
     password: String,
     code: Option<String>,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(&url).await {
+    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -709,30 +781,41 @@ pub async fn decline_other_user(app: AppHandle) {
 }
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
-/// password or API Key is sent where the policy forbids it.
-async fn allowed_connection(url: &str) -> Result<ConnectionSettings, SignInOutcome> {
+/// password or API Key is sent where the policy forbids it. The Proxy Headers were checked there, too.
+async fn allowed_connection(
+    app: &AppHandle,
+    url: &str,
+    account_id: Option<i64>,
+    proxy_headers: Option<Vec<EnteredHeader>>,
+) -> Result<ConnectionSettings, SignInOutcome> {
+    let refused = || SignInOutcome::failed(SignInFailure::Refused);
     let url = normalise_url(url);
+    let entered = proxy_headers.unwrap_or_default();
+    let stored = stored_connection(app, account_id, &entered)
+        .await
+        .map_err(|_| SignInOutcome::failed(SignInFailure::StoredHeadersUnavailable))?;
+    let headers = proxy_headers::resolve(&entered, &url, stored.as_ref()).map_err(|_| refused())?;
     match check_url(&url).await {
-        Ok(UrlPolicy::Allowed { .. }) => Ok(ConnectionSettings::new(url)),
-        _ => Err(SignInOutcome::failed(SignInFailure::Refused)),
+        Ok(UrlPolicy::Allowed { .. }) => {
+            let mut connection = ConnectionSettings::new(url);
+            connection.secrets.proxy_headers = headers;
+            Ok(connection)
+        }
+        _ => Err(refused()),
     }
 }
 
 async fn run_sign_in(
     app: &AppHandle,
     account_id: Option<i64>,
-    url: &str,
+    connection: &ConnectionSettings,
     device_name: &str,
     entered: Credentials<'_>,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(url).await {
-        Ok(connection) => connection,
-        Err(outcome) => return outcome,
-    };
-    let Ok(client) = HttpInstanceClient::new(&connection, None) else {
+    let Ok(client) = HttpInstanceClient::new(connection, None) else {
         return SignInOutcome::failed(SignInFailure::Refused);
     };
-    let account = match account::sign_in(&client, &connection, device_name, entered).await {
+    let account = match account::sign_in(&client, connection, device_name, entered).await {
         Ok(account) => account,
         Err(outcome) => return outcome,
     };

@@ -546,6 +546,12 @@ describe("TauriDesktopAdapter", () => {
     tauri.invoke.mockResolvedValue({ kind: "notFound" });
     await expect(new TauriDesktopAdapter().checkInstance("nas.local")).resolves.toEqual({ kind: "notFound" });
     expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local" });
+    const proxyHeaders = [{ name: "X-Proxy-Auth", value: null }];
+    const adapter = new TauriDesktopAdapter();
+    await adapter.checkInstance("nas.local", { accountId: 4, proxyHeaders });
+    expect(tauri.invoke).toHaveBeenCalledWith("check_instance", { url: "nas.local", accountId: 4, proxyHeaders });
+    await adapter.listProxyHeaderNames(4);
+    expect(tauri.invoke).toHaveBeenCalledWith("list_proxy_header_names", { accountId: 4 });
   });
 
   it("signs in through the sign_in and sign_in_with_code commands", async () => {

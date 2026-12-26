@@ -14,7 +14,7 @@ function setup(instances: Record<string, InstanceCheck> = {}, onCancel?: () => v
   const signedIn = vi.fn();
   const signIn = new SignInController(fake, signedIn);
   // Wired as in +page.svelte: each check result reaches the sign-in form.
-  const controller = new ConnectController(fake, (instance) => signIn.setInstance(instance));
+  const controller = new ConnectController(fake, (instance, headers) => signIn.setInstance(instance, headers));
   render(ConnectScreen, { controller, signIn, onCancel });
   return { controller, signIn, signedIn, fake };
 }
@@ -343,5 +343,75 @@ describe("ConnectScreen", () => {
       "Paperless-AI 4.9.0 oder neuer ist erforderlich (gefunden: 4.8.2)",
     );
     expect(screen.getByText(de.connect_welcome_title)).toBeInTheDocument();
+  });
+
+  it("signs in behind a proxy, shows only the stored names later and removes a header", async () => {
+    const { controller, signIn, signedIn, fake } = setup();
+    expect(screen.queryByText(en.proxy_headers_hint)).not.toBeInTheDocument();
+    await checkAddress("proxy.example.com");
+    expect(screen.getByTestId("connect-message")).toHaveTextContent(en.connect_proxy_answers);
+    expect(screen.getByText(en.proxy_headers_hint)).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: en.proxy_header_add }));
+    const name = screen.getByLabelText(en.proxy_header_name);
+    await vi.waitFor(() => expect(name).toHaveFocus());
+    await fireEvent.input(name, { target: { value: "Cookie" } });
+    await fireEvent.input(screen.getByLabelText(en.proxy_header_value), { target: { value: "demo" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+    expect(await screen.findByTestId("proxy-header-problem")).toHaveTextContent("Cookie");
+    expect(name).toHaveAccessibleDescription(/Cookie/);
+
+    await fireEvent.input(name, { target: { value: "X-Proxy-Auth" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+    await screen.findByTestId("sign-in-form");
+    await enterCredentials("anna", FAKE_PASSWORD);
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalled());
+    const account = signedIn.mock.calls[0][0].account;
+    expect(await fake.listProxyHeaderNames(account.id)).toEqual(["X-Proxy-Auth"]);
+
+    // Again: the header is there by name, and the check gets through with its stored value.
+    controller.open(account);
+    signIn.reset(account.id);
+    await vi.waitFor(() => expect(controller.canSignIn).toBe(true));
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_advanced_options }));
+    expect(screen.getByLabelText(en.proxy_header_name)).toHaveValue("X-Proxy-Auth");
+    expect(screen.getByLabelText(en.proxy_header_name)).toHaveAttribute("readonly");
+    expect(screen.getByLabelText(en.proxy_header_value)).toHaveValue("");
+    expect(screen.getByLabelText(en.proxy_header_value)).toHaveAttribute("placeholder", en.proxy_header_unchanged);
+
+    await fireEvent.click(screen.getByRole("button", { name: en.proxy_header_remove }));
+    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_continue }));
+    await vi.waitFor(() => expect(screen.getByTestId("connect-message")).toHaveTextContent(en.connect_proxy_answers));
+  });
+
+  it("locks the options of an Account until its stored headers are known", async () => {
+    const { controller, fake } = setup();
+    fake.failNext("listProxyHeaderNames");
+    controller.open({
+      id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna",
+    });
+    expect(await screen.findByTestId("connect-message")).toHaveTextContent(en.connect_stored_headers_unavailable);
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_advanced_options }));
+    expect(screen.getByRole("button", { name: en.proxy_header_add })).toBeDisabled();
+    expect(screen.getByTestId("sign-in-form")).toBeDisabled();
+
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_retry }));
+    await vi.waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
+    expect(screen.getByRole("button", { name: en.proxy_header_add })).toBeEnabled();
+  });
+
+  it("opens the options of an Account when a proxy refuses the sign-in", async () => {
+    const { controller, signIn, fake } = setup();
+    controller.open({
+      id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna",
+    });
+    await vi.waitFor(() => expect(controller.canSignIn).toBe(true));
+    vi.spyOn(fake, "signIn").mockResolvedValue({ kind: "failed", reason: "proxyRefused", message: null });
+    signIn.username = "anna";
+    signIn.password = FAKE_PASSWORD;
+    await signIn.submit();
+    await vi.waitFor(() => expect(controller.headers.open).toBe(true));
+    expect(screen.getByTestId("sign-in-message")).toHaveTextContent(en.connect_proxy_answers);
   });
 });

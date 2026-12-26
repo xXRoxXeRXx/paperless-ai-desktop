@@ -20,6 +20,9 @@ pub enum NgxProbe {
     PaperlessNgx,
     /// Django's host check refused the address (`PAPERLESS_ALLOWED_HOSTS`, enforced since 3.5).
     HostNotAllowed { host: String },
+    /// A redirect, or a 401 or 403 without the body of Django REST framework: a reverse proxy or its
+    /// sign-in page answers.
+    ProxyAnswers,
     /// Something else, or nothing, answers.
     NotPaperlessNgx,
 }
@@ -67,6 +70,10 @@ async fn classify(response: Response, host: String) -> NgxProbe {
             NgxProbe::PaperlessNgx
         }
         StatusCode::BAD_REQUEST if is_host_refusal(&body) => NgxProbe::HostNotAllowed { host },
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if !has_detail(&body) => {
+            NgxProbe::ProxyAnswers
+        }
+        status if status.is_redirection() => NgxProbe::ProxyAnswers,
         _ => NgxProbe::NotPaperlessNgx,
     }
 }
@@ -164,10 +171,6 @@ mod tests {
             ResponseTemplate::new(401)
                 .insert_header("www-authenticate", "Bearer")
                 .set_body_json(json!({ "detail": NOT_PROVIDED })),
-            ResponseTemplate::new(401)
-                .insert_header("www-authenticate", "Token")
-                .set_body_string("<html>login</html>"),
-            ResponseTemplate::new(302).insert_header("location", "/login"),
             ResponseTemplate::new(200).set_body_string("<html>a router</html>"),
             ResponseTemplate::new(400).set_body_json(json!({ "error": "bad" })),
         ];
@@ -176,6 +179,24 @@ mod tests {
             assert_eq!(
                 probe(&server.uri().as_str().into()).await,
                 NgxProbe::NotPaperlessNgx
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proxy_in_front_is_told_apart() {
+        let answers = [
+            ResponseTemplate::new(302).insert_header("location", "https://auth.example/login"),
+            ResponseTemplate::new(401)
+                .insert_header("www-authenticate", "Basic realm=\"home\"")
+                .set_body_string("<html>401 Authorization Required</html>"),
+            ResponseTemplate::new(403).set_body_string("<html>Forbidden</html>"),
+        ];
+        for answer in answers {
+            let server = server_answering(answer).await;
+            assert_eq!(
+                probe(&server.uri().as_str().into()).await,
+                NgxProbe::ProxyAnswers
             );
         }
     }

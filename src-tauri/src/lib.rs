@@ -109,6 +109,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
             commands::check_instance,
+            commands::list_proxy_header_names,
             commands::default_device_name,
             commands::list_accounts,
             commands::sign_in,

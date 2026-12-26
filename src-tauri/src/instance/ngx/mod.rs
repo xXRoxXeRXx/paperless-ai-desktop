@@ -240,6 +240,25 @@ impl NgxInstanceClient {
         .await
     }
 
+    /// [`Self::send_json`] for a request that changes something. A firewall may refuse just this one,
+    /// which must not hold up the others, so after a 403 of a proxy a small request tells whether it
+    /// lets anything through.
+    pub(crate) async fn send_change<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, InstanceError> {
+        match self.send_json(request).await {
+            Err(InstanceError::ProxyRefused { status: 403 }) => {
+                self.negotiate().await?;
+                Err(InstanceError::Forbidden {
+                    code: None,
+                    message: None,
+                })
+            }
+            answer => answer,
+        }
+    }
+
     /// Sends `request` and returns the response if its status is 2xx.
     pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response, InstanceError> {
         transport::send(request, |refusal| self.map_refusal(refusal)).await
@@ -299,6 +318,12 @@ fn map_status(
         .ok()
         .and_then(|body| body.detail);
     match status {
+        // Django REST framework explains each refusal; a proxy answers a page or nothing.
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if detail.is_none() => {
+            InstanceError::ProxyRefused {
+                status: status.as_u16(),
+            }
+        }
         StatusCode::BAD_REQUEST if is_host_refusal(body) => InstanceError::HostNotAllowed {
             host: host.to_owned(),
         },
@@ -335,9 +360,9 @@ fn map_status(
         status if status.is_server_error() => InstanceError::Server {
             status: status.as_u16(),
         },
-        status if status.is_redirection() => {
-            InstanceError::Other(format!("Paperless-ngx redirected the request ({status})"))
-        }
+        status if status.is_redirection() => InstanceError::ProxyRefused {
+            status: status.as_u16(),
+        },
         status => InstanceError::Other(detail.unwrap_or_else(|| status.to_string())),
     }
 }
@@ -781,6 +806,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_proxy_that_refuses_one_file_does_not_stop_the_others() {
+        let settings = || {
+            ResponseTemplate::new(200)
+                .insert_header("X-Api-Version", "10")
+                .set_body_json(json!({ "user": { "id": 1, "username": "anna" } }))
+        };
+        for (later, expected) in [
+            (
+                settings(),
+                InstanceError::Forbidden {
+                    code: None,
+                    message: None,
+                },
+            ),
+            (
+                ResponseTemplate::new(403),
+                InstanceError::ProxyRefused { status: 403 },
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(path(UI_SETTINGS_PATH))
+                .respond_with(settings())
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(path(UI_SETTINGS_PATH))
+                .respond_with(later)
+                .mount(&server)
+                .await;
+            Mock::given(path("/api/documents/post_document/"))
+                .respond_with(ResponseTemplate::new(403).set_body_string("<html>blocked</html>"))
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a.pdf");
+            std::fs::write(&file, b"%PDF").unwrap();
+            let upload = UploadFile {
+                path: &file,
+                filename: "a.pdf",
+                sha256: "sha",
+                tag: None,
+            };
+            assert_eq!(client(&server).upload(&upload).await, Err(expected));
+        }
+    }
+
+    #[tokio::test]
     async fn redirects_are_not_followed() {
         let server = answering(
             ResponseTemplate::new(302).insert_header("Location", "https://elsewhere.example/"),
@@ -788,7 +860,7 @@ mod tests {
         .await;
         assert!(matches!(
             client(&server).connect().await,
-            Err(InstanceError::Other(message)) if message.contains("redirected")
+            Err(InstanceError::ProxyRefused { status: 302 })
         ));
     }
 

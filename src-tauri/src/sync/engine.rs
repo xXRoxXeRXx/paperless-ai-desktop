@@ -140,7 +140,7 @@ impl SyncEngine {
         Ok(resumed)
     }
 
-    /// After a sign-in: clears a pending `SignInRequired`, `CompanionMode` or `HttpRefused` state and wakes the
+    /// After a sign-in: clears a pending `SignInRequired`, `CompanionMode`, `HttpRefused` or `ProxyRefused` state and wakes the
     /// runner if one was cleared. Returns whether the state was cleared.
     pub fn after_sign_in(&self) -> bool {
         let cleared = self.status.clear_after_sign_in();

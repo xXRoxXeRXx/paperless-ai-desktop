@@ -27,7 +27,7 @@
 use super::control::{StartRefresh, SyncControl};
 use super::process::record_activity;
 use super::progress::{ProgressSink, ProgressTracker};
-use super::retry::{backoff, Interruption, HTTP_REFUSED_DELAY};
+use super::retry::{backoff, Interruption, HTTP_REFUSED_DELAY, PROXY_REFUSED_DELAY};
 use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
@@ -763,6 +763,7 @@ fn after_run(outcome: &RunOutcome, offline_runs: &mut u32) -> (SyncStatus, Durat
                 (SyncStatus::Synchronizing, wait)
             }
             Some(Interruption::HttpRefused) => (SyncStatus::HttpRefused, HTTP_REFUSED_DELAY),
+            Some(Interruption::ProxyRefused) => (SyncStatus::ProxyRefused, PROXY_REFUSED_DELAY),
             Some(Interruption::SignInRequired) => (SyncStatus::SignInRequired, IDLE_POLL),
             // The sign-out sets the state shown; the next run finds no client.
             Some(Interruption::SignedOut) => {
@@ -830,10 +831,13 @@ where
     let due = local_files::count_due_pending(&service.pool, now_ms())
         .await
         .unwrap_or_default();
-    // Offline and HttpRefused stay until a run gets through.
+    // Offline, HttpRefused and ProxyRefused stay until a run gets through.
     if due > 0
         && !service.control.signed_out_since(sign_outs)
-        && !matches!(status.get(), SyncStatus::Offline | SyncStatus::HttpRefused)
+        && !matches!(
+            status.get(),
+            SyncStatus::Offline | SyncStatus::HttpRefused | SyncStatus::ProxyRefused
+        )
     {
         status.set(SyncStatus::Synchronizing);
     }
@@ -1227,6 +1231,38 @@ mod tests {
             assert_eq!(fixture.outcomes().await, before);
 
             // Local again: the same row is due at once and goes through.
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+            assert!(
+                matches!(outcome, RunOutcome::Idle(summary) if summary.uploaded == 1),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusing_proxy_stops_the_run_and_leaves_the_rows_alone() {
+        for (fake, refused_call) in [
+            (FakeInstance::builtin(), CallKind::Upload),
+            (FakeInstance::ngx(9), CallKind::FindDocumentByChecksum),
+        ] {
+            let fixture = Fixture::new(fake).await;
+            fixture.add_many(1).await;
+            let before = fixture.outcomes().await;
+            let refused = InstanceError::ProxyRefused { status: 302 };
+            fixture.fake.fail_next(refused_call, refused.clone());
+
+            let outcome = run_until_idle(&fixture.context()).await.unwrap();
+            assert_eq!(
+                outcome,
+                RunOutcome::Interrupted(refused, RunSummary::default())
+            );
+            assert_eq!(
+                after_run(&outcome, &mut 0),
+                (SyncStatus::ProxyRefused, PROXY_REFUSED_DELAY)
+            );
+            assert_eq!(fixture.outcomes().await, before);
+
+            // The proxy lets it through again: the same row is due at once and goes through.
             let outcome = run_until_idle(&fixture.context()).await.unwrap();
             assert!(
                 matches!(outcome, RunOutcome::Idle(summary) if summary.uploaded == 1),

@@ -4,10 +4,14 @@
 //! Paperless-AI's `GET /api/session` is asked first. When that does not answer like Paperless-AI,
 //! an unauthenticated request checks for Paperless-ngx ([`ngx::detect`]). Paperless-ngx names its
 //! version only to an authenticated request, so its version is checked at sign-in.
+//!
+//! Paperless-ngx itself redirects `/api/session` to its login page, so only when it is not found
+//! either does a redirect mean that a proxy answers.
 
 use super::address::{check_url, normalise_url, UrlPolicy};
 use super::connection::ConnectionSettings;
 use super::ngx::detect::{self, NgxProbe};
+use super::proxy_headers::{self, EnteredHeader, HeaderProblem, InvalidProxyHeader};
 use super::{
     ArchiveMode, HttpInstanceClient, InstanceError, InstanceKind, PaperlessAiClient, SessionInfo,
 };
@@ -42,34 +46,59 @@ pub enum InstanceCheck {
     HostNotAllowed { host: String },
     /// `http://` to an address outside the user's network.
     HttpRefused,
+    /// A redirect, or a 401 or 403 that comes from neither kind of Instance: a reverse proxy or its
+    /// sign-in page answers.
+    ProxyAnswers,
+    /// The Proxy Header in row `index` (from 0) cannot be used; nothing was sent.
+    InvalidProxyHeader {
+        index: usize,
+        problem: HeaderProblem,
+    },
+    /// The Proxy Headers stored for the Account cannot be read right now; nothing was sent.
+    StoredHeadersUnavailable,
     /// Neither Paperless-AI nor Paperless-ngx answers at this address.
     NotFound,
 }
 
-/// Normalises `input`, applies the HTTP policy and finds out which kind of Instance answers.
-pub async fn check_instance(input: &str) -> InstanceCheck {
+/// Normalises `input`, checks the Proxy Headers in `entered`, applies the HTTP policy and finds out
+/// which kind of Instance answers. `stored` are the settings of the Account the user signs in to
+/// again; they fill in the values `entered` leaves out.
+pub async fn check_instance(
+    input: &str,
+    entered: &[EnteredHeader],
+    stored: Option<&ConnectionSettings>,
+) -> InstanceCheck {
     let url = normalise_url(input);
+    let mut connection = ConnectionSettings::new(url.clone());
+    connection.secrets.proxy_headers = match proxy_headers::resolve(entered, &url, stored) {
+        Ok(headers) => headers,
+        Err(InvalidProxyHeader { index, problem }) => {
+            return InstanceCheck::InvalidProxyHeader { index, problem }
+        }
+    };
     let encrypted = match check_url(&url).await {
         Ok(UrlPolicy::Allowed { encrypted }) => encrypted,
         Ok(UrlPolicy::Refused) => return InstanceCheck::HttpRefused,
         Err(_) => return InstanceCheck::NotFound,
     };
-    let connection = ConnectionSettings::new(url.clone());
     let client = match HttpInstanceClient::new(&connection, None) {
         Ok(client) => client,
         Err(_) => return InstanceCheck::NotFound,
     };
     match session_outcome(url.clone(), encrypted, client.get_session().await) {
-        InstanceCheck::NotFound => {
+        blocked @ (InstanceCheck::NotFound | InstanceCheck::ProxyAnswers) => {
             let probe = detect::probe(&connection).await;
-            ngx_outcome(url, encrypted, probe)
+            match ngx_outcome(url, encrypted, probe) {
+                InstanceCheck::NotFound => blocked,
+                outcome => outcome,
+            }
         }
         outcome => outcome,
     }
 }
 
 /// Maps the answer of `GET /api/session` to the outcome shown to the user. [`InstanceCheck::NotFound`]
-/// means "not Paperless-AI".
+/// and [`InstanceCheck::ProxyAnswers`] mean "not Paperless-AI".
 pub fn session_outcome(
     url: String,
     encrypted: bool,
@@ -91,6 +120,7 @@ pub fn session_outcome(
         },
         Ok(SessionInfo { archive: None, .. }) => InstanceCheck::ArchiveNotSetUp,
         Err(InstanceError::VersionTooOld { found }) => InstanceCheck::VersionTooOld { found },
+        Err(InstanceError::ProxyRefused { .. }) => InstanceCheck::ProxyAnswers,
         Err(_) => InstanceCheck::NotFound,
     }
 }
@@ -105,6 +135,7 @@ pub fn ngx_outcome(url: String, encrypted: bool, probe: NgxProbe) -> InstanceChe
             version: None,
         },
         NgxProbe::HostNotAllowed { host } => InstanceCheck::HostNotAllowed { host },
+        NgxProbe::ProxyAnswers => InstanceCheck::ProxyAnswers,
         NgxProbe::NotPaperlessNgx => InstanceCheck::NotFound,
     }
 }
@@ -114,8 +145,95 @@ mod tests {
     use super::*;
     use crate::instance::FakeInstance;
     use serde_json::json;
-    use wiremock::matchers::path;
+    use wiremock::matchers::{any, header, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Without Proxy Headers.
+    async fn check_instance(input: &str) -> InstanceCheck {
+        super::check_instance(input, &[], None).await
+    }
+
+    fn row(name: &str, value: Option<&str>) -> EnteredHeader {
+        EnteredHeader {
+            name: name.into(),
+            value: value.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn check_gets_through_a_proxy_with_its_header_for_both_kinds() {
+        let paperless_ai = ResponseTemplate::new(200).set_body_json(json!({
+            "version": "4.9.3", "archive": { "mode": "builtin", "officeDocuments": true }
+        }));
+        let paperless_ngx = ResponseTemplate::new(401)
+            .insert_header("www-authenticate", "Token")
+            .set_body_json(json!({ "detail": "Authentication credentials were not provided." }));
+        for (instance_path, answer, kind) in [
+            ("/api/session", paperless_ai, InstanceKind::PaperlessAi),
+            (
+                "/api/ui_settings/",
+                paperless_ngx,
+                InstanceKind::PaperlessNgx,
+            ),
+        ] {
+            for refusal in [
+                ResponseTemplate::new(302).insert_header("location", "https://auth.example/"),
+                ResponseTemplate::new(401).set_body_string("401 Unauthorized"),
+                ResponseTemplate::new(403).set_body_string("<html>Forbidden</html>"),
+            ] {
+                let server = MockServer::start().await;
+                Mock::given(path(instance_path))
+                    .and(header("x-proxy-auth", "secret"))
+                    .respond_with(answer.clone())
+                    .mount(&server)
+                    .await;
+                Mock::given(any())
+                    .respond_with(refusal)
+                    .mount(&server)
+                    .await;
+
+                let url = server.uri();
+                assert_eq!(check_instance(&url).await, InstanceCheck::ProxyAnswers);
+                let entered = [row("X-Proxy-Auth", Some("secret"))];
+                let outcome = super::check_instance(&url, &entered, None).await;
+                assert!(
+                    matches!(outcome, InstanceCheck::Connected { instance_kind, .. } if instance_kind == kind),
+                    "{outcome:?}"
+                );
+
+                // The stored value, for the address it belongs to.
+                let mut stored = ConnectionSettings::new(url.clone());
+                stored.secrets.proxy_headers = vec![crate::instance::ProxyHeader {
+                    name: "X-Proxy-Auth".into(),
+                    value: "secret".into(),
+                }];
+                let kept = [row("X-Proxy-Auth", None)];
+                let outcome = super::check_instance(&url, &kept, Some(&stored)).await;
+                assert!(
+                    matches!(outcome, InstanceCheck::Connected { .. }),
+                    "{outcome:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unusable_header_is_refused_before_anything_is_sent() {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let entered = [row("X-Proxy", Some("a")), row("Host", Some("b"))];
+        assert_eq!(
+            super::check_instance(&server.uri(), &entered, None).await,
+            InstanceCheck::InvalidProxyHeader {
+                index: 1,
+                problem: HeaderProblem::ReservedName
+            }
+        );
+    }
 
     #[tokio::test]
     async fn outcome_from_the_fake_in_both_modes() {
@@ -242,6 +360,18 @@ mod tests {
             })
             .unwrap(),
             json!({ "kind": "versionTooOld", "found": "4.8" })
+        );
+        assert_eq!(
+            serde_json::to_value(InstanceCheck::ProxyAnswers).unwrap(),
+            json!({ "kind": "proxyAnswers" })
+        );
+        assert_eq!(
+            serde_json::to_value(InstanceCheck::InvalidProxyHeader {
+                index: 1,
+                problem: HeaderProblem::InvalidValue
+            })
+            .unwrap(),
+            json!({ "kind": "invalidProxyHeader", "index": 1, "problem": "invalidValue" })
         );
         assert_eq!(
             serde_json::to_value(InstanceCheck::ArchiveNotSetUp).unwrap(),

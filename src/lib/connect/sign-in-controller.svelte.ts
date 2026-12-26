@@ -1,4 +1,4 @@
-import type { Account, AccountPort, SignInFailure, SignInOutcome } from "../tauri/desktop-adapter";
+import type { Account, AccountPort, EnteredProxyHeader, SignInFailure, SignInOutcome, SignInTarget } from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 import type { ConnectedInstance } from "./connect-controller.svelte";
 
@@ -48,6 +48,8 @@ const FAILURE_KEYS: Record<SignInFailure, string> = {
   invalidToken: "signin_error_invalid_token",
   ngxVersionTooOld: "signin_error_ngx_version_too_old",
   hostNotAllowed: "signin_error_host_not_allowed",
+  proxyRefused: "connect_proxy_answers",
+  storedHeadersUnavailable: "connect_stored_headers_unavailable",
   other: "signin_error_other",
 };
 
@@ -94,6 +96,8 @@ export class SignInController {
   readonly #onSignedIn: (status: SignedIn) => void;
   /** The checked Instance the form signs in to; `null` until an address was checked. */
   #instance = $state<ConnectedInstance | null>(null);
+  /** The Proxy Headers `#instance` was checked with. */
+  #proxyHeaders: EnteredProxyHeader[] = [];
   /** The Account the user signs in to again; without it they add one. */
   #accountId: number | undefined;
   #ticket: string | null = null;
@@ -188,11 +192,16 @@ export class SignInController {
    * The checked Instance changed (`ConnectController` reports each check). A new or discarded
    * address cancels what belongs to the old one.
    */
-  setInstance(instance: ConnectedInstance | null): void {
+  setInstance(instance: ConnectedInstance | null, proxyHeaders: EnteredProxyHeader[] = []): void {
     if ((instance?.url ?? null) !== (this.#instance?.url ?? null)) this.cancel();
     this.#instance = instance;
+    this.#proxyHeaders = instance ? proxyHeaders : [];
     // A pasted credential of the other kind of Instance does not fit this one.
     if (instance && this.step === (this.isNgx ? "apiKey" : "apiToken")) this.backToPassword();
+  }
+
+  #target(url: string): SignInTarget {
+    return { url, accountId: this.#accountId, proxyHeaders: this.#proxyHeaders };
   }
 
   /** Sends what the current form holds: API Token, password, API Key or two-factor code. */
@@ -225,8 +234,7 @@ export class SignInController {
     if (!this.canSubmit) return;
     const outcome = await this.#run(() =>
       this.#adapter.signInWithNgxPassword({
-        url,
-        accountId: this.#accountId,
+        ...this.#target(url),
         username: this.username,
         password: this.password,
         code,
@@ -241,8 +249,7 @@ export class SignInController {
     this.#url = url;
     const outcome = await this.#run(() =>
       this.#adapter.signIn({
-        url,
-        accountId: this.#accountId,
+        ...this.#target(url),
         username: this.username,
         password: this.password,
         deviceName: this.deviceName,
@@ -258,8 +265,7 @@ export class SignInController {
     const url = this.#url;
     const outcome = await this.#run(() =>
       this.#adapter.signInWithCode({
-        url,
-        accountId: this.#accountId,
+        ...this.#target(url),
         ticket,
         code: this.code,
         deviceName: this.deviceName,
@@ -272,7 +278,7 @@ export class SignInController {
   async #submitApiKey(url: string): Promise<void> {
     if (!this.canSubmitApiKey) return;
     const outcome = await this.#run(() =>
-      this.#adapter.signInWithApiKey({ url, accountId: this.#accountId, apiKey: this.apiKey }),
+      this.#adapter.signInWithApiKey({ ...this.#target(url), apiKey: this.apiKey }),
     );
     if (outcome) this.#apply(outcome);
   }
@@ -281,7 +287,7 @@ export class SignInController {
   async #submitApiToken(url: string): Promise<void> {
     if (!this.canSubmitApiToken) return;
     const outcome = await this.#run(() =>
-      this.#adapter.signInWithApiToken({ url, accountId: this.#accountId, apiToken: this.apiToken }),
+      this.#adapter.signInWithApiToken({ ...this.#target(url), apiToken: this.apiToken }),
     );
     if (outcome) this.#apply(outcome);
   }

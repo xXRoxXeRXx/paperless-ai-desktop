@@ -37,7 +37,7 @@ impl From<&str> for ConnectionSettings {
 /// before it stay readable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionSecrets {
-    /// Stored, but neither entered nor sent yet (issue #76).
+    /// Sent with every request to the Instance; checked by [`super::proxy_headers`] when entered.
     #[serde(default)]
     pub proxy_headers: Vec<ProxyHeader>,
 }

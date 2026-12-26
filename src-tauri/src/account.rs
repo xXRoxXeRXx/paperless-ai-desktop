@@ -140,6 +140,10 @@ pub enum SignInFailure {
     NgxVersionTooOld,
     /// Paperless-ngx refused the host name (`PAPERLESS_ALLOWED_HOSTS`). `message` names the host.
     HostNotAllowed,
+    /// A proxy in front of the Instance answered instead of it.
+    ProxyRefused,
+    /// The Proxy Headers stored for the Account cannot be read right now; nothing was sent.
+    StoredHeadersUnavailable,
     /// Anything else.
     Other,
 }
@@ -407,6 +411,7 @@ fn ngx_failure(error: InstanceError) -> SignInOutcome {
             message: Some(host),
         },
         InstanceError::HttpRefused { .. } => SignInOutcome::failed(SignInFailure::Refused),
+        InstanceError::ProxyRefused { .. } => SignInOutcome::failed(SignInFailure::ProxyRefused),
         InstanceError::Network(_) | InstanceError::Server { .. } => {
             SignInOutcome::failed(SignInFailure::Unreachable)
         }
@@ -478,6 +483,7 @@ fn failure(error: InstanceError, code_step: bool) -> SignInOutcome {
         InstanceError::Forbidden { .. } => SignInFailure::Forbidden,
         InstanceError::RateLimited { .. } => SignInFailure::RateLimited,
         InstanceError::HttpRefused { .. } => SignInFailure::Refused,
+        InstanceError::ProxyRefused { .. } => SignInFailure::ProxyRefused,
         InstanceError::Network(_) => SignInFailure::Unreachable,
         _ => SignInFailure::Other,
     };
@@ -500,6 +506,16 @@ mod tests {
     use std::sync::Arc;
 
     const URL: &str = "https://paperless.example.com";
+
+    #[test]
+    fn a_refusing_proxy_is_not_a_wrong_credential() {
+        let refused = || InstanceError::ProxyRefused { status: 302 };
+        let expected = SignInOutcome::failed(SignInFailure::ProxyRefused);
+        assert_eq!(failure(refused(), false), expected);
+        assert_eq!(failure(refused(), true), expected);
+        assert_eq!(ngx_failure(refused()), expected);
+        assert_eq!(ngx_password_failure(refused()), expected);
+    }
 
     #[tokio::test]
     async fn api_token_sign_in_answers_a_paperless_ngx_account() {

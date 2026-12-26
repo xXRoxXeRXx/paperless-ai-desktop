@@ -12,7 +12,10 @@
   let { session, onSignInAgain }: { session: AccountSession; onSignInAgain?: () => void } = $props();
 
   // The archive mode and version are read each time the page opens.
-  onMount(() => void session.instance.load());
+  onMount(() => {
+    void session.instance.load();
+    void session.loadProxyHeaderNames();
+  });
 
   const account = $derived(session.account);
   const instance = $derived(session.instance);
@@ -50,6 +53,20 @@
           {account.instanceUrl}
         </dd>
       </div>
+      {#if session.state === "signedIn" && session.proxyHeaderNames.length > 0}
+        <div class={row}>
+          <dt class={term}>{$_("proxy_headers")}</dt>
+          <!-- Only the names: the values are secret. -->
+          <dd class="{value} flex items-center gap-3 text-[0.83rem]">
+            <span class="min-w-0 flex-1 break-words" data-testid="settings-account-proxy-headers">
+              {session.proxyHeaderNames.join(", ")}
+            </span>
+            <button class="link-button shrink-0" type="button" onclick={() => onSignInAgain?.()}>
+              {$_("status_sign_in_again")}
+            </button>
+          </dd>
+        </div>
+      {/if}
       <div class={row}>
         <dt class={term}>
           {$_(account.kind === "paperlessNgx" ? "settings_account_archive" : "settings_account_mode")}

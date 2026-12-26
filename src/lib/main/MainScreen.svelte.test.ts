@@ -76,6 +76,7 @@ describe("Accounts in the sidebar", () => {
       ["paused", "status_paused"],
       ["offline", "status_offline"],
       ["httpRefused", "status_http_refused"],
+      ["proxyRefused", "status_proxy_refused"],
       ["signInRequired", "status_sign_in_required"],
       ["companionMode", "status_companion_mode"],
     ] as const;

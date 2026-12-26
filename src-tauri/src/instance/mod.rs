@@ -15,6 +15,7 @@ pub mod http;
 mod kind;
 mod local_only;
 pub mod ngx;
+pub mod proxy_headers;
 mod transport;
 mod types;
 

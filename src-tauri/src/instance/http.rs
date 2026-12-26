@@ -5,7 +5,9 @@
 //! - The API Key goes in the `x-api-key` header, marked sensitive so it never shows in `Debug`
 //!   output. The log gets the method, path and status of each request (debug), never headers,
 //!   query strings or bodies.
+//! - The Proxy Headers of the connection go with every request, marked sensitive as well.
 //! - Redirects are not followed: an HTTPS address must not be able to send the API Key elsewhere.
+//!   They and a 401 or 403 without the Instance's error body are [`InstanceError::ProxyRefused`].
 //! - TLS is rustls with the platform verifier, so certificates trusted by the OS (including a
 //!   private CA at home) are accepted.
 
@@ -18,7 +20,7 @@ use super::{
 };
 use async_trait::async_trait;
 use reqwest::dns::Resolve;
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::multipart::{Form, Part};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -101,6 +103,21 @@ impl HttpInstanceClient {
         Ok(request)
     }
 
+    /// Sends the upload `request`. A firewall may refuse just this file, which must not hold up the
+    /// others, so after a 403 of a proxy a small request tells whether it lets anything through.
+    async fn upload(&self, request: RequestBuilder) -> Result<UploadResult, InstanceError> {
+        match send_json(request).await {
+            Err(InstanceError::ProxyRefused { status: 403 }) => {
+                self.get_session().await?;
+                Err(InstanceError::Forbidden {
+                    code: None,
+                    message: None,
+                })
+            }
+            answer => first_result(answer?),
+        }
+    }
+
     async fn token(&self, body: &TokenRequest<'_>) -> Result<SignInResult, InstanceError> {
         let answer: TokenAnswer =
             send_json(self.request(Method::POST, "/api/auth/token")?.json(body)).await?;
@@ -128,7 +145,8 @@ fn user_agent() -> String {
 }
 
 /// The reqwest client both kinds of Instance use: rustls with the platform verifier, no
-/// redirects (a credential must not follow them elsewhere), the app's User-Agent.
+/// redirects (a credential must not follow them elsewhere), the app's User-Agent, and the Proxy
+/// Headers of `connection`. A header the request sets itself wins over a Proxy Header.
 ///
 /// For an `http://` address the client connects only within the user's network, checked at each
 /// new connection ([`LocalOnlyResolver`], [`VpnOnly`]), and never through a proxy: the proxy would resolve the
@@ -146,6 +164,7 @@ fn build_http_client_with(
 ) -> Result<reqwest::Client, InstanceError> {
     let mut builder = reqwest::Client::builder()
         .user_agent(user_agent())
+        .default_headers(proxy_headers(connection)?)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(120));
@@ -176,6 +195,23 @@ fn build_http_client_with(
     builder
         .build()
         .map_err(|error| InstanceError::Other(format!("HTTP client: {error}")))
+}
+
+fn proxy_headers(connection: &ConnectionSettings) -> Result<HeaderMap, InstanceError> {
+    let mut headers = HeaderMap::new();
+    for header in &connection.secrets.proxy_headers {
+        let (Ok(name), Ok(mut value)) = (
+            HeaderName::from_bytes(header.name.as_bytes()),
+            HeaderValue::from_str(&header.value),
+        ) else {
+            return Err(InstanceError::Other(
+                "a Proxy Header contains invalid characters".to_owned(),
+            ));
+        };
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Ok(headers)
 }
 
 #[derive(Serialize)]
@@ -237,6 +273,12 @@ fn map_refusal(refusal: Refusal) -> InstanceError {
 fn map_status(status: StatusCode, body: ErrorBody, retry_after_secs: Option<u64>) -> InstanceError {
     let ErrorBody { error, code } = body;
     match status {
+        // The Instance explains each refusal; a proxy in front of it answers a page or nothing.
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if error.is_none() && code.is_none() => {
+            InstanceError::ProxyRefused {
+                status: status.as_u16(),
+            }
+        }
         StatusCode::UNAUTHORIZED => InstanceError::Unauthorized {
             code,
             message: error,
@@ -259,9 +301,9 @@ fn map_status(status: StatusCode, body: ErrorBody, retry_after_secs: Option<u64>
         status if status.is_server_error() => InstanceError::Server {
             status: status.as_u16(),
         },
-        status if status.is_redirection() => {
-            InstanceError::Other(format!("the Instance redirected the request ({status})"))
-        }
+        status if status.is_redirection() => InstanceError::ProxyRefused {
+            status: status.as_u16(),
+        },
         status => InstanceError::Other(error.unwrap_or_else(|| status.to_string())),
     }
 }
@@ -386,7 +428,7 @@ impl PaperlessAiClient for HttpInstanceClient {
             .request(Method::POST, "/api/documents/upload")?
             .header("Idempotency-Key", idempotency_key)
             .multipart(form);
-        first_result(send_json(request).await?)
+        self.upload(request).await
     }
 
     async fn upload_document_version(
@@ -406,7 +448,7 @@ impl PaperlessAiClient for HttpInstanceClient {
                 &format!("/api/documents/{document_id}/versions"),
             )?
             .multipart(form);
-        first_result(send_json(request).await?)
+        self.upload(request).await
     }
 
     async fn sign_out(&self) -> Result<(), InstanceError> {
@@ -588,8 +630,184 @@ mod tests {
 
         assert!(matches!(
             client(&server, Some(KEY)).await.get_session().await,
-            Err(InstanceError::Other(_))
+            Err(InstanceError::ProxyRefused { status: 302 })
         ));
+    }
+
+    /// Settings with a Proxy Header, and the server a proxy guards: a request without the header is
+    /// answered by the proxy.
+    async fn behind_a_proxy() -> (ConnectionSettings, MockServer) {
+        let server = MockServer::start().await;
+        Mock::given(|request: &wiremock::Request| {
+            request
+                .headers
+                .get("x-proxy-auth")
+                .is_none_or(|value| value != PROXY_SECRET)
+        })
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "https://auth.example"))
+        .expect(0)
+        .mount(&server)
+        .await;
+        let mut connection = ConnectionSettings::new(server.uri());
+        connection.secrets.proxy_headers = vec![crate::instance::ProxyHeader {
+            name: "X-Proxy-Auth".into(),
+            value: PROXY_SECRET.into(),
+        }];
+        (connection, server)
+    }
+
+    const PROXY_SECRET: &str = "Basic proxy-secret";
+
+    #[tokio::test]
+    async fn every_paperless_ai_request_carries_the_proxy_headers() {
+        let (connection, server) = behind_a_proxy().await;
+        let answer = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+        let uploaded = json!({ "results": [
+            { "filename": "a.pdf", "status": "stored", "documentId": 7, "documentIds": [7] }
+        ] });
+        for (verb, route, response) in [
+            ("GET", "/api/session", answer(session_body("4.9.0"))),
+            (
+                "POST",
+                "/api/auth/token",
+                answer(json!({ "token": KEY, "keyId": 1, "scopes": [],
+                    "user": { "id": 3, "username": "anna", "displayName": null, "role": "member", "avatarUrl": null } })),
+            ),
+            ("DELETE", "/api/auth/token", ResponseTemplate::new(204)),
+            ("GET", "/api/documents/ids", answer(json!({ "ids": [] }))),
+            ("POST", "/api/documents/upload", answer(uploaded.clone())),
+            ("POST", "/api/documents/7/versions", answer(uploaded)),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.pdf");
+        std::fs::write(&file, b"%PDF").unwrap();
+
+        let client = HttpInstanceClient::new(&connection, None).unwrap();
+        client.get_session().await.unwrap();
+        client.sign_in("anna", "pw", "pc", None).await.unwrap();
+        client.list_document_ids().await.unwrap();
+        client
+            .upload_document(&file, "a.pdf", "sha", None)
+            .await
+            .unwrap();
+        client
+            .upload_document_version(7, &file, "a.pdf", "c")
+            .await
+            .unwrap();
+        client.sign_out().await.unwrap();
+        assert!(!format!("{client:?} {connection:?}").contains(PROXY_SECRET));
+        assert!(!format!("{:?}", client.http).contains(PROXY_SECRET));
+    }
+
+    #[tokio::test]
+    async fn every_paperless_ngx_request_carries_the_proxy_headers() {
+        use crate::instance::{ngx::token, InstanceClient, NgxInstanceClient, UploadFile};
+        let (connection, server) = behind_a_proxy().await;
+        let answer = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+        for (verb, route, response) in [
+            ("POST", "/api/token/", answer(json!({ "token": "tok" }))),
+            (
+                "GET",
+                "/api/ui_settings/",
+                answer(json!({ "user": { "id": 1, "username": "anna" } }))
+                    .insert_header("X-Api-Version", "10"),
+            ),
+            ("GET", "/api/documents/", answer(json!({ "results": [] }))),
+            (
+                "POST",
+                "/api/documents/post_document/",
+                answer(json!("task-1")),
+            ),
+            (
+                "GET",
+                "/api/tasks/",
+                answer(json!({ "count": 0, "results": [] })),
+            ),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(response)
+                .expect(1..)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.pdf");
+        std::fs::write(&file, b"%PDF").unwrap();
+
+        let api_token = token::fetch_api_token(&connection, "anna", "pw", None)
+            .await
+            .unwrap();
+        let client = NgxInstanceClient::new(&connection, &api_token).unwrap();
+        client.current_user().await.unwrap();
+        client.find_document_by_checksum("abc").await.unwrap();
+        let upload = UploadFile {
+            path: &file,
+            filename: "a.pdf",
+            sha256: "sha",
+            tag: None,
+        };
+        client.upload(&upload).await.unwrap();
+        let tasks = client.upload_tasks().unwrap();
+        tasks.upload_outcome("task-1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_401_or_403_is_the_instances_only_with_its_error_body() {
+        for status in [401, 403] {
+            for answer in [
+                ResponseTemplate::new(status),
+                ResponseTemplate::new(status).set_body_string("<html>Sign in</html>"),
+                ResponseTemplate::new(status).set_body_json(json!({ "detail": "no" })),
+            ] {
+                assert_eq!(
+                    token_error(answer).await,
+                    InstanceError::ProxyRefused { status }
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_refuses_one_file_does_not_stop_the_others() {
+        for (session, expected) in [
+            (
+                ResponseTemplate::new(200).set_body_json(session_body("4.9.0")),
+                InstanceError::Forbidden {
+                    code: None,
+                    message: None,
+                },
+            ),
+            (
+                ResponseTemplate::new(403),
+                InstanceError::ProxyRefused { status: 403 },
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(path("/api/session"))
+                .respond_with(session)
+                .mount(&server)
+                .await;
+            Mock::given(path("/api/documents/upload"))
+                .respond_with(ResponseTemplate::new(403).set_body_string("<html>blocked</html>"))
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a.pdf");
+            std::fs::write(&file, b"%PDF").unwrap();
+            let result = client(&server, Some(KEY))
+                .await
+                .upload_document(&file, "a.pdf", "sha", None)
+                .await;
+            assert_eq!(result, Err(expected));
+        }
     }
 
     #[tokio::test]

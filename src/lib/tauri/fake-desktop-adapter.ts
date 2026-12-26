@@ -8,15 +8,15 @@ import type {
   AddFolderOutcome,
   ApiKeySignIn,
   ApiTokenSignIn,
+  AvailableUpdate,
   CodeSignIn,
+  ConnectionOptions,
   DesktopAdapter,
   ExclusionOutcome,
   FailedSynchronization,
-  InstanceKind,
   InstanceCheck,
   InstanceInfo,
-  AvailableUpdate,
-  UpdateDownloadEvent,
+  InstanceKind,
   NgxPasswordSignIn,
   PasswordSignIn,
   Preferences,
@@ -24,12 +24,15 @@ import type {
   SendReport,
   SharedFolder,
   SignInOutcome,
+  SignInTarget,
   StateCounts,
   SyncProgress,
   SyncStatus,
   TagOutcome,
+  UpdateDownloadEvent,
   WatchedFolder,
 } from "./desktop-adapter";
+import { demoProxyRefuses, resolveProxyHeaders, type FakeProxyHeaders } from "./fake-proxy";
 
 /** A user of the fake Instance. */
 export interface FakeUser {
@@ -205,6 +208,7 @@ type AppMethod = Exclude<keyof DesktopAdapter, "forAccount">;
 const APP_METHODS: Record<AppMethod, true> = {
   getAppVersion: true,
   checkInstance: true,
+  listProxyHeaderNames: true,
   getDefaultDeviceName: true,
   listAccounts: true,
   signIn: true,
@@ -482,9 +486,31 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return this.state.appVersion;
   }
 
-  async checkInstance(input: string): Promise<InstanceCheck> {
+  /** The Proxy Headers of each Account, by its id. */
+  readonly #proxyHeaders = new Map<number, FakeProxyHeaders>();
+
+  async listProxyHeaderNames(accountId: number): Promise<string[]> {
+    return [...(this.#proxyHeaders.get(accountId)?.values() ?? [])].map(({ name }) => name);
+  }
+
+  #resolveHeaders({ accountId, proxyHeaders = [] }: ConnectionOptions) {
+    return resolveProxyHeaders(proxyHeaders, this.#proxyHeaders.get(accountId ?? 0));
+  }
+
+  /** The demo proxy in front of the Instance does not let this sign-in through. */
+  #refusedByProxy(target: SignInTarget): SignInOutcome | null {
+    const resolved = this.#resolveHeaders(target);
+    if ("problem" in resolved) return { kind: "failed", reason: "refused", message: null };
+    if (!demoProxyRefuses(hostOf(target.url), resolved.headers)) return null;
+    return { kind: "failed", reason: "proxyRefused", message: null };
+  }
+
+  async checkInstance(input: string, options: ConnectionOptions = {}): Promise<InstanceCheck> {
     await this.delay();
     const url = normaliseUrl(input);
+    const resolved = this.#resolveHeaders(options);
+    if ("problem" in resolved) return { kind: "invalidProxyHeader", ...resolved };
+    if (demoProxyRefuses(hostOf(url), resolved.headers)) return { kind: "proxyAnswers" };
     return this.state.instances[url] ?? demoCheck(url);
   }
 
@@ -504,7 +530,8 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   async signOut(accountId = this.#current.state.account?.id): Promise<void> {
     await this.delay();
     const entry = this.#accounts.find((candidate) => candidate.state.account?.id === accountId);
-    if (!entry?.state.signedIn) return;
+    if (!entry?.state.signedIn || accountId === undefined) return;
+    this.#proxyHeaders.delete(accountId);
     entry.credentialsChanged(false);
     if (entry === this.#current) this.#current = this.#firstSignedIn() ?? entry;
     this.#accountsChanged();
@@ -519,6 +546,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     const index = this.#accounts.findIndex((candidate) => candidate.state.account?.id === accountId);
     if (index < 0) return;
     const [removed] = this.#accounts.splice(index, 1);
+    this.#proxyHeaders.delete(accountId);
     this.#lastRemovedId = Math.max(this.#lastRemovedId, accountId);
     // Always one, as in the constructor.
     if (this.#accounts.length === 0) this.#accounts.push(new FakeAccount(this.#host));
@@ -705,8 +733,11 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#current.setSyncStatus(status);
   }
 
-  async signIn({ url, accountId, username, password, deviceName }: PasswordSignIn): Promise<SignInOutcome> {
+  async signIn(request: PasswordSignIn): Promise<SignInOutcome> {
+    const { url, username, password, deviceName } = request;
     await this.delay();
+    const refused = this.#refusedByProxy(request);
+    if (refused) return refused;
     this.deviceNames.push(deviceName);
     if (this.state.passwordLoginDisabled || hostOf(url).includes("sso")) {
       return { kind: "failed", reason: "passwordLoginDisabled", message: PASSWORD_LOGIN_DISABLED_MESSAGE };
@@ -720,11 +751,14 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       this.#tickets.set(ticket, user);
       return { kind: "twoFactor", ticket };
     }
-    return this.signedIn(url, user, accountId);
+    return this.signedIn(request, user);
   }
 
-  async signInWithCode({ url, accountId, ticket, code, deviceName }: CodeSignIn): Promise<SignInOutcome> {
+  async signInWithCode(request: CodeSignIn): Promise<SignInOutcome> {
+    const { ticket, code, deviceName } = request;
     await this.delay();
+    const refused = this.#refusedByProxy(request);
+    if (refused) return refused;
     this.deviceNames.push(deviceName);
     const user = this.#tickets.get(ticket);
     if (!user || code.trim() === EXPIRING_CODE) {
@@ -735,21 +769,26 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       return { kind: "failed", reason: "wrongCode", message: "Wrong code" };
     }
     this.#tickets.delete(ticket);
-    return this.signedIn(url, user, accountId);
+    return this.signedIn(request, user);
   }
 
-  async signInWithApiKey({ url, accountId, apiKey }: ApiKeySignIn): Promise<SignInOutcome> {
+  async signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome> {
     await this.delay();
-    const key = apiKey.trim();
+    const refused = this.#refusedByProxy(request);
+    if (refused) return refused;
+    const key = request.apiKey.trim();
     if (key === LEGACY_API_KEY) return { kind: "failed", reason: "notPersonalKey", message: null };
     const user = this.state.users.find((candidate) => candidate.id === this.state.apiKeys[key]);
     if (!user) return { kind: "failed", reason: "invalidKey", message: null };
-    return this.signedIn(url, user, accountId);
+    return this.signedIn(request, user);
   }
 
-  async signInWithNgxPassword({ url, accountId, username, password, code }: NgxPasswordSignIn): Promise<SignInOutcome> {
+  async signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome> {
+    const { username, password, code, ...target } = request;
     await this.delay();
-    const host = hostOf(url);
+    const refused = this.#refusedByProxy(request);
+    if (refused) return refused;
+    const host = hostOf(target.url);
     if (host.includes("badhost")) return { kind: "failed", reason: "hostNotAllowed", message: host };
     const user = DEMO_NGX_USERS[username.trim()];
     // As Paperless-ngx: no ticket, so the password is checked again together with the code.
@@ -758,15 +797,16 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     if (user.twoFactorCode && code?.trim() !== user.twoFactorCode) {
       return { kind: "failed", reason: "wrongCode", message: null };
     }
-    return this.#signInWithToken({ url, accountId, apiToken: user.apiToken });
+    return this.#signInWithToken({ ...target, apiToken: user.apiToken });
   }
 
   async signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
     await this.delay();
-    return this.#signInWithToken(request);
+    return this.#refusedByProxy(request) ?? this.#signInWithToken(request);
   }
 
-  #signInWithToken({ url, accountId, apiToken }: ApiTokenSignIn): SignInOutcome {
+  #signInWithToken({ apiToken, ...target }: ApiTokenSignIn): SignInOutcome {
+    const { url } = target;
     const instanceUrl = normaliseUrl(url);
     const host = new URL(instanceUrl).hostname;
     if (host.includes("badhost")) return { kind: "failed", reason: "hostNotAllowed", message: host };
@@ -776,7 +816,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     // As Paperless-ngx: the token is checked before the version headers are sent.
     if (!user) return { kind: "failed", reason: "invalidToken", message: null };
     if (server.apiVersion < 9) return { kind: "failed", reason: "ngxVersionTooOld", message: server.version };
-    return this.#complete(accountId, "paperlessNgx", instanceUrl, user.id, user.displayName, (entry) => {
+    return this.#complete(target, "paperlessNgx", instanceUrl, user.id, user.displayName, (entry) => {
       entry.state.instanceKind = "paperlessNgx";
       entry.state.archiveMode = null;
       entry.state.instanceVersion = server.version;
@@ -807,16 +847,19 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   /** Like the backend: a sign-in to the Account `accountId` as somebody else changes nothing yet. */
   #complete(
-    accountId: number | undefined,
+    target: SignInTarget,
     kind: InstanceKind,
     instanceUrl: string,
     userId: number,
     displayName: string,
     apply: (entry: FakeAccount) => void,
   ): SignInOutcome {
+    const { accountId } = target;
+    const resolved = this.#resolveHeaders(target);
     const finish = () => {
       const { entry, added } = this.#open(kind, instanceUrl, userId, displayName);
       apply(entry);
+      if ("headers" in resolved) this.#proxyHeaders.set(entry.state.account!.id, resolved.headers);
       return outcomeFor(entry.state.account!, added);
     };
     this.#held = null;
@@ -917,10 +960,10 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#tickets.clear();
   }
 
-  private signedIn(url: string, user: FakeUser, accountId?: number): SignInOutcome {
-    const instanceUrl = normaliseUrl(url);
+  private signedIn(target: SignInTarget, user: FakeUser): SignInOutcome {
+    const instanceUrl = normaliseUrl(target.url);
     const displayName = user.displayName ?? user.username;
-    return this.#complete(accountId, "paperlessAi", instanceUrl, user.id, displayName, (entry) =>
+    return this.#complete(target, "paperlessAi", instanceUrl, user.id, displayName, (entry) =>
       this.#readInstance(entry, instanceUrl));
   }
 

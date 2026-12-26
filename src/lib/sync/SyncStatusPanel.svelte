@@ -41,6 +41,7 @@
     paused: { dot: "bg-warn", text: "text-warn" },
     offline: { dot: "bg-warn", text: "text-warn" },
     httpRefused: { dot: "bg-warn", text: "text-warn" },
+    proxyRefused: { dot: "bg-warn", text: "text-warn" },
     signInRequired: { dot: "bg-danger", text: "text-danger" },
     companionMode: { dot: "bg-warn", text: "text-warn" },
   };
@@ -67,6 +68,8 @@
         {$_("status_offline")}
       {:else if view.kind === "httpRefused"}
         {$_("status_http_refused")}
+      {:else if view.kind === "proxyRefused"}
+        {$_("status_proxy_refused")}
       {:else if view.kind === "companionMode"}
         {$_("status_companion_mode")}
       {:else}
@@ -101,6 +104,10 @@
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-http-refused-hint">
         {$_("status_http_refused_hint", { values: { host } })}
       </p>
+    {:else if view.kind === "proxyRefused"}
+      <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-proxy-refused-hint">
+        {$_("status_proxy_refused_hint", { values: { host } })}
+      </p>
     {:else if view.kind === "signInRequired"}
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-sign-in-required-hint">
         {$_(signInRequiredHint, { values: { host } })}
@@ -114,7 +121,8 @@
     {/if}
   </div>
 
-  {#if view.kind === "signInRequired"}
+  <!-- Behind a refusing proxy, signing in again changes the Proxy Headers. -->
+  {#if view.kind === "signInRequired" || view.kind === "proxyRefused"}
     <button class="btn btn-primary shrink-0" type="button" onclick={() => onSignInAgain?.()}>
       <LogIn class="size-4" aria-hidden="true" />
       {$_("status_sign_in_again")}
