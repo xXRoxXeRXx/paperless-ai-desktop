@@ -6,6 +6,8 @@ import tauriConf from "../../../src-tauri/tauri.conf.json?raw";
 import packageJson from "../../../package.json?raw";
 import readme from "../../../README.md?raw";
 
+const releaseNotes = import.meta.glob<string>("../../../docs/releases/*.md", { query: "?raw", import: "default", eager: true });
+
 // Windows checkouts may turn LF into CRLF; the assertions below compare multi-line text.
 const lf = (text: string) => text.replaceAll("\r\n", "\n");
 const ciWorkflow = lf(ciWorkflowFile);
@@ -54,6 +56,15 @@ describe("release workflow", () => {
     expect(releaseWorkflow).toContain("releaseId: ${{ needs.create-release.outputs.release_id }}");
     expect(releaseWorkflow).toContain("uploadUpdaterJson: true");
     expect(JSON.parse(tauriConf).bundle.createUpdaterArtifacts).toBe(true);
+  });
+
+  it("has release notes for this version and passes them to the release and latest.json", () => {
+    const notes = releaseNotes[`../../../docs/releases/${JSON.parse(tauriConf).version}.md`];
+    expect(notes?.trim()).toBeTruthy();
+    // The update dialog shows plain text.
+    expect(notes).not.toMatch(/\*\*|\]\(|^#/m);
+    expect(releaseWorkflow).toContain("body: notes,");
+    expect(releaseWorkflow).toContain("releaseBody: ${{ needs.create-release.outputs.notes }}");
   });
 
   it("does not code-sign or notarize", () => {

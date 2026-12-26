@@ -222,7 +222,7 @@ The app checks first whether the archive already holds a file, as it does for Wa
 
 ## Several Accounts
 
-An Account is one user on one server. **Add account** in the sidebar signs you in to another one: a different server, or another user on the same server. You then give it a name, such as "Private" or "Company", and can copy the Watched Folders of an Account you already have, including their tags and Exclusion Patterns. After that, each Account's folders are independent.
+An Account is one user on one server. **Add account** in the sidebar signs you in to another one: a different server, or another user on the same server. You can then copy the Watched Folders of an Account you already have, including their tags and Exclusion Patterns. After that, each Account's folders are independent.
 
 All Accounts synchronize at the same time. If one is offline, paused or needs a new sign-in, the others carry on. The sidebar shows the state of each. **Pause** in the window stops only that Account; **Pause all** in the tray menu stops all of them.
 

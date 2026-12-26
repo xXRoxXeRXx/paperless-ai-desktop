@@ -136,7 +136,8 @@ It needs Google Chrome. The data shown is in [demo-data.js](../tools/screenshots
 ## Release
 
 1. Set the same version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
-2. Push a tag `v<version>`. [release.yml](../.github/workflows/release.yml) runs the checks and builds one draft release for all systems.
-3. Check that the draft has every installer and `latest.json`, then publish it. Installed apps see an update only once the release is published.
+2. Write the release notes in `docs/releases/<version>.md`. The update dialog shows them as plain text, so use no links or bold text. They are built into `latest.json`: editing the release on GitHub later does not change what the dialog shows.
+3. Push a tag `v<version>`. [release.yml](../.github/workflows/release.yml) runs the checks and builds one draft release for all systems.
+4. Check that the draft has every installer and `latest.json`, then publish it. Installed apps see an update only once the release is published.
 
 Updates are signed with the secret `TAURI_SIGNING_PRIVATE_KEY`. The key has no password, so do not create `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: GitHub refuses empty secrets, and a missing one reads as the empty password.
