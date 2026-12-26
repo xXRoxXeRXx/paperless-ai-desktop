@@ -55,7 +55,8 @@
         <header class="flex h-14 shrink-0 items-center px-8">
           <h1 class="text-[19px] font-semibold tracking-tight text-fg">{title ? $_(title) : ""}</h1>
         </header>
-        <main class="min-h-0 flex-1 overflow-y-auto px-8 pt-2 pb-10">
+        <!-- `relative` keeps absolutely positioned content (`sr-only` inputs) from scrolling the window as well. -->
+        <main class="relative min-h-0 flex-1 overflow-y-auto px-8 pt-2 pb-10">
           <div class="mx-auto w-full max-w-[760px]">
             {#if app.page === "settings"}
               <SettingsView controller={settings} {updates} />
