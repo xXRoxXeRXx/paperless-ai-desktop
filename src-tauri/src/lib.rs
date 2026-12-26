@@ -17,6 +17,7 @@ pub mod instance_settings;
 pub mod locale;
 pub mod logging;
 pub mod preferences;
+pub mod private_folder;
 pub mod problems;
 pub mod remote_index;
 pub mod removable;
@@ -67,6 +68,9 @@ pub fn run() {
                 system_browser::DefaultBrowser(app.handle().clone()),
             )));
             let data_dir = app.path().app_data_dir()?;
+            // Before the databases. On macOS the log has a folder of its own.
+            private_folder::prepare(&data_dir);
+            private_folder::prepare(&app.path().app_log_dir()?);
             let app_pool =
                 tauri::async_runtime::block_on(db::open_app(&db::app_database_path(&data_dir)))?;
             // The Rust-side locale (tray menu) follows the Language setting from the start.
