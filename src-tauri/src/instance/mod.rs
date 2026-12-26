@@ -20,7 +20,7 @@ pub(crate) mod mutual_tls;
 pub mod ngx;
 pub mod options;
 pub mod proxy_headers;
-mod transport;
+pub(crate) mod transport;
 mod types;
 
 pub use client_certificate::{CertificateProblem, ClientCertificate};

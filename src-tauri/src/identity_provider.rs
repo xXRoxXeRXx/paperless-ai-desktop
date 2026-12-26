@@ -10,6 +10,7 @@
 use crate::account::{self, SignInFailure, SignInOutcome};
 use crate::instance::http::user_agent;
 use crate::instance::ngx::headless::{self, SsoProvider};
+use crate::instance::transport::read_json;
 use crate::instance::ConnectionSettings;
 use crate::single_sign_on::{clean_reason, REDIRECT_URI};
 use reqwest::header::ACCEPT;
@@ -198,12 +199,12 @@ async fn send<T: serde::de::DeserializeOwned>(request: RequestBuilder) -> Result
     let status = response.status();
     log::debug!("{call} -> {}", status.as_u16());
     if status.is_success() {
-        return response.json().await.map_err(|_| ProviderError::Unusable);
+        return read_json(response).await.ok_or(ProviderError::Unusable);
     }
     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
         return Err(ProviderError::Unreachable);
     }
-    let refusal: Option<Refusal> = response.json().await.ok();
+    let refusal: Option<Refusal> = read_json(response).await;
     let reason = refusal.and_then(|refusal| {
         clean_reason(refusal.error_description).or_else(|| clean_reason(refusal.error))
     });

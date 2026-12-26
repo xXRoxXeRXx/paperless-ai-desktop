@@ -86,8 +86,9 @@ mod linux {
             None => std::env::current_exe().map_err(|error| error.to_string())?,
         };
         let program = program.to_str().ok_or("the path is not Unicode")?;
+        let content = desktop_entry(program)?;
         std::fs::create_dir_all(&directory)
-            .and_then(|()| std::fs::write(&entry, desktop_entry(program)))
+            .and_then(|()| std::fs::write(&entry, content))
             .map_err(|error| error.to_string())?;
 
         let app_dir = env.appdir.as_deref();
@@ -137,8 +138,12 @@ mod linux {
 }
 
 /// The desktop entry that makes `program` the handler of [`SCHEME`] without a place in the menu.
+/// Refuses a path with a control character: a line break would end the line and start a key of its own.
 #[cfg(any(target_os = "linux", all(test, windows)))]
-fn desktop_entry(program: &str) -> String {
+fn desktop_entry(program: &str) -> Result<String, String> {
+    if program.chars().any(char::is_control) {
+        return Err("the path has a control character".to_owned());
+    }
     let plain = |c: char| c.is_alphanumeric() || "/._-+@:,".contains(c);
     // In quotes only when it has to be: xdg-open without a desktop environment does not know them.
     let program = if program.chars().all(plain) {
@@ -156,11 +161,11 @@ fn desktop_entry(program: &str) -> String {
         }
         format!("\"{quoted}\"")
     };
-    format!(
+    Ok(format!(
         "[Desktop Entry]\nType=Application\nName={}\nExec={program} %u\nTerminal=false\n\
          MimeType=x-scheme-handler/{SCHEME};\nNoDisplay=true\n",
         crate::PRODUCT_NAME
-    )
+    ))
 }
 
 /// The entries of `value`, separated by colons, that are not inside `app_dir`; `None` when all stay.
@@ -202,7 +207,7 @@ mod tests {
     #[test]
     fn the_desktop_entry_quotes_only_what_needs_it() {
         let exec = |program| {
-            let entry = desktop_entry(program);
+            let entry = desktop_entry(program).unwrap();
             let line = entry.lines().find_map(|line| line.strip_prefix("Exec="));
             line.unwrap().to_owned()
         };
@@ -216,5 +221,13 @@ mod tests {
         );
         assert_eq!(exec("/a $b"), r#""/a \\$b" %u"#);
         assert_eq!(exec(r"/a \b"), r#""/a \\\\b" %u"#);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_path_cannot_add_a_line_to_the_desktop_entry() {
+        for program in ["/a\nExec=/b", "/a\r/b", "/a\u{1b}/b"] {
+            assert!(desktop_entry(program).is_err(), "{program:?}");
+        }
     }
 }
