@@ -42,10 +42,21 @@
     offline: { dot: "bg-warn", text: "text-warn" },
     httpRefused: { dot: "bg-warn", text: "text-warn" },
     proxyRefused: { dot: "bg-warn", text: "text-warn" },
+    clientCertificateMissing: { dot: "bg-warn", text: "text-warn" },
+    clientCertificateRefused: { dot: "bg-warn", text: "text-warn" },
+    clientCertificateExpired: { dot: "bg-warn", text: "text-warn" },
     signInRequired: { dot: "bg-danger", text: "text-danger" },
     companionMode: { dot: "bg-warn", text: "text-warn" },
   };
   const tone = $derived(TONE[view.kind]);
+
+  const CERTIFICATE_TITLES: Partial<Record<StatusView["kind"], string>> = {
+    clientCertificateMissing: "status_certificate_missing",
+    clientCertificateRefused: "status_certificate_refused",
+    clientCertificateExpired: "status_certificate_expired",
+  };
+  /** Set while the server does not let this app's Client Certificate in. */
+  const certificateTitle = $derived(CERTIFICATE_TITLES[view.kind]);
 </script>
 
 <section class="flex items-start gap-3" aria-live="polite" data-testid="sync-status" data-status={view.kind}>
@@ -70,6 +81,8 @@
         {$_("status_http_refused")}
       {:else if view.kind === "proxyRefused"}
         {$_("status_proxy_refused")}
+      {:else if certificateTitle}
+        {$_(certificateTitle)}
       {:else if view.kind === "companionMode"}
         {$_("status_companion_mode")}
       {:else}
@@ -108,6 +121,10 @@
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-proxy-refused-hint">
         {$_("status_proxy_refused_hint", { values: { host } })}
       </p>
+    {:else if certificateTitle}
+      <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-certificate-hint">
+        {$_("status_certificate_hint", { values: { host } })}
+      </p>
     {:else if view.kind === "signInRequired"}
       <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-sign-in-required-hint">
         {$_(signInRequiredHint, { values: { host } })}
@@ -121,8 +138,8 @@
     {/if}
   </div>
 
-  <!-- Behind a refusing proxy, signing in again changes the Proxy Headers. -->
-  {#if view.kind === "signInRequired" || view.kind === "proxyRefused"}
+  <!-- Signing in again also changes the Proxy Headers and the Client Certificate. -->
+  {#if view.kind === "signInRequired" || view.kind === "proxyRefused" || certificateTitle}
     <button class="btn btn-primary shrink-0" type="button" onclick={() => onSignInAgain?.()}>
       <LogIn class="size-4" aria-hidden="true" />
       {$_("status_sign_in_again")}

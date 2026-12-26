@@ -73,4 +73,19 @@ describe("SyncStatusPanel", () => {
     expect(screen.getByRole("button", { name: en.status_sign_in_again })).toBeInTheDocument();
     unmount();
   });
+
+  it("names what is wrong with the Client Certificate and offers to sign in again", async () => {
+    await locale.set("en");
+    for (const [status, title] of [
+      ["clientCertificateMissing", en.status_certificate_missing],
+      ["clientCertificateRefused", en.status_certificate_refused],
+      ["clientCertificateExpired", en.status_certificate_expired],
+    ] as const) {
+      const { unmount } = renderSignInRequired("paperlessAi", status);
+      expect((await screen.findByTestId("sync-certificate-hint")).textContent).not.toMatch(/API/);
+      expect(screen.getByTestId("sync-status-title")).toHaveTextContent(title);
+      expect(screen.getByRole("button", { name: en.status_sign_in_again })).toBeInTheDocument();
+      unmount();
+    }
+  });
 });

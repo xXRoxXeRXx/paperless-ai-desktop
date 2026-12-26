@@ -7,6 +7,7 @@
 //! a Paperless-ngx Instance is reached through its own REST API (ADR-0004).
 
 pub mod address;
+pub mod client_certificate;
 pub mod connect;
 mod connection;
 mod error;
@@ -14,11 +15,15 @@ pub mod fake;
 pub mod http;
 mod kind;
 mod local_only;
+#[cfg(test)]
+mod mutual_tls;
 pub mod ngx;
+pub mod options;
 pub mod proxy_headers;
 mod transport;
 mod types;
 
+pub use client_certificate::{CertificateProblem, ClientCertificate};
 pub use connection::{ConnectionSecrets, ConnectionSettings, ProxyHeader};
 pub use error::InstanceError;
 pub use fake::FakeInstance;

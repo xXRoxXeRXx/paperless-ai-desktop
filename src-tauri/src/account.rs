@@ -9,8 +9,8 @@ use crate::credentials::{on_keyring, CredentialError, SharedCredentialStore, Sto
 use crate::db::accounts::Account;
 use crate::instance::ngx::{token, NgxServer, NgxUser};
 use crate::instance::{
-    ConnectionSettings, InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient,
-    SessionUser, SignInResult,
+    CertificateProblem, ConnectionSettings, InstanceError, InstanceKind, PaperlessAiClient,
+    PaperlessNgxClient, SessionUser, SignInResult,
 };
 use serde::Serialize;
 use std::time::Duration;
@@ -142,10 +142,28 @@ pub enum SignInFailure {
     HostNotAllowed,
     /// A proxy in front of the Instance answered instead of it.
     ProxyRefused,
-    /// The Proxy Headers stored for the Account cannot be read right now; nothing was sent.
-    StoredHeadersUnavailable,
+    /// The server wants a Client Certificate, and the client has none.
+    ClientCertificateMissing,
+    /// The server does not accept the Client Certificate.
+    ClientCertificateRefused,
+    /// The Client Certificate has expired.
+    ClientCertificateExpired,
+    /// The app does not have the chosen Client Certificate (any more); nothing was sent.
+    CertificateGone,
+    /// The options stored for the Account cannot be read right now; nothing was sent.
+    StoredOptionsUnavailable,
     /// Anything else.
     Other,
+}
+
+impl From<CertificateProblem> for SignInFailure {
+    fn from(problem: CertificateProblem) -> Self {
+        match problem {
+            CertificateProblem::Missing => SignInFailure::ClientCertificateMissing,
+            CertificateProblem::Refused => SignInFailure::ClientCertificateRefused,
+            CertificateProblem::Expired => SignInFailure::ClientCertificateExpired,
+        }
+    }
 }
 
 /// The answer of one sign-in step.
@@ -412,6 +430,7 @@ fn ngx_failure(error: InstanceError) -> SignInOutcome {
         },
         InstanceError::HttpRefused { .. } => SignInOutcome::failed(SignInFailure::Refused),
         InstanceError::ProxyRefused { .. } => SignInOutcome::failed(SignInFailure::ProxyRefused),
+        InstanceError::ClientCertificate(problem) => SignInOutcome::failed(problem.into()),
         InstanceError::Network(_) | InstanceError::Server { .. } => {
             SignInOutcome::failed(SignInFailure::Unreachable)
         }
@@ -484,6 +503,7 @@ fn failure(error: InstanceError, code_step: bool) -> SignInOutcome {
         InstanceError::RateLimited { .. } => SignInFailure::RateLimited,
         InstanceError::HttpRefused { .. } => SignInFailure::Refused,
         InstanceError::ProxyRefused { .. } => SignInFailure::ProxyRefused,
+        InstanceError::ClientCertificate(problem) => (*problem).into(),
         InstanceError::Network(_) => SignInFailure::Unreachable,
         _ => SignInFailure::Other,
     };
@@ -509,12 +529,27 @@ mod tests {
 
     #[test]
     fn a_refusing_proxy_is_not_a_wrong_credential() {
-        let refused = || InstanceError::ProxyRefused { status: 302 };
-        let expected = SignInOutcome::failed(SignInFailure::ProxyRefused);
-        assert_eq!(failure(refused(), false), expected);
-        assert_eq!(failure(refused(), true), expected);
-        assert_eq!(ngx_failure(refused()), expected);
-        assert_eq!(ngx_password_failure(refused()), expected);
+        let certificate = InstanceError::ClientCertificate;
+        for (refused, reason) in [
+            (
+                InstanceError::ProxyRefused { status: 302 },
+                SignInFailure::ProxyRefused,
+            ),
+            (
+                certificate(CertificateProblem::Missing),
+                SignInFailure::ClientCertificateMissing,
+            ),
+            (
+                certificate(CertificateProblem::Expired),
+                SignInFailure::ClientCertificateExpired,
+            ),
+        ] {
+            let expected = SignInOutcome::failed(reason);
+            assert_eq!(failure(refused.clone(), false), expected);
+            assert_eq!(failure(refused.clone(), true), expected);
+            assert_eq!(ngx_failure(refused.clone()), expected);
+            assert_eq!(ngx_password_failure(refused), expected);
+        }
     }
 
     #[tokio::test]

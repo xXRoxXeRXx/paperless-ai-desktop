@@ -1,3 +1,5 @@
+use super::client_certificate::CertificateProblem;
+
 /// Why a call to the Instance failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstanceError {
@@ -55,6 +57,10 @@ pub enum InstanceError {
     /// sign-in page answered. It says nothing about the API Key or API Token.
     #[error("a proxy in front of the Instance did not let the request through (status {status})")]
     ProxyRefused { status: u16 },
+    /// The server in front of the Instance lets in only clients with a Client Certificate it accepts. It
+    /// says nothing about the API Key or API Token.
+    #[error("the server wants a Client Certificate it accepts (here: {0:?})")]
+    ClientCertificate(CertificateProblem),
     /// Paperless-ngx has no tag with the id an upload named (HTTP 400): it was deleted since it was
     /// looked up. Nothing was stored.
     #[error("the tag does not exist")]
@@ -82,8 +88,21 @@ impl InstanceError {
             InstanceError::Network(_)
                 | InstanceError::HttpRefused { .. }
                 | InstanceError::ProxyRefused { .. }
+                | InstanceError::ClientCertificate(_)
                 | InstanceError::RateLimited { .. }
                 | InstanceError::Server { .. }
+        )
+    }
+
+    /// Whether an upload that ended like this cannot have reached the Instance: it was not sent, or
+    /// something in front of the Instance refused it.
+    pub fn never_arrived(&self) -> bool {
+        matches!(
+            self,
+            InstanceError::NotSent(_)
+                | InstanceError::HttpRefused { .. }
+                | InstanceError::ProxyRefused { .. }
+                | InstanceError::ClientCertificate(_)
         )
     }
 
@@ -115,6 +134,7 @@ mod tests {
         assert!(InstanceError::Network("down".into()).is_transient());
         assert!(InstanceError::HttpRefused { host: "nas".into() }.is_transient());
         assert!(InstanceError::ProxyRefused { status: 302 }.is_transient());
+        assert!(InstanceError::ClientCertificate(CertificateProblem::Missing).is_transient());
         assert!(InstanceError::RateLimited {
             retry_after_secs: Some(5)
         }

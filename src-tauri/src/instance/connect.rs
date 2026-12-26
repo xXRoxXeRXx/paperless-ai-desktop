@@ -9,9 +9,11 @@
 //! either does a redirect mean that a proxy answers.
 
 use super::address::{check_url, normalise_url, UrlPolicy};
+use super::client_certificate::{CertificateProblem, ClientCertificate};
 use super::connection::ConnectionSettings;
 use super::ngx::detect::{self, NgxProbe};
-use super::proxy_headers::{self, EnteredHeader, HeaderProblem, InvalidProxyHeader};
+use super::options::{EnteredOptions, InvalidOptions};
+use super::proxy_headers::{HeaderProblem, InvalidProxyHeader};
 use super::{
     ArchiveMode, HttpInstanceClient, InstanceError, InstanceKind, PaperlessAiClient, SessionInfo,
 };
@@ -54,27 +56,32 @@ pub enum InstanceCheck {
         index: usize,
         problem: HeaderProblem,
     },
-    /// The Proxy Headers stored for the Account cannot be read right now; nothing was sent.
-    StoredHeadersUnavailable,
+    /// The server lets in only clients with a Client Certificate it accepts.
+    ClientCertificate { problem: CertificateProblem },
+    /// The app does not have the chosen Client Certificate (any more); nothing was sent.
+    CertificateGone,
+    /// The options stored for the Account cannot be read right now; nothing was sent.
+    StoredOptionsUnavailable,
     /// Neither Paperless-AI nor Paperless-ngx answers at this address.
     NotFound,
 }
 
-/// Normalises `input`, checks the Proxy Headers in `entered`, applies the HTTP policy and finds out
-/// which kind of Instance answers. `stored` are the settings of the Account the user signs in to
-/// again; they fill in the values `entered` leaves out.
+/// Normalises `input`, checks the options in `entered`, applies the HTTP policy and finds out which
+/// kind of Instance answers. `stored` and `checked` fill in what `entered` leaves out
+/// ([`EnteredOptions::resolve`]).
 pub async fn check_instance(
     input: &str,
-    entered: &[EnteredHeader],
+    entered: &EnteredOptions,
     stored: Option<&ConnectionSettings>,
+    checked: Option<ClientCertificate>,
 ) -> InstanceCheck {
     let url = normalise_url(input);
-    let mut connection = ConnectionSettings::new(url.clone());
-    connection.secrets.proxy_headers = match proxy_headers::resolve(entered, &url, stored) {
-        Ok(headers) => headers,
-        Err(InvalidProxyHeader { index, problem }) => {
+    let connection = match entered.resolve(&url, stored, checked) {
+        Ok(connection) => connection,
+        Err(InvalidOptions::ProxyHeader(InvalidProxyHeader { index, problem })) => {
             return InstanceCheck::InvalidProxyHeader { index, problem }
         }
+        Err(InvalidOptions::CertificateGone) => return InstanceCheck::CertificateGone,
     };
     let encrypted = match check_url(&url).await {
         Ok(UrlPolicy::Allowed { encrypted }) => encrypted,
@@ -121,6 +128,9 @@ pub fn session_outcome(
         Ok(SessionInfo { archive: None, .. }) => InstanceCheck::ArchiveNotSetUp,
         Err(InstanceError::VersionTooOld { found }) => InstanceCheck::VersionTooOld { found },
         Err(InstanceError::ProxyRefused { .. }) => InstanceCheck::ProxyAnswers,
+        Err(InstanceError::ClientCertificate(problem)) => {
+            InstanceCheck::ClientCertificate { problem }
+        }
         Err(_) => InstanceCheck::NotFound,
     }
 }
@@ -136,6 +146,7 @@ pub fn ngx_outcome(url: String, encrypted: bool, probe: NgxProbe) -> InstanceChe
         },
         NgxProbe::HostNotAllowed { host } => InstanceCheck::HostNotAllowed { host },
         NgxProbe::ProxyAnswers => InstanceCheck::ProxyAnswers,
+        NgxProbe::ClientCertificate(problem) => InstanceCheck::ClientCertificate { problem },
         NgxProbe::NotPaperlessNgx => InstanceCheck::NotFound,
     }
 }
@@ -143,6 +154,7 @@ pub fn ngx_outcome(url: String, encrypted: bool, probe: NgxProbe) -> InstanceChe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instance::proxy_headers::EnteredHeader;
     use crate::instance::FakeInstance;
     use serde_json::json;
     use wiremock::matchers::{any, header, path};
@@ -150,7 +162,14 @@ mod tests {
 
     /// Without Proxy Headers.
     async fn check_instance(input: &str) -> InstanceCheck {
-        super::check_instance(input, &[], None).await
+        super::check_instance(input, &EnteredOptions::default(), None, None).await
+    }
+
+    fn headers(rows: &[EnteredHeader]) -> EnteredOptions {
+        EnteredOptions {
+            proxy_headers: rows.to_vec(),
+            ..EnteredOptions::default()
+        }
     }
 
     fn row(name: &str, value: Option<&str>) -> EnteredHeader {
@@ -195,7 +214,7 @@ mod tests {
                 let url = server.uri();
                 assert_eq!(check_instance(&url).await, InstanceCheck::ProxyAnswers);
                 let entered = [row("X-Proxy-Auth", Some("secret"))];
-                let outcome = super::check_instance(&url, &entered, None).await;
+                let outcome = super::check_instance(&url, &headers(&entered), None, None).await;
                 assert!(
                     matches!(outcome, InstanceCheck::Connected { instance_kind, .. } if instance_kind == kind),
                     "{outcome:?}"
@@ -208,7 +227,8 @@ mod tests {
                     value: "secret".into(),
                 }];
                 let kept = [row("X-Proxy-Auth", None)];
-                let outcome = super::check_instance(&url, &kept, Some(&stored)).await;
+                let outcome =
+                    super::check_instance(&url, &headers(&kept), Some(&stored), None).await;
                 assert!(
                     matches!(outcome, InstanceCheck::Connected { .. }),
                     "{outcome:?}"
@@ -227,7 +247,7 @@ mod tests {
             .await;
         let entered = [row("X-Proxy", Some("a")), row("Host", Some("b"))];
         assert_eq!(
-            super::check_instance(&server.uri(), &entered, None).await,
+            super::check_instance(&server.uri(), &headers(&entered), None, None).await,
             InstanceCheck::InvalidProxyHeader {
                 index: 1,
                 problem: HeaderProblem::ReservedName

@@ -1,8 +1,12 @@
 //! Sending a request to an Instance, shared by both clients: execute it, log `METHOD path ->
 //! status` (never headers, query strings or bodies), map a failed connection to
-//! [`InstanceError::Network`] (or [`InstanceError::HttpRefused`]), and hand a non-2xx answer as a [`Refusal`] to the client's own
+//! [`InstanceError::Network`] (or [`InstanceError::HttpRefused`]), a refused or missing Client
+//! Certificate to [`InstanceError::ClientCertificate`], and hand a non-2xx answer as a [`Refusal`] to the client's own
 //! status mapping.
 
+use super::client_certificate::{is_refusal, is_refusing_answer};
+use super::connection::ConnectionSettings;
+use super::http::refused_without_a_word;
 use super::{local_only, InstanceError};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{RequestBuilder, Response, StatusCode};
@@ -19,19 +23,21 @@ pub(crate) struct Refusal {
 }
 
 /// Sends `request` and returns the response if its status is 2xx; any other answer becomes the
-/// error `map_refusal` makes of it.
+/// error `map_refusal` makes of it. `connection` is the one the HTTP client was built for.
 pub(crate) async fn send(
     request: RequestBuilder,
+    connection: &ConnectionSettings,
     map_refusal: impl FnOnce(Refusal) -> InstanceError,
 ) -> Result<Response, InstanceError> {
     let (http, request) = request.build_split();
-    let request = request.map_err(network_error)?;
+    let request =
+        request.map_err(|error| InstanceError::Network(error.without_url().to_string()))?;
     let method = request.method().clone();
     let path = request.url().path().to_owned();
     let response = match http.execute(request).await {
         Ok(response) => response,
         Err(error) => {
-            let error = network_error(error);
+            let error = network_error(error, connection).await;
             log::debug!("{method} {path} -> {error}");
             return Err(error);
         }
@@ -43,6 +49,11 @@ pub(crate) async fn send(
     }
     let retry_after_secs = retry_after_secs(response.headers());
     let body = response.text().await.unwrap_or_default();
+    if is_refusing_answer(status.as_u16(), &body) {
+        return Err(InstanceError::ClientCertificate(
+            connection.presented().problem(),
+        ));
+    }
     Err(map_refusal(Refusal {
         status,
         retry_after_secs,
@@ -54,10 +65,11 @@ pub(crate) async fn send(
 /// "`sender` sent an answer the app cannot read".
 pub(crate) async fn send_json<T: DeserializeOwned>(
     request: RequestBuilder,
+    connection: &ConnectionSettings,
     map_refusal: impl FnOnce(Refusal) -> InstanceError,
     sender: &str,
 ) -> Result<T, InstanceError> {
-    send(request, map_refusal)
+    send(request, connection, map_refusal)
         .await?
         .json::<T>()
         .await
@@ -72,11 +84,20 @@ pub(crate) fn retry_after_secs(headers: &HeaderMap) -> Option<u64> {
         .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
-pub(crate) fn network_error(error: reqwest::Error) -> InstanceError {
+/// What `error` means for a request over `connection`. A connection that broke without a reason is
+/// asked for it once more ([`refused_without_a_word`]).
+pub(crate) async fn network_error(
+    error: reqwest::Error,
+    connection: &ConnectionSettings,
+) -> InstanceError {
     if let Some(refusal) = local_only::refusal_in(&error) {
         return InstanceError::HttpRefused {
             host: refusal.host.clone(),
         };
+    }
+    let broke = !error.is_connect() && !error.is_timeout();
+    if is_refusal(&error) || (broke && refused_without_a_word(connection).await) {
+        return InstanceError::ClientCertificate(connection.presented().problem());
     }
     // reqwest errors name the URL but never headers, so a credential cannot leak through them.
     InstanceError::Network(error.without_url().to_string())

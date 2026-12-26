@@ -22,8 +22,6 @@ export const PROXY_HEADER_PROBLEMS: Record<ProxyHeaderProblem, string> = {
  * together with the address, so every edit discards the last check (`onEdit`).
  */
 export class ProxyHeadersForm {
-  /** The options are unfolded. */
-  open = $state(false);
   rows = $state<ProxyHeaderRow[]>([]);
   /** The row the backend refused, and why. */
   problem = $state.raw<{ rowId: number; kind: ProxyHeaderProblem } | null>(null);
@@ -46,12 +44,6 @@ export class ProxyHeadersForm {
   /** The user entered a value. */
   get hasValues(): boolean {
     return this.rows.some(({ value }) => value.trim() !== "");
-  }
-
-  /** Forgets everything entered. */
-  reset(): void {
-    this.open = false;
-    this.setStored([]);
   }
 
   /** Starts with the headers the Account has, by name. */
@@ -81,7 +73,6 @@ export class ProxyHeadersForm {
   refuse(index: number, kind: ProxyHeaderProblem): void {
     const row = this.rows[index];
     this.problem = row ? { rowId: row.id, kind } : null;
-    this.open = true;
   }
 
   #row(name: string, stored: boolean): ProxyHeaderRow {

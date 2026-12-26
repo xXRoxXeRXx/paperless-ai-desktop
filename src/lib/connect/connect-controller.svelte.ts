@@ -1,5 +1,13 @@
-import type { Account, AccountPort, EnteredProxyHeader, InstanceCheck } from "../tauri/desktop-adapter";
-import { ProxyHeadersForm } from "./proxy-headers-form.svelte";
+import type {
+  Account,
+  AccountPort,
+  CertificateProblem,
+  EnteredOptions,
+  InstanceCheck,
+  StoredOptions,
+} from "../tauri/desktop-adapter";
+import { AdvancedOptions } from "./advanced-options.svelte";
+import type { ClientCertificatePorts } from "./client-certificate-form.svelte";
 
 export type ConnectedInstance = Extract<InstanceCheck, { kind: "connected" }>;
 
@@ -14,11 +22,18 @@ export interface ConnectMessage {
 }
 
 /** The desktop adapter ports ConnectController uses. */
-export type ConnectControllerPorts = Pick<AccountPort, "checkInstance" | "listProxyHeaderNames">;
+export type ConnectControllerPorts = Pick<AccountPort, "checkInstance" | "getStoredOptions"> & ClientCertificatePorts;
+
+/** The i18n key of the message for each problem with the Client Certificate. */
+export const CERTIFICATE_MESSAGES: Record<CertificateProblem, string> = {
+  missing: "connect_certificate_missing",
+  refused: "connect_certificate_refused",
+  expired: "connect_certificate_expired",
+};
 
 /**
  * The connect screen's logic: the address the user types, checking it, and whether signing in
- * is possible. Editing the address or its Proxy Headers discards the last result, so sign-in is
+ * is possible. Editing the address or its advanced options discards the last result, so sign-in is
  * enabled only for the connection that was actually checked.
  */
 export class ConnectController {
@@ -27,32 +42,34 @@ export class ConnectController {
   result = $state<InstanceCheck | null>(null);
   /** The Account the user signs in to again: its address is fixed. `null` while they add one. */
   account = $state.raw<Account | null>(null);
-  /** The Account's stored Proxy Headers are not known yet, so nobody may edit or check them. */
-  headersUnknown = $state(false);
-  readonly headers = new ProxyHeadersForm(() => {
-    this.#headersServer = serverOf(this.url) ?? this.#headersServer;
-    this.#discardCheck();
-  });
+  /** The Account's stored options are not known yet, so nobody may edit or check them. */
+  optionsUnknown = $state(false);
+  readonly options: AdvancedOptions;
 
   readonly #adapter: ConnectControllerPorts;
-  readonly #onInstanceChange: (instance: ConnectedInstance | null, proxyHeaders: EnteredProxyHeader[]) => void;
+  readonly #onInstanceChange: (instance: ConnectedInstance | null, options: EnteredOptions) => void;
   /** Bumped on every check and edit; an answer for an older request is ignored. */
   #request = 0;
-  /** The server the Proxy Headers were last entered for or sent to. */
-  #headersServer: string | null = null;
-  /** Another server, which gets the Proxy Headers only when the user continues once more. */
+  /** The server the new options were entered for or last sent to; `null` without any. */
+  #optionsServer: string | null = null;
+  /** Another server, which gets the options only when the user continues once more. */
   #newServer = $state<string | null>(null);
 
   /**
-   * `onInstanceChange` hears each new check result and the Proxy Headers it was made with, e.g.
+   * `onInstanceChange` hears each new check result and the options it was made with, e.g.
    * `SignInController.setInstance`.
    */
   constructor(
     adapter: ConnectControllerPorts,
-    onInstanceChange: (instance: ConnectedInstance | null, proxyHeaders: EnteredProxyHeader[]) => void = () => {},
+    onInstanceChange: (instance: ConnectedInstance | null, options: EnteredOptions) => void = () => {},
   ) {
     this.#adapter = adapter;
     this.#onInstanceChange = onInstanceChange;
+    this.options = new AdvancedOptions(adapter, () => {
+      // More options for another server do not make the earlier ones meant for it.
+      this.#optionsServer = this.options.hasNew ? (this.#optionsServer ?? serverOf(this.url)) : null;
+      this.#discardCheck();
+    });
   }
 
   /** The checked Instance, when the check succeeded. */
@@ -61,7 +78,7 @@ export class ConnectController {
   }
 
   get canCheck(): boolean {
-    return this.url.trim() !== "" && !this.checking;
+    return this.url.trim() !== "" && !this.checking && !this.options.certificate.reading;
   }
 
   get canSignIn(): boolean {
@@ -78,7 +95,7 @@ export class ConnectController {
 
   get message(): ConnectMessage | null {
     if (this.#newServer !== null) {
-      return { key: "connect_headers_new_server", values: { server: this.#newServer }, tone: "info" };
+      return { key: "connect_options_new_server", values: { server: this.#newServer }, tone: "info" };
     }
     return this.result ? messageFor(this.result) : null;
   }
@@ -106,13 +123,13 @@ export class ConnectController {
 
   /**
    * Starts afresh, to add an Account or to sign in to `account` again. Its address is checked at
-   * once, with the Proxy Headers it has.
+   * once, with the options it has.
    */
   open(account: Account | null = null): void {
     this.account = account;
-    this.headers.reset();
-    this.headersUnknown = account !== null;
-    this.#headersServer = null;
+    this.options.reset();
+    this.optionsUnknown = account !== null;
+    this.#optionsServer = null;
     this.#changeUrl("");
     if (!account) return;
     this.#changeUrl(account.instanceUrl);
@@ -120,74 +137,94 @@ export class ConnectController {
   }
 
   /**
-   * Reads the names of the Account's Proxy Headers. Without them there is no check and no sign-in:
-   * it would replace the stored headers with none. Answers whether they are known; `checking`
+   * Reads the options stored for the Account. Without them there is no check and no sign-in: it
+   * would replace them with none. Answers whether they are known; `checking`
    * then stays on for the check that follows.
    */
-  async #loadHeaders(accountId: number): Promise<boolean> {
+  async #loadOptions(accountId: number): Promise<boolean> {
     const request = ++this.#request;
     this.checking = true;
     this.#setResult(null);
-    let names: string[] | null = null;
+    let stored: StoredOptions | null = null;
     try {
-      names = await this.#adapter.listProxyHeaderNames(accountId);
+      stored = await this.#adapter.getStoredOptions(accountId);
     } catch {
       // Reported below; the next check tries again.
     }
     if (request !== this.#request) return false;
-    if (names === null) {
+    if (stored === null) {
       this.checking = false;
-      this.#setResult({ kind: "storedHeadersUnavailable" });
+      this.#setResult({ kind: "storedOptionsUnavailable" });
       return false;
     }
-    this.headers.setStored(names);
-    this.headersUnknown = false;
+    this.options.setStored(stored);
+    this.optionsUnknown = false;
     return true;
   }
 
-  /** Whether the Proxy Headers may go to the address. Asks the user when it is another server. */
+  /** Whether the options may go to the address. Asks the user when it is another server. */
   #mayContinue(): boolean {
     const server = serverOf(this.url);
-    const known = this.#headersServer === null || this.#headersServer === server;
-    if (this.headers.hasValues && !known && this.#newServer !== server) {
+    const known = this.#optionsServer === null || this.#optionsServer === server;
+    if (this.options.hasNew && !known && this.#newServer !== server) {
       this.#setResult(null);
       this.#newServer = server;
-      this.headers.open = true;
+      this.options.open = true;
       return false;
     }
-    this.#headersServer = server;
+    this.#optionsServer = this.options.hasNew ? server : null;
     return true;
   }
 
   async check(): Promise<void> {
     if (!this.canCheck) return;
-    if (this.account && this.headersUnknown && !(await this.#loadHeaders(this.account.id))) return;
+    if (this.account && this.optionsUnknown && !(await this.#loadOptions(this.account.id))) return;
     if (!this.#mayContinue()) return;
     const request = ++this.#request;
     this.checking = true;
     this.#setResult(null);
+    // A chosen file whose password was not confirmed yet belongs to what the user continues with.
+    const { certificate } = this.options;
+    if (certificate.file) {
+      const read = await certificate.read();
+      // The user went on typing meanwhile.
+      if (request !== this.#request) return;
+      if (!read) {
+        this.checking = false;
+        this.options.open = true;
+        return;
+      }
+    }
     let result: InstanceCheck;
     try {
       result = await this.#adapter.checkInstance(this.url, {
         accountId: this.account?.id,
-        proxyHeaders: this.headers.entered,
+        options: this.options.entered,
       });
     } catch {
       result = { kind: "notFound" };
     }
     if (request !== this.#request) return;
     this.checking = false;
-    if (result.kind === "proxyAnswers") this.headers.open = true;
-    if (result.kind === "invalidProxyHeader") this.headers.refuse(result.index, result.problem);
+    if (result.kind === "invalidProxyHeader") this.options.headers.refuse(result.index, result.problem);
+    if (OPENS_OPTIONS.has(result.kind)) this.options.open = true;
     this.#setResult(result);
   }
 
   #setResult(result: InstanceCheck | null): void {
     this.result = result;
     this.#newServer = null;
-    this.#onInstanceChange(this.instance, this.headers.entered);
+    this.#onInstanceChange(this.instance, this.options.entered);
   }
 }
+
+/** Results the user answers with other options. */
+const OPENS_OPTIONS: ReadonlySet<InstanceCheck["kind"]> = new Set([
+  "proxyAnswers",
+  "invalidProxyHeader",
+  "clientCertificate",
+  "certificateGone",
+]);
 
 /** Scheme, host and port of an address as typed; without a scheme it is `https`, as in the backend. */
 function serverOf(address: string): string | null {
@@ -219,8 +256,12 @@ export function messageFor(result: InstanceCheck): ConnectMessage | null {
       return { key: "connect_http_refused", tone: "danger" };
     case "proxyAnswers":
       return { key: "connect_proxy_answers", tone: "danger" };
-    case "storedHeadersUnavailable":
-      return { key: "connect_stored_headers_unavailable", tone: "danger" };
+    case "clientCertificate":
+      return { key: CERTIFICATE_MESSAGES[result.problem], tone: "danger" };
+    case "certificateGone":
+      return { key: "connect_certificate_gone", tone: "danger" };
+    case "storedOptionsUnavailable":
+      return { key: "connect_stored_options_unavailable", tone: "danger" };
     case "notFound":
       return { key: "connect_not_found", tone: "danger" };
   }

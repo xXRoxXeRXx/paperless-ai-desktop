@@ -77,7 +77,7 @@
 
   // The options of a new Account are at the address; those of an Account are in view here.
   $effect(() => {
-    if (account && signIn.failure?.reason === "proxyRefused") controller.headers.open = true;
+    if (account && signIn.needsOptions) controller.options.open = true;
   });
 
   /** Back to the address: it and the username stay, a password, API Key or API Token does not. */
@@ -158,7 +158,7 @@
           />
           <p class="hint" id="instance-url-hint">{$_("connect_url_hint")}</p>
         </div>
-        <AdvancedSignInOptions headers={controller.headers} />
+        <AdvancedSignInOptions options={controller.options} />
         <div aria-live="polite">{@render checkMessage()}</div>
         <button class="btn btn-primary w-full" type="submit" disabled={!controller.canCheck}>
           {#if controller.checking}
@@ -214,8 +214,8 @@
         </div>
         {#if account}
           <form class="space-y-3" onsubmit={submitAddress} novalidate>
-            <AdvancedSignInOptions headers={controller.headers} disabled={signIn.busy || controller.headersUnknown} />
-            <!-- An edited header has to be checked before the user can sign in. -->
+            <AdvancedSignInOptions options={controller.options} disabled={signIn.busy || controller.optionsUnknown} />
+            <!-- An edited option has to be checked before the user can sign in. -->
             {#if !controller.instance && !controller.checking && !controller.message}
               <button class="btn btn-secondary" type="submit">{$_("connect_continue")}</button>
             {/if}

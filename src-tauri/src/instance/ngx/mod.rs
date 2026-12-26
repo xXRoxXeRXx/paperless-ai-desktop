@@ -82,6 +82,7 @@ pub struct NgxInstanceClient {
     host: String,
     authorization: HeaderValue,
     http: reqwest::Client,
+    connection: ConnectionSettings,
     /// What the last negotiation agreed on; `None` before the first request.
     server: RwLock<Option<NgxServer>>,
     /// Lets one negotiation run at a time, so parallel first requests ask the server once.
@@ -118,6 +119,7 @@ impl NgxInstanceClient {
         authorization.set_sensitive(true);
         Ok(NgxInstanceClient {
             http: build_http_client(connection)?,
+            connection: connection.clone(),
             base_url,
             host,
             authorization,
@@ -234,6 +236,7 @@ impl NgxInstanceClient {
     ) -> Result<T, InstanceError> {
         transport::send_json(
             request,
+            &self.connection,
             |refusal| self.map_refusal(refusal),
             "Paperless-ngx",
         )
@@ -261,7 +264,10 @@ impl NgxInstanceClient {
 
     /// Sends `request` and returns the response if its status is 2xx.
     pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response, InstanceError> {
-        transport::send(request, |refusal| self.map_refusal(refusal)).await
+        transport::send(request, &self.connection, |refusal| {
+            self.map_refusal(refusal)
+        })
+        .await
     }
 
     fn map_refusal(&self, refusal: Refusal) -> InstanceError {

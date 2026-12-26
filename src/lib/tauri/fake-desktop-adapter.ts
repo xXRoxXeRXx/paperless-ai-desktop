@@ -9,6 +9,8 @@ import type {
   ApiKeySignIn,
   ApiTokenSignIn,
   AvailableUpdate,
+  CertificateInfo,
+  CertificateProblem,
   CodeSignIn,
   ConnectionOptions,
   DesktopAdapter,
@@ -20,18 +22,22 @@ import type {
   NgxPasswordSignIn,
   PasswordSignIn,
   Preferences,
+  ReadCertificate,
   RevealOutcome,
   SendReport,
   SharedFolder,
+  SignInFailure,
   SignInOutcome,
   SignInTarget,
   StateCounts,
+  StoredOptions,
   SyncProgress,
   SyncStatus,
   TagOutcome,
   UpdateDownloadEvent,
   WatchedFolder,
 } from "./desktop-adapter";
+import { DEMO_CERTIFICATE_FILE, demoCertificateProblem, readDemoCertificate } from "./fake-certificate";
 import { demoProxyRefuses, resolveProxyHeaders, type FakeProxyHeaders } from "./fake-proxy";
 
 /** A user of the fake Instance. */
@@ -198,6 +204,18 @@ export const DEMO_ACTIVITY: ActivityEntry[] = [
   },
 ];
 
+/** The options as the fake keeps them for an Account. */
+interface FakeSignInOptions {
+  headers: FakeProxyHeaders;
+  certificate: CertificateInfo | null;
+}
+
+const CERTIFICATE_FAILURES: Record<CertificateProblem, SignInFailure> = {
+  missing: "clientCertificateMissing",
+  refused: "clientCertificateRefused",
+  expired: "clientCertificateExpired",
+};
+
 type AppMethod = Exclude<keyof DesktopAdapter, "forAccount">;
 
 /**
@@ -208,7 +226,10 @@ type AppMethod = Exclude<keyof DesktopAdapter, "forAccount">;
 const APP_METHODS: Record<AppMethod, true> = {
   getAppVersion: true,
   checkInstance: true,
-  listProxyHeaderNames: true,
+  getStoredOptions: true,
+  pickClientCertificateFile: true,
+  readClientCertificate: true,
+  forgetClientCertificates: true,
   getDefaultDeviceName: true,
   listAccounts: true,
   signIn: true,
@@ -279,6 +300,8 @@ export interface FakeDesktopState {
   fileManagerFailure: string | null;
   /** What the folder picker returns; `null` acts as if the user cancelled. */
   pickedFolder: string | null;
+  /** What the dialog for a Client Certificate answers. */
+  pickedCertificateFile: string | null;
   /** Simulated time a backend call takes, so `npm run dev` shows loading states. */
   latencyMs: number;
 }
@@ -369,6 +392,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       updateSteps: [],
       fileManagerFailure: null,
       pickedFolder: DEMO_PICKED_FOLDER,
+      pickedCertificateFile: DEMO_CERTIFICATE_FILE,
       latencyMs: 0,
       ...initial,
     };
@@ -486,30 +510,72 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     return this.state.appVersion;
   }
 
-  /** The Proxy Headers of each Account, by its id. */
-  readonly #proxyHeaders = new Map<number, FakeProxyHeaders>();
+  /** The advanced sign-in options of each Account, by its id. */
+  readonly #storedOptions = new Map<number, FakeSignInOptions>();
+  /** The Client Certificates read on the connect screen, by their ids. */
+  readonly #checkedCertificates = new Map<number, CertificateInfo>();
 
-  async listProxyHeaderNames(accountId: number): Promise<string[]> {
-    return [...(this.#proxyHeaders.get(accountId)?.values() ?? [])].map(({ name }) => name);
+  async getStoredOptions(accountId: number): Promise<StoredOptions> {
+    const stored = this.#storedOptions.get(accountId);
+    return {
+      proxyHeaderNames: [...(stored?.headers.values() ?? [])].map(({ name }) => name),
+      clientCertificate: stored?.certificate ?? null,
+    };
   }
 
-  #resolveHeaders({ accountId, proxyHeaders = [] }: ConnectionOptions) {
-    return resolveProxyHeaders(proxyHeaders, this.#proxyHeaders.get(accountId ?? 0));
+  async pickClientCertificateFile(_title: string): Promise<string | null> {
+    return this.state.pickedCertificateFile;
   }
 
-  /** The demo proxy in front of the Instance does not let this sign-in through. */
-  #refusedByProxy(target: SignInTarget): SignInOutcome | null {
-    const resolved = this.#resolveHeaders(target);
-    if ("problem" in resolved) return { kind: "failed", reason: "refused", message: null };
-    if (!demoProxyRefuses(hostOf(target.url), resolved.headers)) return null;
-    return { kind: "failed", reason: "proxyRefused", message: null };
+  async readClientCertificate(_path: string, password: string, inUse: number | null): Promise<ReadCertificate> {
+    await this.delay();
+    const read = readDemoCertificate(++this.#issued, password);
+    if (read.kind === "read") {
+      for (const id of this.#checkedCertificates.keys()) if (id !== inUse) this.#checkedCertificates.delete(id);
+      this.#checkedCertificates.set(read.id, read.info);
+    }
+    return read;
+  }
+
+  async forgetClientCertificates(): Promise<void> {
+    this.#checkedCertificates.clear();
+  }
+
+  /** Like the Rust `EnteredOptions::resolve`. */
+  #resolveOptions({ accountId, options }: ConnectionOptions): FakeSignInOptions | InstanceCheck {
+    const stored = this.#storedOptions.get(accountId ?? 0);
+    const resolved = resolveProxyHeaders(options?.proxyHeaders ?? [], stored?.headers);
+    if ("problem" in resolved) return { kind: "invalidProxyHeader", ...resolved };
+    const entered = options?.clientCertificate ?? { kind: "none" };
+    let certificate: CertificateInfo | null = null;
+    if (entered.kind === "stored") certificate = stored?.certificate ?? null;
+    if (entered.kind === "checked") {
+      certificate = this.#checkedCertificates.get(entered.id) ?? null;
+      if (!certificate) return { kind: "certificateGone" };
+    }
+    return { headers: resolved.headers, certificate };
+  }
+
+  /** The demo server or proxy in front of the Instance does not let this sign-in through. */
+  #refusedOnTheWay(target: SignInTarget): SignInOutcome | null {
+    const failed = (reason: SignInFailure): SignInOutcome => ({ kind: "failed", reason, message: null });
+    const resolved = this.#resolveOptions(target);
+    if ("kind" in resolved) {
+      return failed(resolved.kind === "certificateGone" ? "certificateGone" : "refused");
+    }
+    const host = hostOf(target.url);
+    const problem = demoCertificateProblem(host, resolved.certificate);
+    if (problem) return failed(CERTIFICATE_FAILURES[problem]);
+    return demoProxyRefuses(host, resolved.headers) ? failed("proxyRefused") : null;
   }
 
   async checkInstance(input: string, options: ConnectionOptions = {}): Promise<InstanceCheck> {
     await this.delay();
     const url = normaliseUrl(input);
-    const resolved = this.#resolveHeaders(options);
-    if ("problem" in resolved) return { kind: "invalidProxyHeader", ...resolved };
+    const resolved = this.#resolveOptions(options);
+    if ("kind" in resolved) return resolved;
+    const problem = demoCertificateProblem(hostOf(url), resolved.certificate);
+    if (problem) return { kind: "clientCertificate", problem };
     if (demoProxyRefuses(hostOf(url), resolved.headers)) return { kind: "proxyAnswers" };
     return this.state.instances[url] ?? demoCheck(url);
   }
@@ -531,7 +597,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     await this.delay();
     const entry = this.#accounts.find((candidate) => candidate.state.account?.id === accountId);
     if (!entry?.state.signedIn || accountId === undefined) return;
-    this.#proxyHeaders.delete(accountId);
+    this.#storedOptions.delete(accountId);
     entry.credentialsChanged(false);
     if (entry === this.#current) this.#current = this.#firstSignedIn() ?? entry;
     this.#accountsChanged();
@@ -546,7 +612,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     const index = this.#accounts.findIndex((candidate) => candidate.state.account?.id === accountId);
     if (index < 0) return;
     const [removed] = this.#accounts.splice(index, 1);
-    this.#proxyHeaders.delete(accountId);
+    this.#storedOptions.delete(accountId);
     this.#lastRemovedId = Math.max(this.#lastRemovedId, accountId);
     // Always one, as in the constructor.
     if (this.#accounts.length === 0) this.#accounts.push(new FakeAccount(this.#host));
@@ -736,7 +802,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   async signIn(request: PasswordSignIn): Promise<SignInOutcome> {
     const { url, username, password, deviceName } = request;
     await this.delay();
-    const refused = this.#refusedByProxy(request);
+    const refused = this.#refusedOnTheWay(request);
     if (refused) return refused;
     this.deviceNames.push(deviceName);
     if (this.state.passwordLoginDisabled || hostOf(url).includes("sso")) {
@@ -757,7 +823,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   async signInWithCode(request: CodeSignIn): Promise<SignInOutcome> {
     const { ticket, code, deviceName } = request;
     await this.delay();
-    const refused = this.#refusedByProxy(request);
+    const refused = this.#refusedOnTheWay(request);
     if (refused) return refused;
     this.deviceNames.push(deviceName);
     const user = this.#tickets.get(ticket);
@@ -774,7 +840,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   async signInWithApiKey(request: ApiKeySignIn): Promise<SignInOutcome> {
     await this.delay();
-    const refused = this.#refusedByProxy(request);
+    const refused = this.#refusedOnTheWay(request);
     if (refused) return refused;
     const key = request.apiKey.trim();
     if (key === LEGACY_API_KEY) return { kind: "failed", reason: "notPersonalKey", message: null };
@@ -786,7 +852,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   async signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome> {
     const { username, password, code, ...target } = request;
     await this.delay();
-    const refused = this.#refusedByProxy(request);
+    const refused = this.#refusedOnTheWay(request);
     if (refused) return refused;
     const host = hostOf(target.url);
     if (host.includes("badhost")) return { kind: "failed", reason: "hostNotAllowed", message: host };
@@ -802,7 +868,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   async signInWithApiToken(request: ApiTokenSignIn): Promise<SignInOutcome> {
     await this.delay();
-    return this.#refusedByProxy(request) ?? this.#signInWithToken(request);
+    return this.#refusedOnTheWay(request) ?? this.#signInWithToken(request);
   }
 
   #signInWithToken({ apiToken, ...target }: ApiTokenSignIn): SignInOutcome {
@@ -855,11 +921,11 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     apply: (entry: FakeAccount) => void,
   ): SignInOutcome {
     const { accountId } = target;
-    const resolved = this.#resolveHeaders(target);
+    const resolved = this.#resolveOptions(target);
     const finish = () => {
       const { entry, added } = this.#open(kind, instanceUrl, userId, displayName);
       apply(entry);
-      if ("headers" in resolved) this.#proxyHeaders.set(entry.state.account!.id, resolved.headers);
+      if ("headers" in resolved) this.#storedOptions.set(entry.state.account!.id, resolved);
       return outcomeFor(entry.state.account!, added);
     };
     this.#held = null;

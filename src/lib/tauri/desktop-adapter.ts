@@ -32,8 +32,12 @@ export type InstanceCheck =
   | { kind: "proxyAnswers" }
   /** The Proxy Header at `index` (from 0) cannot be used; nothing was sent. */
   | { kind: "invalidProxyHeader"; index: number; problem: ProxyHeaderProblem }
-  /** The Proxy Headers stored for the Account cannot be read right now; nothing was sent. */
-  | { kind: "storedHeadersUnavailable" }
+  /** The server asks for a Client Certificate or does not accept the one presented. */
+  | { kind: "clientCertificate"; problem: CertificateProblem }
+  /** The app does not have the chosen Client Certificate (any more); nothing was sent. */
+  | { kind: "certificateGone" }
+  /** The options stored for the Account cannot be read right now; nothing was sent. */
+  | { kind: "storedOptionsUnavailable" }
   | { kind: "notFound" };
 
 /** A Proxy Header as entered; `value: null` keeps the one stored for the Account (Rust `EnteredHeader`). */
@@ -45,12 +49,47 @@ export interface EnteredProxyHeader {
 /** What is wrong with a Proxy Header (Rust `HeaderProblem`). */
 export type ProxyHeaderProblem = "incomplete" | "invalidName" | "reservedName" | "duplicateName" | "invalidValue";
 
+/** Why a server does not let the Client Certificate in (Rust `CertificateProblem`). */
+export type CertificateProblem = "missing" | "refused" | "expired";
+
+/** What the window may know about a Client Certificate (Rust `CertificateInfo`). */
+export interface CertificateInfo {
+  subject: string;
+  /** Milliseconds since 1970. */
+  expiresAt: number;
+}
+
+/** Why a chosen file cannot be used as a Client Certificate (Rust `CertificateFileProblem`). */
+export type CertificateFileProblem = "tooLarge" | "unreadable" | "unsupported" | "wrongPassword" | "noPrivateKey";
+
+/** The answer to reading a certificate file; the backend keeps the certificate under `id`. */
+export type ReadCertificate =
+  | { kind: "read"; id: number; info: CertificateInfo }
+  | { kind: "refused"; problem: CertificateFileProblem };
+
+/** The Client Certificate to present: none, the Account's stored one, or one read on the connect screen (Rust `EnteredCertificate`). */
+export type EnteredCertificate = { kind: "none" } | { kind: "stored" } | { kind: "checked"; id: number };
+
+/** The advanced sign-in options (Rust `EnteredOptions`). */
+export interface EnteredOptions {
+  /** Sent with every request to the Instance. */
+  proxyHeaders: EnteredProxyHeader[];
+  /** Presented in every TLS handshake with the Instance. */
+  clientCertificate: EnteredCertificate;
+}
+
+/** The options stored for an Account, without anything secret (Rust `StoredOptions`). */
+export interface StoredOptions {
+  proxyHeaderNames: string[];
+  clientCertificate: CertificateInfo | null;
+}
+
 /** What a request to an Instance needs besides its address. */
 export interface ConnectionOptions {
   /** The Account the user signs in to again; without it they add one. */
   accountId?: number;
-  /** Sent with every request to the Instance; missing means none. */
-  proxyHeaders?: EnteredProxyHeader[];
+  /** Missing means none. */
+  options?: EnteredOptions;
 }
 
 /** An Account (Rust `AccountSummary`). */
@@ -103,8 +142,14 @@ export type SignInFailure =
   | "hostNotAllowed"
   /** A proxy in front of the Instance answered instead of it. */
   | "proxyRefused"
-  /** The Proxy Headers stored for the Account cannot be read right now; nothing was sent. */
-  | "storedHeadersUnavailable"
+  /** The server asks for a Client Certificate, or does not accept the one presented. */
+  | "clientCertificateMissing"
+  | "clientCertificateRefused"
+  | "clientCertificateExpired"
+  /** The app does not have the chosen Client Certificate (any more); nothing was sent. */
+  | "certificateGone"
+  /** The options stored for the Account cannot be read right now; nothing was sent. */
+  | "storedOptionsUnavailable"
   | "other";
 
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
@@ -237,8 +282,9 @@ export interface SharedFolder {
  * Overall state of Synchronization. `offline`: the Instance cannot be reached and the app tries
  * again with back-off; `httpRefused`: the address is `http://` and its host is outside the user's
  * network now, so nothing is sent until it is local again; `proxyRefused`: a proxy
- * in front of the Instance answers instead of it, and the app tries again; `signInRequired`: the Instance answered 401 and nothing runs until the
- * user signs in again; `companionMode`: at start the signed-in Paperless-AI reported that its
+ * in front of the Instance answers instead of it, and the app tries again; `clientCertificate…`: the
+ * server asks for a Client Certificate or does not accept the one presented, and the app tries
+ * again; `signInRequired`: the Instance answered 401 and nothing runs until the user signs in again; `companionMode`: at start the signed-in Paperless-AI reported that its
  * archive is now Paperless-ngx, so nothing runs until the user signs in to that Paperless-ngx.
  */
 export type SyncStatus =
@@ -248,6 +294,9 @@ export type SyncStatus =
   | "offline"
   | "httpRefused"
   | "proxyRefused"
+  | "clientCertificateMissing"
+  | "clientCertificateRefused"
+  | "clientCertificateExpired"
   | "signInRequired"
   | "companionMode";
 
@@ -414,10 +463,19 @@ export interface AccountPort {
   /** Normalises an address the user typed and checks whether the app can work with it. */
   checkInstance(url: string, options?: ConnectionOptions): Promise<InstanceCheck>;
   /**
-   * The names of the Proxy Headers stored for an Account; none while it is signed out. Rejects when
+   * The advanced sign-in options stored for an Account; none while it is signed out. Rejects when
    * they cannot be read right now.
    */
-  listProxyHeaderNames(accountId: number): Promise<string[]>;
+  getStoredOptions(accountId: number): Promise<StoredOptions>;
+  /** Lets the user choose a PKCS#12 file; `null` when they cancel. */
+  pickClientCertificateFile(title: string): Promise<string | null>;
+  /**
+   * Reads the Client Certificate in a PKCS#12 file. Nothing is sent. `inUse` is the id of the
+   * certificate the window goes on with if the user drops this file.
+   */
+  readClientCertificate(path: string, password: string, inUse: number | null): Promise<ReadCertificate>;
+  /** Forgets the certificates read, because the user leaves the connect screen or starts afresh. */
+  forgetClientCertificates(): Promise<void>;
   /** `Paperless-AI Desktop (<host name>)`, at most 60 characters. */
   getDefaultDeviceName(): Promise<string>;
   /** Every Account in the order they were added. */
@@ -615,8 +673,22 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<InstanceCheck>("check_instance", { url, ...options });
   }
 
-  listProxyHeaderNames(accountId: number): Promise<string[]> {
-    return invoke<string[]>("list_proxy_header_names", { accountId });
+  getStoredOptions(accountId: number): Promise<StoredOptions> {
+    return invoke<StoredOptions>("get_stored_options", { accountId });
+  }
+
+  async pickClientCertificateFile(title: string): Promise<string | null> {
+    const filters = [{ name: "PKCS#12", extensions: ["p12", "pfx"] }];
+    const selected = await open({ directory: false, multiple: false, title, filters });
+    return typeof selected === "string" ? selected : null;
+  }
+
+  readClientCertificate(path: string, password: string, inUse: number | null): Promise<ReadCertificate> {
+    return invoke<ReadCertificate>("read_client_certificate", { path, password, inUse });
+  }
+
+  forgetClientCertificates(): Promise<void> {
+    return invoke<void>("forget_client_certificates");
   }
 
   getDefaultDeviceName(): Promise<string> {

@@ -23,6 +23,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 
 **Both kinds**
 - A redirect, or a 401 or 403 without the Instance's own JSON error body, comes from a reverse proxy (`InstanceError::ProxyRefused`, ADR-0009). It says nothing about the API Key or API Token.
+- A server that asks for a Client Certificate or refuses one says so by a TLS alert or, as nginx, by a 400 page (`InstanceError::ClientCertificate`, ADR-0010). With TLS 1.3 the alert comes after the handshake and can be lost with the connection, so the client asks once more.
 
 **Paperless-AI Instance**
 - Minimum version: 4.9.0. `GET /api/session` → `archive.mode` is `builtin` (Built-in Archive, supported) or `paperless` (Companion Mode, refused).

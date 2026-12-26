@@ -10,9 +10,10 @@ use crate::file_types;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{
     self,
+    client_certificate::{CertificateFileProblem, CertificateInfo, CheckedCertificates},
     connect::InstanceCheck,
-    proxy_headers::{self, EnteredHeader},
-    ConnectionSettings, HttpInstanceClient, NgxInstanceClient,
+    options::{EnteredCertificate, EnteredOptions, InvalidOptions},
+    ClientCertificate, ConnectionSettings, HttpInstanceClient, NgxInstanceClient,
 };
 use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
@@ -55,41 +56,110 @@ pub fn get_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Checks an Instance address the user typed with its Proxy Headers: HTTP policy, reachability,
-/// version, archive mode. `account_id` is the Account the user signs in to again; a header without a
-/// value keeps the one stored for it.
+/// Checks an Instance address the user typed with its advanced sign-in options: HTTP policy,
+/// reachability, version, archive mode. `account_id` is the Account the user signs in to again; what
+/// `options` leaves out is what is stored for it.
 #[tauri::command]
 pub async fn check_instance(
     app: AppHandle,
     url: String,
     account_id: Option<i64>,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
 ) -> InstanceCheck {
-    let entered = proxy_headers.unwrap_or_default();
+    let entered = options.unwrap_or_default();
     let Ok(stored) = stored_connection(&app, account_id, &entered).await else {
-        return InstanceCheck::StoredHeadersUnavailable;
+        return InstanceCheck::StoredOptionsUnavailable;
     };
-    instance::connect::check_instance(&url, &entered, stored.as_ref()).await
+    let checked = checked_certificate(&app, &entered);
+    instance::connect::check_instance(&url, &entered, stored.as_ref(), checked).await
 }
 
-/// The names of the Proxy Headers stored for an Account. The values never go to the window. Fails
-/// when they cannot be read right now.
+/// What the window may know of the advanced sign-in options stored for an Account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOptions {
+    pub proxy_header_names: Vec<String>,
+    pub client_certificate: Option<CertificateInfo>,
+}
+
+/// The advanced sign-in options stored for an Account, without their secrets. Fails when they cannot
+/// be read right now.
 #[tauri::command]
-pub async fn list_proxy_header_names(
-    app: AppHandle,
-    account_id: i64,
-) -> Result<Vec<String>, String> {
+pub async fn get_stored_options(app: AppHandle, account_id: i64) -> Result<StoredOptions, String> {
     let accounts = app.state::<Accounts>().inner().clone();
     let stored = accounts
         .stored_connection(account_id)
         .await
         .map_err(|error| unreadable_connection(account_id, error).to_string())?;
-    Ok(stored
-        .map(|connection| connection.secrets.proxy_headers)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|header| header.name)
-        .collect())
+    let secrets = stored.map(|stored| stored.secrets).unwrap_or_default();
+    Ok(StoredOptions {
+        proxy_header_names: secrets
+            .proxy_headers
+            .into_iter()
+            .map(|header| header.name)
+            .collect(),
+        client_certificate: secrets
+            .client_certificate
+            .map(|certificate| certificate.info().clone()),
+    })
+}
+
+/// The answer of [`read_client_certificate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ReadCertificate {
+    /// It can be used; `id` names it in the options of the address check and the sign-in.
+    Read {
+        id: u64,
+        info: CertificateInfo,
+    },
+    Refused {
+        problem: CertificateFileProblem,
+    },
+}
+
+/// Reads and checks the PKCS#12 file the user chose. Nothing is sent, and the window gets only the
+/// subject and the expiry. `in_use` is the certificate the window goes on with if the user drops this
+/// file.
+#[tauri::command]
+pub async fn read_client_certificate(
+    app: AppHandle,
+    path: String,
+    password: String,
+    in_use: Option<u64>,
+) -> Result<ReadCertificate, String> {
+    let id = app.state::<CheckedCertificates>().begin();
+    let read = tauri::async_runtime::spawn_blocking(move || {
+        ClientCertificate::read(std::path::Path::new(&path), &password)
+    })
+    .await
+    .map_err(|_| "the file could not be checked".to_owned())?;
+    Ok(match read {
+        Ok(certificate) => {
+            let info = certificate.info().clone();
+            app.state::<CheckedCertificates>()
+                .keep(id, certificate, in_use);
+            ReadCertificate::Read { id, info }
+        }
+        Err(problem) => {
+            log::info!("the Client Certificate file cannot be used: {problem:?}");
+            ReadCertificate::Refused { problem }
+        }
+    })
+}
+
+/// Forgets the certificates read on the connect screen, because the user leaves it or starts afresh.
+#[tauri::command]
+pub fn forget_client_certificates(app: AppHandle) {
+    app.state::<CheckedCertificates>().forget();
+}
+
+/// The certificate `entered` names, while the app has it.
+fn checked_certificate(app: &AppHandle, entered: &EnteredOptions) -> Option<ClientCertificate> {
+    match entered.client_certificate {
+        EnteredCertificate::Checked { id } => app.state::<CheckedCertificates>().get(id),
+        EnteredCertificate::None | EnteredCertificate::Stored => None,
+    }
 }
 
 /// The stored settings of the Account the user signs in to again, when `entered` needs a value of
@@ -97,12 +167,12 @@ pub async fn list_proxy_header_names(
 async fn stored_connection(
     app: &AppHandle,
     account_id: Option<i64>,
-    entered: &[EnteredHeader],
+    entered: &EnteredOptions,
 ) -> Result<Option<ConnectionSettings>, CredentialError> {
     let Some(id) = account_id else {
         return Ok(None);
     };
-    if entered.iter().all(|header| header.value.is_some()) {
+    if !entered.need_stored() {
         return Ok(None);
     }
     let accounts = app.state::<Accounts>().inner().clone();
@@ -615,7 +685,7 @@ pub async fn sign_in(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
     username: String,
     password: String,
     device_name: String,
@@ -624,7 +694,7 @@ pub async fn sign_in(
         username: &username,
         password: &password,
     };
-    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -637,7 +707,7 @@ pub async fn sign_in_with_code(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
     ticket: String,
     code: String,
     device_name: String,
@@ -646,7 +716,7 @@ pub async fn sign_in_with_code(
         ticket: &ticket,
         code: &code,
     };
-    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -659,10 +729,10 @@ pub async fn sign_in_with_api_key(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
     api_key: String,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -687,10 +757,10 @@ pub async fn sign_in_with_api_token(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
     api_token: String,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -705,12 +775,12 @@ pub async fn sign_in_with_ngx_password(
     app: AppHandle,
     account_id: Option<i64>,
     url: String,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
     username: String,
     password: String,
     code: Option<String>,
 ) -> SignInOutcome {
-    let connection = match allowed_connection(&app, &url, account_id, proxy_headers).await {
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
@@ -759,8 +829,20 @@ async fn complete_sign_in(
         Some(id) => accounts.sign_in_again(id, account, refresh).await,
         None => accounts.complete_sign_in(account, refresh).await,
     };
-    crate::tray::refresh(app);
+    after_sign_in(app, &outcome);
     outcome
+}
+
+/// The tray shows the Account; once it has its credentials, the app needs no other copy of its
+/// Client Certificate.
+fn after_sign_in(app: &AppHandle, outcome: &SignInOutcome) {
+    if matches!(
+        outcome,
+        SignInOutcome::SignedIn { .. } | SignInOutcome::Unavailable { .. }
+    ) {
+        app.state::<CheckedCertificates>().forget();
+    }
+    crate::tray::refresh(app);
 }
 
 /// After `otherUser`: adds the user who signed in as a new Account, or signs in to the one they
@@ -769,7 +851,7 @@ async fn complete_sign_in(
 pub async fn accept_other_user(app: AppHandle) -> SignInOutcome {
     let accounts = app.state::<Accounts>().inner().clone();
     let outcome = accounts.accept_other_user().await;
-    crate::tray::refresh(&app);
+    after_sign_in(&app, &outcome);
     outcome
 }
 
@@ -781,26 +863,31 @@ pub async fn decline_other_user(app: AppHandle) {
 }
 
 /// The address was checked on the connect screen; apply the HTTP policy again anyway, so no
-/// password or API Key is sent where the policy forbids it. The Proxy Headers were checked there, too.
+/// password or API Key is sent where the policy forbids it. The options were checked there, too.
 async fn allowed_connection(
     app: &AppHandle,
     url: &str,
     account_id: Option<i64>,
-    proxy_headers: Option<Vec<EnteredHeader>>,
+    options: Option<EnteredOptions>,
 ) -> Result<ConnectionSettings, SignInOutcome> {
     let refused = || SignInOutcome::failed(SignInFailure::Refused);
     let url = normalise_url(url);
-    let entered = proxy_headers.unwrap_or_default();
+    let entered = options.unwrap_or_default();
     let stored = stored_connection(app, account_id, &entered)
         .await
-        .map_err(|_| SignInOutcome::failed(SignInFailure::StoredHeadersUnavailable))?;
-    let headers = proxy_headers::resolve(&entered, &url, stored.as_ref()).map_err(|_| refused())?;
+        .map_err(|_| SignInOutcome::failed(SignInFailure::StoredOptionsUnavailable))?;
+    let checked = checked_certificate(app, &entered);
+    let connection =
+        entered
+            .resolve(&url, stored.as_ref(), checked)
+            .map_err(|error| match error {
+                InvalidOptions::CertificateGone => {
+                    SignInOutcome::failed(SignInFailure::CertificateGone)
+                }
+                InvalidOptions::ProxyHeader(_) => refused(),
+            })?;
     match check_url(&url).await {
-        Ok(UrlPolicy::Allowed { .. }) => {
-            let mut connection = ConnectionSettings::new(url);
-            connection.secrets.proxy_headers = headers;
-            Ok(connection)
-        }
+        Ok(UrlPolicy::Allowed { .. }) => Ok(connection),
         _ => Err(refused()),
     }
 }

@@ -8,8 +8,10 @@
 //! is checked after the token is entered.
 
 use super::{is_host_refusal, UI_SETTINGS_PATH};
+use crate::instance::client_certificate::{is_refusing_answer, CertificateProblem, Presented};
 use crate::instance::connection::ConnectionSettings;
 use crate::instance::http::build_http_client;
+use crate::instance::{transport, InstanceError};
 use reqwest::header::{ACCEPT, WWW_AUTHENTICATE};
 use reqwest::{Response, StatusCode};
 
@@ -23,6 +25,8 @@ pub enum NgxProbe {
     /// A redirect, or a 401 or 403 without the body of Django REST framework: a reverse proxy or its
     /// sign-in page answers.
     ProxyAnswers,
+    /// The server wants a Client Certificate it accepts.
+    ClientCertificate(CertificateProblem),
     /// Something else, or nothing, answers.
     NotPaperlessNgx,
 }
@@ -41,7 +45,12 @@ pub async fn probe(connection: &ConnectionSettings) -> NgxProbe {
         .await
     {
         Ok(response) => response,
-        Err(_) => return NgxProbe::NotPaperlessNgx,
+        Err(error) => {
+            return match transport::network_error(error, connection).await {
+                InstanceError::ClientCertificate(problem) => NgxProbe::ClientCertificate(problem),
+                _ => NgxProbe::NotPaperlessNgx,
+            }
+        }
     };
     log::debug!(
         "GET {UI_SETTINGS_PATH} (unauthenticated) -> {}",
@@ -51,10 +60,10 @@ pub async fn probe(connection: &ConnectionSettings) -> NgxProbe {
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_default();
-    classify(response, host).await
+    classify(response, host, connection.presented()).await
 }
 
-async fn classify(response: Response, host: String) -> NgxProbe {
+async fn classify(response: Response, host: String, presented: Presented) -> NgxProbe {
     let status = response.status();
     let asks_for_credentials = response
         .headers()
@@ -68,6 +77,9 @@ async fn classify(response: Response, host: String) -> NgxProbe {
     match status {
         StatusCode::UNAUTHORIZED if asks_for_credentials && has_detail(&body) => {
             NgxProbe::PaperlessNgx
+        }
+        status if is_refusing_answer(status.as_u16(), &body) => {
+            NgxProbe::ClientCertificate(presented.problem())
         }
         StatusCode::BAD_REQUEST if is_host_refusal(&body) => NgxProbe::HostNotAllowed { host },
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if !has_detail(&body) => {

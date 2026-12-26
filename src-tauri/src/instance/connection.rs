@@ -2,6 +2,7 @@
 //! is built from it, so an option added here reaches the address check, sign-in, Synchronization
 //! and the revocation of the API Key alike.
 
+use super::client_certificate::{ClientCertificate, Presented};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -20,6 +21,10 @@ impl ConnectionSettings {
             address: address.into(),
             secrets: ConnectionSecrets::default(),
         }
+    }
+
+    pub(super) fn presented(&self) -> Presented {
+        Presented::new(self.secrets.client_certificate.as_ref())
     }
 }
 
@@ -40,6 +45,9 @@ pub struct ConnectionSecrets {
     /// Sent with every request to the Instance; checked by [`super::proxy_headers`] when entered.
     #[serde(default)]
     pub proxy_headers: Vec<ProxyHeader>,
+    /// Presented in every TLS handshake with the Instance.
+    #[serde(default)]
+    pub client_certificate: Option<ClientCertificate>,
 }
 
 impl ConnectionSecrets {

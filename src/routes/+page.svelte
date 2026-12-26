@@ -22,7 +22,7 @@
     clearSignIn();
     app.signedIn(outcome);
   });
-  const connect = new ConnectController(desktopAdapter, (instance, headers) => signIn.setInstance(instance, headers));
+  const connect = new ConnectController(desktopAdapter, (instance, options) => signIn.setInstance(instance, options));
   const logs = new LogsController(desktopAdapter);
   const settings = new SettingsController(desktopAdapter);
   const about = new AboutController(desktopAdapter);

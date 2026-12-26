@@ -25,6 +25,9 @@
     offline: "send_waiting_offline",
     httpRefused: "send_waiting_http_refused",
     proxyRefused: "send_waiting_proxy_refused",
+    clientCertificateMissing: "send_waiting_certificate",
+    clientCertificateRefused: "send_waiting_certificate",
+    clientCertificateExpired: "send_waiting_certificate",
     signInRequired: "send_waiting_sign_in",
     companionMode: "send_waiting_companion_mode",
   };
