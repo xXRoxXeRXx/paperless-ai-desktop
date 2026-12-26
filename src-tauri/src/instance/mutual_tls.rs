@@ -96,8 +96,28 @@ pub async fn require_certificate(
     backend: &str,
     version: &'static SupportedProtocolVersion,
 ) -> String {
+    in_front_of(backend, requiring_a_certificate(version)).await
+}
+
+/// Puts a server with TLS in front of the one at `backend` (`http://…`). Answers its address.
+pub async fn with_tls(backend: &str) -> String {
+    let (certificate, key) = authority().issue("server", 2099);
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.into()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        )
+        .unwrap();
+    in_front_of(backend, Arc::new(config)).await
+}
+
+async fn in_front_of(backend: &str, config: Arc<ServerConfig>) -> String {
     let backend = backend.trim_start_matches("http://").to_owned();
-    let acceptor = tokio_rustls::TlsAcceptor::from(requiring_a_certificate(version));
+    let acceptor = tokio_rustls::TlsAcceptor::from(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -323,6 +343,7 @@ mod tests {
                         version: Some("4.9.3".into()),
                         password_sign_in: true,
                         single_sign_on: SingleSignOnOffer::NotOffered,
+                        providers: Vec::new(),
                     }
                 );
             }

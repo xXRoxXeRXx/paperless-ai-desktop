@@ -162,7 +162,7 @@ impl HttpInstanceClient {
     }
 }
 
-fn user_agent() -> String {
+pub(crate) fn user_agent() -> String {
     format!("Paperless-AI-Desktop/{}", env!("CARGO_PKG_VERSION"))
 }
 

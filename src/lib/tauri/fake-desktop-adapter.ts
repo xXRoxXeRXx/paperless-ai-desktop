@@ -30,6 +30,8 @@ import type {
   SignInFailure,
   SignInOutcome,
   SignInTarget,
+  SignInProvider,
+  SingleSignOnCode,
   SingleSignOnRequest,
   StateCounts,
   StoredOptions,
@@ -243,6 +245,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   openSingleSignOnAgain: true,
   stopSingleSignOn: true,
   finishSingleSignOn: true,
+  confirmSingleSignOn: true,
   getSingleSignOnAddress: true,
   acceptOtherUser: true,
   declineOtherUser: true,
@@ -908,7 +911,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     this.#returnedSso = null;
     const waiting = new Promise<BrowserAnswer>((answer) => (this.#waitingSso = { request, answer }));
     const current = this.#waitingSso;
-    const answer = demoBrowserAnswer(hostOf(request.url));
+    const answer = demoBrowserAnswer(hostOf(request.url), request.provider !== undefined);
     if (this.state.browserReturnMs !== null && answer) {
       setTimeout(() => {
         if (this.#waitingSso === current) this.returnFromBrowser(answer);
@@ -927,7 +930,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   }
 
   async openSingleSignOnAgain(): Promise<boolean> {
-    return this.#waitingSso !== null;
+    return true;
   }
 
   async stopSingleSignOn(): Promise<void> {
@@ -944,7 +947,33 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     }
     this.deviceNames.push(request.deviceName);
     const refused = this.#refusedOnTheWay(request);
-    return refused ?? this.signedIn(request, this.state.users[0]);
+    if (refused) return refused;
+    if (request.provider === undefined) return this.signedIn(request, this.state.users[0]);
+    const host = hostOf(request.url);
+    if (host.includes("tokenrefused")) return { kind: "failed", reason: "ssoTokenRefused", message: null };
+    if (host.includes("nouser")) return { kind: "failed", reason: "ssoNoAccount", message: null };
+    if (host.includes("mfa")) {
+      this.#ssoTicket = `session-${++this.#issued}`;
+      return { kind: "twoFactor", ticket: this.#ssoTicket };
+    }
+    return this.#signInWithToken({ ...request, apiToken: DEMO_NGX_USERS.anna.apiToken });
+  }
+
+  /** The Paperless-ngx session that waits for the two-factor code of `bob`. */
+  #ssoTicket: string | null = null;
+
+  async confirmSingleSignOn(request: SingleSignOnCode): Promise<SignInOutcome> {
+    const { ticket, code, ...target } = request;
+    await this.delay();
+    const refused = this.#refusedOnTheWay(request);
+    if (refused) return refused;
+    if (ticket !== this.#ssoTicket || code.trim() === EXPIRING_CODE) {
+      this.#ssoTicket = null;
+      return { kind: "failed", reason: "ssoExpired", message: null };
+    }
+    if (code.trim() !== DEMO_NGX_USERS.bob.twoFactorCode) return { kind: "failed", reason: "wrongCode", message: null };
+    this.#ssoTicket = null;
+    return this.#signInWithToken({ ...target, apiToken: DEMO_NGX_USERS.bob.apiToken });
   }
 
   async getSingleSignOnAddress(): Promise<string> {
@@ -1223,6 +1252,7 @@ export function demoCheck(url: string): InstanceCheck {
   const encrypted = parsed.protocol === "https:";
   if (!encrypted && !looksLocal(host)) return { kind: "httpRefused" };
   if (demoNgxServer(url)) {
+    const providers = demoProviders(host);
     return {
       kind: "connected",
       url,
@@ -1230,7 +1260,8 @@ export function demoCheck(url: string): InstanceCheck {
       encrypted,
       version: null,
       passwordSignIn: true,
-      singleSignOn: "notOffered",
+      singleSignOn: providers.length > 0 ? "offered" : "notOffered",
+      providers,
     };
   }
   if (host.includes("badhost")) return { kind: "hostNotAllowed", host };
@@ -1246,7 +1277,16 @@ export function demoCheck(url: string): InstanceCheck {
     version: sso ? "4.12.0" : "4.9.0",
     passwordSignIn: !withoutPassword(host),
     singleSignOn: !sso ? "notOffered" : encrypted || isIp ? "offered" : "needsHttps",
+    providers: [],
   };
+}
+
+/** The identity providers of a demo Paperless-ngx: one with `sso` in the host, two with `sso2`. */
+function demoProviders(host: string): SignInProvider[] {
+  if (!host.includes("sso")) return [];
+  const providers = [{ id: "authentik", name: "Authentik" }];
+  if (host.includes("sso2")) providers.push({ id: "company", name: "Company Login" });
+  return providers;
 }
 
 /** A demo Paperless-AI without password sign-in. */
@@ -1255,9 +1295,12 @@ function withoutPassword(host: string): boolean {
 }
 
 /** How the browser returns from the single sign-on of a demo address; `null`: it does not. */
-function demoBrowserAnswer(host: string): BrowserAnswer | null {
+function demoBrowserAnswer(host: string, atProvider: boolean): BrowserAnswer | null {
   if (host.includes("notallowed")) return null;
   if (host.includes("cancelled")) return { kind: "failed", reason: "ssoCancelled", message: null };
+  if (host.includes("denied") && atProvider) {
+    return { kind: "failed", reason: "ssoProviderRefused", message: "You are not a member of the group paperless" };
+  }
   if (host.includes("denied")) return { kind: "failed", reason: "ssoRefused", message: "This account is disabled" };
   if (host.includes("provider")) return { kind: "failed", reason: "ssoProviderUnreachable", message: null };
   if (host.includes("nobrowser")) return { kind: "failed", reason: "browserUnavailable", message: null };

@@ -51,7 +51,7 @@ One of these servers (the "Instance"):
 | Server | Version | Sign-in | Document Versions |
 |---|---|---|---|
 | **Paperless-AI** with its Built-in Archive | **version 4.9.0 or newer** | User name and password (with two-factor code), single sign-on (from 4.10), or a personal API Key | Yes |
-| **Paperless-ngx** | **2.16 or newer** | User name and password (with two-factor code), or your API Token | From 3.0 |
+| **Paperless-ngx** | **2.16 or newer** | User name and password (with two-factor code), single sign-on (from 3.0), or your API Token | From 3.0 |
 
 - **Paperless-AI in Companion Mode** (its documents live in Paperless-ngx): connect the app to that **Paperless-ngx** instead. Paperless-AI still processes the documents, as it does with every upload to Paperless-ngx. If you enter the Paperless-AI address, the app tells you so.
 - `https://` for the server address. Plain `http://` is accepted only for addresses in your home network (for example `192.168.x.x`, `nas.local`, `localhost`) or in a VPN such as Tailscale (`100.64.x.x` to `100.127.x.x`, or a name that points there) while that VPN is connected on this computer; the app then shows a "Not encrypted" note. If a name has local and public addresses, the app connects only to the local ones. If it has only public ones later, for example while you travel, the app sends nothing until you are back or connected to your VPN. The app connects to `http://` addresses directly, not through a proxy.
@@ -128,7 +128,7 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 1. Enter the address of your server. The app finds out whether it is Paperless-AI or Paperless-ngx and checks the version.
 2. Sign in:
    - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key under **More options** (Paperless-AI → Settings → API keys). If your Paperless-AI offers it to apps, you can also use [single sign-on](#single-sign-on-with-paperless-ai).
-   - **Paperless-ngx:** with your user name and password (and the two-factor code, if you use one), or paste your API Token under **More options**. If you use single sign-on, you need the token: in Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
+   - **Paperless-ngx:** with your user name and password (and the two-factor code, if you use one), or paste your API Token under **More options**: in Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there. From Paperless-ngx 3.0 you may also be able to use [single sign-on](#single-sign-on-with-paperless-ngx).
 
    The app keeps only the API Key or API Token, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
 3. Add one or more Watched Folders. The first scan uploads what is not in the archive yet; after that, new and changed files are picked up within seconds.
@@ -152,6 +152,25 @@ io.github.xxroxxerxx.paperlessai:/oauth/callback
 - **With `http://`** single sign-on works only if you entered the IP address of the server, not a name. Your browser could reach a name over the internet, where the app cannot protect the sign-in.
 - **Behind a reverse proxy with its own sign-in or a client certificate,** your browser has to get through as well. It does not have the app's proxy headers or certificate.
 - **Linux:** the AppImage registers itself for this address when you first use single sign-on, with a file in `~/.local/share/applications`. If you delete or move the AppImage, that file stays until you use single sign-on again or delete it. With a window manager alone, without a desktop such as GNOME, KDE or Xfce, the browser may not return to the AppImage: use the `.deb` or sign in with an API Key.
+
+## Single sign-on with Paperless-ngx
+
+If your Paperless-ngx (3.0 or newer) lets you sign in with an OpenID Connect provider such as Authentik, Authelia or Keycloak, the app shows a button **Sign in with …** for it. Your browser opens, you sign in there, and it returns to the app. If you use two-factor authentication in Paperless-ngx, the app then asks for the code.
+
+An administrator has to set up two things at the provider, for the client that Paperless-ngx already uses there. A separate client for the app does not work, because Paperless-ngx accepts only sign-ins for its own.
+
+1. Make it a **public** client: with PKCE and without a client secret. Remove the secret from `PAPERLESS_SOCIALACCOUNT_PROVIDERS`, too, and set `"OAUTH_PKCE_ENABLED": true` there.
+2. Add this return address (redirect URI), which is the same for the mobile app, and keep the one of Paperless-ngx:
+
+```text
+io.github.xxroxxerxx.paperlessai:/oauth/callback
+```
+
+- **The button is missing:** Paperless-ngx is older than 3.0, or the provider is not set up as `openid_connect` with an `https://` address.
+- **The browser shows an error, or the app says that the provider refused:** check the two points above.
+- **Paperless-ngx has no user for you yet:** sign in to it in your browser once, or let it add users by itself (`PAPERLESS_SOCIAL_AUTO_SIGNUP`).
+- **For the sign-in the app talks to the provider directly,** and only then. The provider gets neither your proxy headers nor your client certificate.
+- The note about Linux above applies here as well.
 
 ## Behind a reverse proxy with its own sign-in
 
@@ -249,7 +268,7 @@ PAPERLESS_CONSUMER_DELETE_DUPLICATES=true
 
 ## For developers
 
-Tauri 2 with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + Tailwind 4 frontend (`src/`). For one Account the app talks to exactly one API: a Paperless-AI Instance's `/api/*`, or a Paperless-ngx Instance's `/api/*` with an API Token.
+Tauri 2 with a Rust backend (`src-tauri/`) and a SvelteKit + Svelte 5 + Tailwind 4 frontend (`src/`). For one Account the app talks to exactly one API: a Paperless-AI Instance's `/api/*`, or a Paperless-ngx Instance's `/api/*` with an API Token. The one exception is the identity provider of a Paperless-ngx Instance, during a single sign-on ([ADR-0012](docs/adr/0012-sign-in-at-the-identity-provider-of-a-paperless-ngx-instance.md)).
 
 - [GLOSSARY.md](GLOSSARY.md): the words used in code, UI and docs (Instance, Watched Folder, Local File, Duplicate, Duplicate Copy, Document Version, …).
 - [docs/adr/](docs/adr/): architecture decisions; [ADR-0004](docs/adr/0004-paperless-ngx-directly-instead-of-companion-mode.md) explains why the app talks to Paperless-ngx directly instead of through Paperless-AI in Companion Mode.

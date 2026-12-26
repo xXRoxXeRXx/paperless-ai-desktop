@@ -1,12 +1,13 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
 use crate::account::{
-    self, AccountEntry, AccountSummary, Credentials, SignInFailure, SignInOutcome,
+    self, AccountEntry, AccountSummary, Credentials, SignInFailure, SignInOutcome, SignInStep,
 };
 use crate::accounts::{AccountRuntime, Accounts};
 use crate::credentials::{CredentialError, StoredAccount};
 use crate::db;
 use crate::file_types;
+use crate::identity_provider::ProviderSignIn;
 use crate::instance::address::{check_url, document_url, normalise_url, UrlPolicy};
 use crate::instance::{
     self,
@@ -725,8 +726,9 @@ pub async fn sign_in_with_code(
     run_sign_in(&app, account_id, &connection, &device_name, credentials).await
 }
 
-/// Opens the single sign-on of a Paperless-AI Instance in the system browser and waits until it
-/// returns to the app or the user stops waiting. After `returned`, [`finish_single_sign_on`] signs in.
+/// Opens the single sign-on in the system browser and waits until it returns to the app or the user
+/// stops waiting: at a Paperless-AI Instance, or at the identity provider `provider` of a Paperless-ngx
+/// Instance. After `returned`, [`finish_single_sign_on`] signs in.
 #[tauri::command]
 pub async fn wait_for_single_sign_on(
     app: AppHandle,
@@ -734,6 +736,7 @@ pub async fn wait_for_single_sign_on(
     url: String,
     options: Option<EnteredOptions>,
     device_name: String,
+    provider: Option<String>,
 ) -> BrowserAnswer {
     let sso = app.state::<SingleSignOn>().inner().clone();
     // Before the checks, so that the user can stop them, too.
@@ -750,18 +753,29 @@ pub async fn wait_for_single_sign_on(
         Err(outcome) => return failed(outcome),
     };
     let encrypted = connection.address.starts_with("https://");
-    if single_sign_on::offer(&connection.address, encrypted) != SingleSignOnOffer::Offered {
-        return failed(SignInOutcome::failed(SignInFailure::Refused));
-    }
+    let provider = match provider {
+        Some(id) => match ProviderSignIn::prepare(&connection, &id).await {
+            Ok(provider) => Some(provider),
+            Err(outcome) => return failed(outcome),
+        },
+        None if single_sign_on::offer(&connection.address, encrypted)
+            != SingleSignOnOffer::Offered =>
+        {
+            return failed(SignInOutcome::failed(SignInFailure::Refused));
+        }
+        None => None,
+    };
     let target = SignInTarget {
         account_id,
         connection,
         device_name: account::clean_device_name(&device_name, &account::this_device_name()),
+        provider,
     };
     sso.sign_in(attempt, target).await
 }
 
-/// Opens the page of the waiting single sign-on in the browser once more; false when that fails.
+/// Opens the page of the waiting single sign-on in the browser once more; false when that fails. While
+/// the sign-in is still being prepared there is nothing to open yet, which is no failure.
 #[tauri::command]
 pub async fn open_single_sign_on_again(app: AppHandle) -> bool {
     let sso = app.state::<SingleSignOn>().inner().clone();
@@ -774,8 +788,8 @@ pub fn stop_single_sign_on(app: AppHandle) {
     app.state::<SingleSignOn>().stop();
 }
 
-/// Exchanges the code the browser returned with for an API Key and goes on as after a password
-/// sign-in, at the address and with the options the sign-in started with.
+/// Exchanges the code the browser returned with for an API Key or API Token and goes on as after a
+/// password sign-in, at the address and with the options the sign-in started with.
 #[tauri::command]
 pub async fn finish_single_sign_on(app: AppHandle) -> SignInOutcome {
     let Some(Returned {
@@ -786,6 +800,12 @@ pub async fn finish_single_sign_on(app: AppHandle) -> SignInOutcome {
     else {
         return SignInOutcome::failed(SignInFailure::SsoExpired);
     };
+    if let Some(provider) = &target.provider {
+        let connection = &target.connection;
+        let fetched =
+            account::fetch_ngx_api_token_by_sso(connection, provider, &code, &verifier).await;
+        return complete_fetched_token(&app, target.account_id, connection, fetched).await;
+    }
     let credentials = Credentials::SingleSignOn {
         code: &code,
         verifier: &verifier,
@@ -800,8 +820,27 @@ pub async fn finish_single_sign_on(app: AppHandle) -> SignInOutcome {
     .await
 }
 
+/// After `twoFactor` from [`finish_single_sign_on`]: sends the two-factor code to the Paperless-ngx
+/// Instance.
+#[tauri::command]
+pub async fn confirm_single_sign_on(
+    app: AppHandle,
+    account_id: Option<i64>,
+    url: String,
+    options: Option<EnteredOptions>,
+    ticket: String,
+    code: String,
+) -> SignInOutcome {
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
+        Ok(connection) => connection,
+        Err(outcome) => return outcome,
+    };
+    let fetched = account::confirm_ngx_sso(&connection, &ticket, &code).await;
+    complete_fetched_token(&app, account_id, &connection, fetched).await
+}
+
 /// The address the browser returns to after a single sign-on, which an administrator has to allow in
-/// Paperless-AI.
+/// Paperless-AI or at the identity provider of Paperless-ngx.
 #[tauri::command]
 pub fn get_single_sign_on_address() -> &'static str {
     single_sign_on::REDIRECT_URI
@@ -868,9 +907,21 @@ pub async fn sign_in_with_ngx_password(
         Ok(connection) => connection,
         Err(outcome) => return outcome,
     };
-    match account::fetch_ngx_api_token(&connection, &username, &password, code.as_deref()).await {
+    let fetched =
+        account::fetch_ngx_api_token(&connection, &username, &password, code.as_deref()).await;
+    complete_fetched_token(&app, account_id, &connection, fetched).await
+}
+
+/// Goes on with an API Token the app fetched, as with a pasted one.
+async fn complete_fetched_token(
+    app: &AppHandle,
+    account_id: Option<i64>,
+    connection: &ConnectionSettings,
+    fetched: SignInStep<String>,
+) -> SignInOutcome {
+    match fetched {
         Ok(api_token) => account::without_token_refusal(
-            complete_api_token_sign_in(&app, account_id, &connection, &api_token).await,
+            complete_api_token_sign_in(app, account_id, connection, &api_token).await,
         ),
         Err(outcome) => outcome,
     }

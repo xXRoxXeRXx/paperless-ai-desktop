@@ -1,11 +1,13 @@
-//! Single sign-on in the system browser (Paperless-AI ≥ 4.10, ADR-0011): the app opens the sign-in
-//! page of the Instance and waits; the browser returns to [`REDIRECT_URI`] with a one-time code, which
-//! only the holder of the PKCE verifier can exchange for an API Key.
+//! Single sign-on in the system browser: the app opens a sign-in page and waits; the browser returns to
+//! [`REDIRECT_URI`] with a one-time code, which only the holder of the PKCE verifier can exchange. For
+//! Paperless-AI ≥ 4.10 (ADR-0011) the page is the Instance's, and the code becomes an API Key. For
+//! Paperless-ngx ≥ 3.0 (ADR-0012) it is the one of an identity provider ([`ProviderSignIn`]).
 //!
 //! At most one sign-in waits. Its verifier, `state` and code live in memory only and are never logged:
 //! neither is an address that was opened or came back.
 
 use crate::account::SignInFailure;
+use crate::identity_provider::ProviderSignIn;
 use crate::instance::address::normalise_url;
 use crate::instance::{ConnectionSettings, SingleSignOnOffer};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,7 +22,7 @@ use url::{Host, Url};
 pub const SCHEME: &str = "io.github.xxroxxerxx.paperlessai";
 
 /// Where the browser returns to. The same as in the mobile app. Administrators enter it in
-/// Paperless-AI, which compares it exactly, so it must never change.
+/// Paperless-AI or at their identity provider, which compare it exactly, so it must never change.
 pub const REDIRECT_URI: &str = "io.github.xxroxxerxx.paperlessai:/oauth/callback";
 
 /// What Paperless-AI sends when the user presses Cancel on its confirmation page.
@@ -59,6 +61,8 @@ pub struct SignInTarget {
     pub account_id: Option<i64>,
     pub connection: ConnectionSettings,
     pub device_name: String,
+    /// The identity provider of a Paperless-ngx Instance; `None` signs in to Paperless-AI.
+    pub provider: Option<ProviderSignIn>,
 }
 
 /// A sign-in the browser returned from: everything the exchange for an API Key needs.
@@ -176,12 +180,19 @@ impl SingleSignOn {
             }
         }
         let answer = answered.await.unwrap_or(BrowserAnswer::Stopped);
-        log::info!("single sign-on at {instance_url}: {answer:?}");
+        match &answer {
+            // The text of an identity provider stays out of the log.
+            BrowserAnswer::Failed {
+                reason: reason @ SignInFailure::SsoProviderRefused,
+                ..
+            } => log::info!("single sign-on at {instance_url}: {reason:?}"),
+            answer => log::info!("single sign-on at {instance_url}: {answer:?}"),
+        }
         answer
     }
 
-    /// Opens the page of the waiting sign-in once more. False when none waits or the browser does not
-    /// open.
+    /// Opens the page of the waiting sign-in once more. False only when the browser does not open: a
+    /// sign-in that is still being prepared opens it by itself, and a stopped one no longer needs it.
     pub async fn open_again(&self) -> bool {
         let waiting = self
             .state()
@@ -190,7 +201,7 @@ impl SingleSignOn {
             .map(|waiting| (waiting.state.clone(), waiting.page.clone()));
         match waiting {
             Some((state, page)) => self.open(&state, page, false).await,
-            None => false,
+            None => true,
         }
     }
 
@@ -261,7 +272,10 @@ impl SingleSignOn {
                 });
                 BrowserAnswer::Returned
             }
-            Err(answer) => answer,
+            Err((error, description)) if waiting.target.provider.is_some() => {
+                provider_refusal(error, description)
+            }
+            Err((error, description)) => refusal(&error, description),
         };
         drop(current);
         let _ = waiting.answer.send(answer);
@@ -284,8 +298,8 @@ pub fn is_callback(arg: &str) -> bool {
 /// The query of a return to [`REDIRECT_URI`].
 struct Callback {
     state: String,
-    /// The one-time code, or why there is none.
-    answer: Result<String, BrowserAnswer>,
+    /// The one-time code, or `error` and `error_description`.
+    answer: Result<String, (String, Option<String>)>,
 }
 
 impl Callback {
@@ -303,7 +317,7 @@ impl Callback {
                 .filter(|value| !value.is_empty())
         };
         let answer = match (value("error"), value("code")) {
-            (Some(error), _) => Err(refusal(&error, value("error_description"))),
+            (Some(error), _) => Err((error, value("error_description"))),
             (None, Some(code)) => Ok(code),
             (None, None) => return None,
         };
@@ -321,20 +335,39 @@ fn refusal(error: &str, description: Option<String>) -> BrowserAnswer {
         }
         "access_denied" => BrowserAnswer::Failed {
             reason: SignInFailure::SsoRefused,
-            message: description
-                .map(|text| {
-                    text.chars()
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .take(REASON_MAX_CHARS)
-                        .collect::<String>()
-                        .trim()
-                        .to_owned()
-                })
-                .filter(|text| !text.is_empty()),
+            message: clean_reason(description),
         },
         "temporarily_unavailable" => BrowserAnswer::failed(SignInFailure::SsoProviderUnreachable),
         _ => BrowserAnswer::failed(SignInFailure::Other),
     }
+}
+
+/// What the `error` of an identity provider means (OpenID Connect).
+fn provider_refusal(error: String, description: Option<String>) -> BrowserAnswer {
+    let description = clean_reason(description);
+    match error.as_str() {
+        "access_denied" if description.is_none() => {
+            BrowserAnswer::failed(SignInFailure::SsoCancelled)
+        }
+        "temporarily_unavailable" | "server_error" => {
+            BrowserAnswer::failed(SignInFailure::SsoProviderUnreachable)
+        }
+        _ => BrowserAnswer::Failed {
+            reason: SignInFailure::SsoProviderRefused,
+            message: description.or_else(|| clean_reason(Some(error))),
+        },
+    }
+}
+
+/// The text of a server as one short line; `None` when nothing is left.
+pub fn clean_reason(text: Option<String>) -> Option<String> {
+    let line: String = text?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(REASON_MAX_CHARS)
+        .collect();
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_owned())
 }
 
 /// 32 random bytes as 43 characters, as PKCE wants them.
@@ -350,6 +383,9 @@ fn challenge(verifier: &str) -> String {
 
 /// The address the browser opens. It has the challenge, never the verifier.
 fn sign_in_page(target: &SignInTarget, verifier: &str, state: &str) -> Option<String> {
+    if let Some(provider) = &target.provider {
+        return Some(provider.page(&challenge(verifier), state));
+    }
     let base = normalise_url(&target.connection.address);
     let mut url = Url::parse(&format!("{base}/api/auth/oidc/login")).ok()?;
     url.query_pairs_mut()
@@ -404,6 +440,7 @@ mod tests {
             account_id: Some(7),
             connection: URL.into(),
             device_name: "Büro & Co".into(),
+            provider: None,
         }
     }
 
@@ -412,7 +449,6 @@ mod tests {
         (browser.clone(), SingleSignOn::new(browser))
     }
 
-    /// Starts a sign-in and answers it with the query of the page the browser opened.
     async fn start(
         browser: &FakeBrowser,
         sso: &SingleSignOn,
@@ -420,16 +456,25 @@ mod tests {
         tokio::task::JoinHandle<BrowserAnswer>,
         HashMap<String, String>,
     ) {
+        let (waiting, page) = start_with(target(), browser, sso).await;
+        assert_eq!(page.path(), "/api/auth/oidc/login");
+        (waiting, page.query_pairs().into_owned().collect())
+    }
+
+    /// Starts a sign-in and answers it with the page the browser opened.
+    async fn start_with(
+        target: SignInTarget,
+        browser: &FakeBrowser,
+        sso: &SingleSignOn,
+    ) -> (tokio::task::JoinHandle<BrowserAnswer>, Url) {
         let before = browser.opened.lock().unwrap().len();
         let waiting = tokio::spawn({
             let sso = sso.clone();
-            async move { sso.sign_in(sso.begin(), target()).await }
+            async move { sso.sign_in(sso.begin(), target).await }
         });
         loop {
             if let Some(page) = browser.opened.lock().unwrap().get(before) {
-                let page = Url::parse(page).unwrap();
-                assert_eq!(page.path(), "/api/auth/oidc/login");
-                return (waiting, page.query_pairs().into_owned().collect());
+                return (waiting, Url::parse(page).unwrap());
             }
             tokio::task::yield_now().await;
         }
@@ -572,6 +617,84 @@ mod tests {
         }
     }
 
+    fn provider() -> ProviderSignIn {
+        let url = |text| Url::parse(text).unwrap();
+        ProviderSignIn {
+            provider: crate::instance::ngx::headless::SsoProvider {
+                id: "keycloak".into(),
+                name: "Keycloak".into(),
+                client_id: "paper less".into(),
+                configuration_url: url("https://auth.example/discovery"),
+            },
+            endpoints: crate::identity_provider::Endpoints {
+                authorization: url("https://auth.example/authorize?realm=home"),
+                token: url("https://auth.example/token"),
+            },
+            scope: "openid groups".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_page_of_an_identity_provider_gets_only_what_it_needs() {
+        let (browser, sso) = setup();
+        let target = SignInTarget {
+            provider: Some(provider()),
+            ..target()
+        };
+        let (waiting, page) = start_with(target, &browser, &sso).await;
+        assert_eq!(page.host_str(), Some("auth.example"));
+        assert_eq!(page.path(), "/authorize");
+        let query: HashMap<String, String> = page.query_pairs().into_owned().collect();
+        for (name, value) in [
+            ("realm", "home"),
+            ("response_type", "code"),
+            ("client_id", "paper less"),
+            ("redirect_uri", REDIRECT_URI),
+            ("scope", "openid groups"),
+            ("code_challenge_method", "S256"),
+        ] {
+            assert_eq!(query[name], value);
+        }
+        assert_eq!(query.len(), 8, "nothing about the Instance or the device");
+
+        sso.on_callback(&callback(&[("code", "c-1"), ("state", "wrong")]));
+        assert!(!waiting.is_finished());
+        sso.on_callback(&callback(&[("code", "c-1"), ("state", &query["state"])]));
+        assert_eq!(waiting.await.unwrap(), BrowserAnswer::Returned);
+        let returned = sso.take_returned().unwrap();
+        assert_eq!(challenge(&returned.verifier), query["code_challenge"]);
+        assert!(returned.target.provider.is_some());
+    }
+
+    #[test]
+    fn every_refusal_of_an_identity_provider_has_its_answer() {
+        use SignInFailure::{SsoCancelled, SsoProviderRefused, SsoProviderUnreachable};
+        for (error, description, reason, message) in [
+            ("access_denied", None, SsoCancelled, None),
+            (
+                "access_denied",
+                Some("Not in the group"),
+                SsoProviderRefused,
+                Some("Not in the group"),
+            ),
+            (
+                "unauthorized_client",
+                Some(" "),
+                SsoProviderRefused,
+                Some("unauthorized_client"),
+            ),
+            ("server_error", Some("x"), SsoProviderUnreachable, None),
+        ] {
+            assert_eq!(
+                provider_refusal(error.into(), description.map(str::to_owned)),
+                BrowserAnswer::Failed {
+                    reason,
+                    message: message.map(str::to_owned)
+                }
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_stopped_sign_in_ignores_the_browser() {
         let (browser, sso) = setup();
@@ -580,7 +703,8 @@ mod tests {
         assert_eq!(waiting.await.unwrap(), BrowserAnswer::Stopped);
         sso.on_callback(&callback(&[("code", "late"), ("state", &page["state"])]));
         assert!(sso.take_returned().is_none());
-        assert!(!sso.open_again().await);
+        assert!(sso.open_again().await);
+        assert_eq!(browser.opened.lock().unwrap().len(), 1, "not again");
 
         // Stopped after the browser returned: the code is gone, too.
         let (waiting, page) = start(&browser, &sso).await;
@@ -635,6 +759,27 @@ mod tests {
         assert_eq!(opened.len(), 2);
         assert_eq!(opened[0], opened[1]);
         assert!(!waiting.is_finished());
+        sso.stop();
+        waiting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn opening_again_while_the_sign_in_is_prepared_is_no_failure() {
+        let (browser, sso) = setup();
+        // `begin` comes first; the page is known only after the identity provider answered.
+        let attempt = sso.begin();
+        assert!(sso.open_again().await);
+        assert!(browser.opened.lock().unwrap().is_empty());
+
+        let waiting = tokio::spawn({
+            let sso = sso.clone();
+            async move { sso.sign_in(attempt, target()).await }
+        });
+        while browser.opened.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        browser.no_browser.store(true, Ordering::SeqCst);
+        assert!(!sso.open_again().await, "now it is one");
         sso.stop();
         waiting.await.unwrap();
     }

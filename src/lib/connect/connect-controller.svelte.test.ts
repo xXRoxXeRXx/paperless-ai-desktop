@@ -11,6 +11,7 @@ const builtin: InstanceCheck = {
   version: "4.9.0",
   passwordSignIn: true,
   singleSignOn: "notOffered",
+  providers: [],
 };
 
 function controllerWith(instances: Record<string, InstanceCheck>) {

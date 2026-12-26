@@ -38,7 +38,7 @@ On macOS the entry is a Service, declared in [Info.plist](../src-tauri/Info.plis
 
 On Linux the `.deb` installs one entry per file manager from [src-tauri/linux/](../src-tauri/linux/) (`bundle.linux.deb.files` in `tauri.conf.json`), each of which runs `paperless-ai-desktop --send` with the files. There is no "Open with" entry on purpose: a `.desktop` file with `MimeType=` becomes the default program for every type that has no other default, and even took PDF from another program in a test on Ubuntu 24.04. GNOME Files has no declarative entries, so its entry is a Python extension that needs `python3-nautilus`, a recommended package of the `.deb`. It is not a dependency, because the in-app update installs the `.deb` with `dpkg -i`: that ignores recommended packages, but fails on a missing dependency. The AppImage has no entry: it installs nothing, and a file written into the home directory would stay behind.
 
-After a single sign-on the browser starts the app with `io.github.xxroxxerxx.paperlessai:/oauth/callback?…` as its only argument ([single_sign_on.rs](../src-tauri/src/single_sign_on.rs), [ADR-0011](adr/0011-single-sign-on-in-the-system-browser.md)); on macOS it is an event, and only a bundled app gets it. On Windows and with an AppImage, starting a single sign-on makes the copy that runs the handler of the scheme, a debug build too ([system_browser.rs](../src-tauri/src/system_browser.rs)). The installed app takes it back the same way.
+After a single sign-on the browser starts the app with `io.github.xxroxxerxx.paperlessai:/oauth/callback?…` as its only argument ([single_sign_on.rs](../src-tauri/src/single_sign_on.rs), [ADR-0011](adr/0011-single-sign-on-in-the-system-browser.md), for Paperless-ngx [ADR-0012](adr/0012-sign-in-at-the-identity-provider-of-a-paperless-ngx-instance.md)); on macOS it is an event, and only a bundled app gets it. On Windows and with an AppImage, starting a single sign-on makes the copy that runs the handler of the scheme, a debug build too ([system_browser.rs](../src-tauri/src/system_browser.rs)). The installed app takes it back the same way.
 
 The plugin does not find the running copy in these cases, and a second one starts:
 
@@ -108,6 +108,7 @@ The address entered on the connect screen picks the Instance:
 | `mtls` (`mtls.example.com`, `mtls-ngx.example.com`) | A server that lets in only a Client Certificate it accepts. The file dialog always answers `laptop.p12`, and the password decides what is in it: `demo` (accepted), `stranger` (refused), `expired`, `nokey`, `broken`, `unsupported`, `large`; any other is wrong. `setSyncStatus("clientCertificateExpired")` (or `…Missing`, `…Refused`) plays a later refusal |
 | `appsso` | Paperless-AI 4.12 with password and single sign-on; the browser returns after four seconds. Also any IP address. `http://appsso.local` needs HTTPS for it |
 | `ssoonly` | The same without password sign-in |
+| `ngx-sso`, `ngx-sso2` | Paperless-ngx 3.5.1 with one or two identity providers |
 | any other `sso` | Paperless-AI 4.9 without password sign-in |
 | `broken` | Paperless-AI whose Account database cannot be opened after sign-in |
 | anything else | Paperless-AI with the Built-in Archive |
@@ -117,6 +118,7 @@ Sign-in:
 - Password: `anna` / `correct horse`, or `bob` / `correct horse` with the code `123456`. The code `000000` lets the sign-in expire.
 - On a Paperless-ngx address the same names, password and code sign in as other users (`Anna Muster`, `bob`); there is no ticket, so nothing expires.
 - Single sign-on signs in as `anna`. Add one of these to the host to see how it can fail, for example `appsso-denied.example.com`: `cancelled`, `denied`, `provider`, `nobrowser`, `late` (the code has expired), `notallowed` (the browser never returns). `returnFromBrowser()` plays the return at once.
+- With `ngx-sso` it signs in as `Anna Muster`, and these work as well: `mfa` (asks for the code of `bob`), `tokenrefused`, `nouser`.
 - API Key: `pai_demo_anna`, `pai_demo_bob`, or the global key `legacy-demo-key`.
 - API Token: `ngx_demo_anna`, `ngx_demo_bob`.
 

@@ -16,7 +16,7 @@ pub mod http;
 mod kind;
 mod local_only;
 #[cfg(test)]
-mod mutual_tls;
+pub(crate) mod mutual_tls;
 pub mod ngx;
 pub mod options;
 pub mod proxy_headers;

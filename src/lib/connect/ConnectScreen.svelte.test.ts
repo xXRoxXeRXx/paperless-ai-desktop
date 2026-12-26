@@ -103,6 +103,7 @@ describe("ConnectScreen", () => {
       version: null,
       passwordSignIn: true,
       singleSignOn: "notOffered",
+      providers: [],
     });
     await fireEvent.click(screen.getByRole("button", { name: en.connect_retry }));
     await vi.waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
@@ -120,6 +121,7 @@ describe("ConnectScreen", () => {
         version: "4.9.1",
         passwordSignIn: true,
         singleSignOn: "notOffered",
+        providers: [],
       },
     });
     await checkAddress("http://nas.local:3000/");
@@ -361,6 +363,37 @@ describe("ConnectScreen", () => {
     await checkAddress("http://appsso.local");
     expect(await screen.findByTestId("sso-needs-https")).toHaveTextContent(en.signin_sso_needs_https);
     expect(screen.queryByRole("button", { name: en.signin_sso })).not.toBeInTheDocument();
+  });
+
+  it("has a button per provider of Paperless-ngx, and the two-factor step after it", async () => {
+    const { signedIn, fake, signIn } = setup();
+    await signIn.load();
+    await checkAddress("ngx-sso2-mfa.example.com");
+    const button = await screen.findByRole("button", { name: "Sign in with Authentik" });
+    expect(screen.getByRole("button", { name: "Sign in with Company Login" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.signin_sso })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(en.signin_password)).toBeInTheDocument();
+
+    await fireEvent.click(button);
+    expect(screen.getByText(en.signin_sso_hint_ngx)).toBeInTheDocument();
+    expect(screen.getByTestId("return-address")).toHaveTextContent(en.signin_sso_setup_ngx_hint);
+    fake.returnFromBrowser();
+    await fireEvent.input(await screen.findByLabelText(en.signin_code), { target: { value: "123456" } });
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_code_submit }));
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
+  });
+
+  it("explains the setup when Paperless-ngx does not take the sign-in, and leads to the API token", async () => {
+    const { fake, signIn } = setup();
+    await signIn.load();
+    await checkAddress("ngx-sso-tokenrefused.example.com");
+    await fireEvent.click(await screen.findByRole("button", { name: "Sign in with Authentik" }));
+    fake.returnFromBrowser();
+    const message = await screen.findByTestId("sign-in-message");
+    expect(message).toHaveTextContent(en.signin_error_sso_token_refused);
+    expect(screen.getByTestId("return-address")).toHaveTextContent(en.signin_sso_setup_ngx_title);
+    await fireEvent.click(within(message).getByRole("button", { name: en.signin_use_api_token }));
+    expect(screen.getByLabelText(en.signin_api_token)).toHaveFocus();
   });
 
   it("copies the return address an administrator has to allow", async () => {
