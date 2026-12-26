@@ -5,13 +5,14 @@
 use super::client_certificate::ClientCertificate;
 use p12_keystore::{Certificate, KeyStore, KeyStoreEntry, PrivateKey, PrivateKeyChain};
 use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair, KeyUsagePurpose,
+    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose,
 };
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, SupportedProtocolVersion};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -55,7 +56,24 @@ impl Authority {
         let mut params = named(name);
         params.not_before = rcgen::date_time_ymd(2020, 1, 1);
         params.not_after = rcgen::date_time_ymd(year, 1, 1);
+        self.sign(params)
+    }
+
+    /// A certificate for a server on 127.0.0.1. macOS accepts it only when it is meant for servers and
+    /// valid for at most 825 days.
+    fn issue_for_server(&self) -> (Vec<u8>, KeyPair) {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let epoch = rcgen::date_time_ymd(1970, 1, 1);
+        let mut params = named("server");
+        params.not_before = epoch + (now - DAY);
+        params.not_after = epoch + (now + 30 * DAY);
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.subject_alt_names = vec![rcgen::SanType::IpAddress([127, 0, 0, 1].into())];
+        self.sign(params)
+    }
+
+    fn sign(&self, params: CertificateParams) -> (Vec<u8>, KeyPair) {
         let key = KeyPair::generate().unwrap();
         let certificate = params.signed_by(&key, &self.0).unwrap();
         (certificate.der().to_vec(), key)
@@ -101,7 +119,7 @@ pub async fn require_certificate(
 
 /// Puts a server with TLS in front of the one at `backend` (`http://…`). Answers its address.
 pub async fn with_tls(backend: &str) -> String {
-    let (certificate, key) = authority().issue("server", 2099);
+    let (certificate, key) = authority().issue_for_server();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -143,7 +161,7 @@ fn requiring_a_certificate(version: &'static SupportedProtocolVersion) -> Arc<Se
     let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone())
         .build()
         .unwrap();
-    let (certificate, key) = authority().issue("server", 2099);
+    let (certificate, key) = authority().issue_for_server();
     let config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[version])
         .unwrap()
