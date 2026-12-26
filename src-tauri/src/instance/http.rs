@@ -15,16 +15,18 @@
 use super::address::{http_allowed, via_vpn, ViaVpn};
 use super::client_certificate::is_refusal;
 use super::local_only::{LocalOnlyResolver, SystemResolver, VpnOnly};
+use super::sent_bytes;
 use super::transport::{self, Refusal};
 use super::{
     ConnectionSettings, DocumentList, DocumentPage, InstanceError, PaperlessAiClient, SessionInfo,
     SessionUser, SignInResult, UploadResult, EXPIRED_SSO_CODE,
 };
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
 use reqwest::dns::Resolve;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::multipart::{Form, Part};
-use reqwest::{Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Body, Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -34,6 +36,7 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio_util::io::ReaderStream;
 use tower::filter::FilterLayer;
 use tower::{Layer, Service};
 use url::{Host, Url};
@@ -467,14 +470,38 @@ fn first_result(answer: UploadAnswer) -> Result<UploadResult, InstanceError> {
     })
 }
 
+/// How much of a file is read, sent and reported at once.
+const UPLOAD_CHUNK: usize = 64 * 1024;
+
 /// The file at `path` as a multipart part named `filename`, streamed from disk with its length.
 /// A non-ASCII name is sent as raw UTF-8 in `filename="…"`, which @fastify/busboy (the Instance's
-/// multipart parser) decodes as UTF-8.
+/// multipart parser) decodes as UTF-8. Reports the bytes handed to the connection
+/// ([`super::report_sent_bytes`]).
 pub(super) async fn file_part(path: &Path, filename: &str) -> Result<Part, InstanceError> {
-    let part = Part::file(path).await.map_err(|error| {
+    let cannot_read = |error: &dyn std::fmt::Display| {
         InstanceError::Other(format!("cannot read {}: {error}", path.display()))
-    })?;
-    Ok(part.file_name(filename.to_owned()))
+    };
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| cannot_read(&error))?;
+    let length = file
+        .metadata()
+        .await
+        .map_err(|error| cannot_read(&error))?
+        .len();
+    let receiver = sent_bytes::receiver();
+    let mut sent = 0;
+    let content = ReaderStream::with_capacity(file, UPLOAD_CHUNK).inspect_ok(move |chunk| {
+        sent += chunk.len() as u64;
+        if let Some(receiver) = &receiver {
+            receiver(sent);
+        }
+    });
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    Part::stream_with_length(Body::wrap_stream(content), length)
+        .file_name(filename.to_owned())
+        .mime_str(mime.essence_str())
+        .map_err(|error| cannot_read(&error))
 }
 
 #[async_trait]
@@ -1500,6 +1527,28 @@ mod tests {
             .unwrap()
             + 4;
         assert_eq!(&request.body[start..start + content.len()], &content[..]);
+    }
+
+    #[tokio::test]
+    async fn upload_reports_the_bytes_of_the_file_while_they_are_sent() {
+        let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let receiver = reports.clone();
+        let content = vec![7; 300_000];
+        let (result, request) = crate::instance::report_sent_bytes(
+            std::sync::Arc::new(move |sent| receiver.lock().unwrap().push(sent)),
+            upload_with(
+                results(json!({ "filename": "big.pdf", "status": "stored", "documentId": 1 })),
+                "big.pdf",
+                &content,
+            ),
+        )
+        .await;
+        result.unwrap();
+        assert!(body_text(&request).contains("Content-Type: application/pdf"));
+        let reports = reports.lock().unwrap();
+        assert!(reports.len() > 1, "{reports:?}");
+        assert!(reports.is_sorted(), "{reports:?}");
+        assert_eq!(reports.last(), Some(&300_000));
     }
 
     #[tokio::test]

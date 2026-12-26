@@ -223,6 +223,7 @@
   "status_synchronized_hint": "Nothing is waiting to be uploaded.",
   "status_synchronizing": "Synchronizing…",
   "status_synchronizing_count": "Synchronizing {done, number} of {total, number}",
+  "status_bytes": "{done} of {total}",
   "status_remaining": "{count, plural, one {# file left} other {# files left}}",
   "status_paused": "Paused",
   "status_paused_hint": "No new files are uploaded until you resume.",

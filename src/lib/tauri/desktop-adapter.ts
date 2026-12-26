@@ -358,6 +358,10 @@ export interface SyncProgress {
   done: number;
   /** `done` plus the Local Files still due. */
   total: number;
+  /** Bytes of the finished Local Files and what was sent of the ones being uploaded. */
+  doneBytes: number;
+  /** Bytes of all `total` Local Files. */
+  totalBytes: number;
   bytesPerSecond: number;
 }
 

@@ -47,6 +47,8 @@ mod tests {
             current_file: Some("a.pdf".into()),
             done: 1,
             total: 3,
+            done_bytes: 20,
+            total_bytes: 60,
             bytes_per_second: 10.0,
         };
         assert_eq!(
@@ -56,7 +58,8 @@ mod tests {
                 json!({
                     "accountId": 8,
                     "progress": {
-                        "currentFile": "a.pdf", "done": 1, "total": 3, "bytesPerSecond": 10.0
+                        "currentFile": "a.pdf", "done": 1, "total": 3,
+                        "doneBytes": 20, "totalBytes": 60, "bytesPerSecond": 10.0
                     }
                 })
             ))

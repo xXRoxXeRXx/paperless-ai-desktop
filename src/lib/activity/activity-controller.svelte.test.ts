@@ -106,11 +106,11 @@ describe("ActivityController", () => {
 
     fake.recordActivity(entry(1));
     // The first file starts: nothing finished yet.
-    fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, bytesPerSecond: 0 });
+    fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, doneBytes: 0, totalBytes: 2000, bytesPerSecond: 0 });
     await tick();
     expect(list).not.toHaveBeenCalled();
 
-    fake.emitSyncProgress({ currentFile: "b.pdf", done: 1, total: 2, bytesPerSecond: 0 });
+    fake.emitSyncProgress({ currentFile: "b.pdf", done: 1, total: 2, doneBytes: 1000, totalBytes: 2000, bytesPerSecond: 0 });
     await tick();
     expect(controller.items.map((item) => item.id)).toEqual([1]);
 
@@ -122,7 +122,7 @@ describe("ActivityController", () => {
 
     stop();
     fake.setSyncStatus("synchronized");
-    fake.emitSyncProgress({ currentFile: null, done: 2, total: 2, bytesPerSecond: 0 });
+    fake.emitSyncProgress({ currentFile: null, done: 2, total: 2, doneBytes: 2000, totalBytes: 2000, bytesPerSecond: 0 });
     await tick();
     expect(list).toHaveBeenCalledTimes(calls);
   });

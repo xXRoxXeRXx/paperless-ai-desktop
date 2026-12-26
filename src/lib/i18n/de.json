@@ -223,6 +223,7 @@
   "status_synchronized_hint": "Nichts wartet auf den Upload.",
   "status_synchronizing": "Synchronisiere …",
   "status_synchronizing_count": "Synchronisiere {done, number} von {total, number}",
+  "status_bytes": "{done} von {total}",
   "status_remaining": "{count, plural, one {noch # Datei} other {noch # Dateien}}",
   "status_paused": "Pausiert",
   "status_paused_hint": "Bis du fortsetzt, werden keine neuen Dateien hochgeladen.",

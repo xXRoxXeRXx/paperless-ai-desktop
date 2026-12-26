@@ -223,6 +223,7 @@
   "status_synchronized_hint": "No hay nada pendiente de subir.",
   "status_synchronizing": "Sincronizando…",
   "status_synchronizing_count": "Sincronizando {done, number} de {total, number}",
+  "status_bytes": "{done} de {total}",
   "status_remaining": "{count, plural, one {Queda # archivo} other {Quedan # archivos}}",
   "status_paused": "En pausa",
   "status_paused_hint": "No se suben archivos nuevos hasta que reanudes.",

@@ -330,6 +330,17 @@ pub async fn count_due_pending(pool: &SqlitePool, now: i64) -> Result<i64, sqlx:
     .await
 }
 
+/// How many pending Local Files are due at `now`, and the sum of their sizes in bytes.
+pub async fn sum_due_pending(pool: &SqlitePool, now: i64) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM local_files \
+         WHERE {IN_QUEUE} AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+    ))
+    .bind(now)
+    .fetch_one(pool)
+    .await
+}
+
 /// Puts a pending Local File aside until `until` without counting an attempt or giving a reason
 /// (the file is still being written, or its Watched Folder is not available).
 pub async fn defer(pool: &SqlitePool, id: i64, until: i64) -> Result<(), sqlx::Error> {
@@ -891,6 +902,15 @@ mod tests {
             .map(|file| file.id)
             .collect();
         assert_eq!(due_later, vec![waiting.id, fresh.id]);
+        assert_eq!(
+            sum_due_pending(&pool, 4_999).await.unwrap(),
+            (1, fresh.size)
+        );
+        assert_eq!(
+            sum_due_pending(&pool, 5_000).await.unwrap(),
+            (2, waiting.size + fresh.size)
+        );
+        assert_eq!(sum_due_pending(&pool, 0).await.unwrap().0, 1);
         assert_eq!(list_due_pending(&pool, 5_000, 1).await.unwrap().len(), 1);
     }
 

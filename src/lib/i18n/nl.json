@@ -223,6 +223,7 @@
   "status_synchronized_hint": "Er wacht niets op uploaden.",
   "status_synchronizing": "Synchroniseren…",
   "status_synchronizing_count": "{done, number} van {total, number} synchroniseren",
+  "status_bytes": "{done} van {total}",
   "status_remaining": "{count, plural, one {nog # bestand} other {nog # bestanden}}",
   "status_paused": "Gepauzeerd",
   "status_paused_hint": "Er worden geen nieuwe bestanden geüpload totdat je hervat.",

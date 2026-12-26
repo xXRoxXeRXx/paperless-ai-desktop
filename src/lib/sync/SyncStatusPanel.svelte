@@ -6,7 +6,14 @@
   import Plus from "lucide-svelte/icons/plus";
   import { _, locale } from "svelte-i18n";
   import type { InstanceKind } from "../tauri/desktop-adapter";
-  import { formatRate, instanceHost, type StatusView, type SyncStatusController } from "./sync-status-controller.svelte";
+  import {
+    formatBytes,
+    formatPercent,
+    formatRate,
+    instanceHost,
+    type StatusView,
+    type SyncStatusController,
+  } from "./sync-status-controller.svelte";
 
   let {
     controller,
@@ -96,8 +103,41 @@
           {view.currentFile}
         </p>
       {/if}
+      {#if view.bytes}
+        <!-- Not announced: it changes several times a second. -->
+        <div class="mt-2 flex items-center gap-3" aria-live="off">
+          <div
+            class="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-3"
+            role="progressbar"
+            aria-label={$_("status_synchronizing")}
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={view.bytes.percent}
+            data-testid="sync-progress"
+          >
+            <div
+              class="h-full rounded-full bg-info transition-[width] duration-300 ease-out"
+              style:width="{(view.bytes.done / view.bytes.total) * 100}%"
+            ></div>
+          </div>
+          <span class="min-w-[2.75rem] shrink-0 text-right text-[0.8rem] font-semibold text-fg tabular-nums" data-testid="sync-percent">
+            {formatPercent(view.bytes.percent, $locale ?? "en")}
+          </span>
+        </div>
+      {/if}
       {#if view.remaining !== null}
-        <p class="mt-0.5 text-[0.8rem] text-muted" data-testid="sync-details">
+        <p class="mt-1 text-[0.8rem] text-muted" aria-live="off" data-testid="sync-details">
+          {#if view.bytes}
+            <span class="tabular-nums" data-testid="sync-bytes">
+              {$_("status_bytes", {
+                values: {
+                  done: formatBytes(view.bytes.done, $locale ?? "en"),
+                  total: formatBytes(view.bytes.total, $locale ?? "en"),
+                },
+              })}
+            </span>
+            <span aria-hidden="true"> · </span>
+          {/if}
           <span data-testid="sync-remaining">{$_("status_remaining", { values: { count: view.remaining } })}</span>
           {#if view.bytesPerSecond > 0}
             <span aria-hidden="true"> · </span>

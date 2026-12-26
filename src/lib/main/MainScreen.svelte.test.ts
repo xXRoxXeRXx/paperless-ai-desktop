@@ -109,7 +109,7 @@ describe("Accounts in the sidebar", () => {
     fake.forAccount(2).setSyncStatus("synchronizing");
     await fireEvent.click(tabs()[1]);
     await fireEvent.click(tabs()[0]);
-    fake.forAccount(2).emitSyncProgress({ currentFile: "a.pdf", done: 3, total: 10, bytesPerSecond: 1 });
+    fake.forAccount(2).emitSyncProgress({ currentFile: "a.pdf", done: 3, total: 10, doneBytes: 3000, totalBytes: 10000, bytesPerSecond: 1 });
     expect(screen.getByTestId("sync-status-title")).not.toHaveTextContent("Synchronizing 4 of 10");
     await fireEvent.click(tabs()[1]);
     expect(screen.getByTestId("sync-status-title")).toHaveTextContent("Synchronizing 4 of 10");
@@ -265,14 +265,17 @@ describe("SyncStatusPanel in the header", () => {
     const fake = new FakeDesktopAdapter({ account });
     await renderWith(fake);
     fake.setSyncStatus("synchronizing");
-    fake.emitSyncProgress({ currentFile: "2026/invoice.pdf", done: 3, total: 10, bytesPerSecond: 1_250_000 });
+    fake.emitSyncProgress({ currentFile: "2026/invoice.pdf", done: 3, total: 10, doneBytes: 3000, totalBytes: 10000, bytesPerSecond: 1_250_000 });
 
     expect(await screen.findByText("Synchronizing 4 of 10")).toBeInTheDocument();
     expect(screen.getByTestId("sync-current-file")).toHaveTextContent("2026/invoice.pdf");
     expect(screen.getByTestId("sync-remaining")).toHaveTextContent("7 files left");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "30");
+    expect(screen.getByTestId("sync-percent")).toHaveTextContent("30%");
+    expect(screen.getByTestId("sync-bytes")).toHaveTextContent("3 kB of 10 kB");
     expect(screen.getByTestId("sync-rate")).toHaveTextContent("1.3 MB/s");
 
-    fake.emitSyncProgress({ currentFile: "last.pdf", done: 9, total: 10, bytesPerSecond: 0 });
+    fake.emitSyncProgress({ currentFile: "last.pdf", done: 9, total: 10, doneBytes: 9000, totalBytes: 10000, bytesPerSecond: 0 });
     expect(await screen.findByText("1 file left")).toBeInTheDocument();
     expect(screen.queryByTestId("sync-rate")).not.toBeInTheDocument();
   });
@@ -283,7 +286,7 @@ describe("SyncStatusPanel in the header", () => {
     await open(fake);
     await status(de.status_synchronized);
     fake.setSyncStatus("synchronizing");
-    fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, bytesPerSecond: 2_500 });
+    fake.emitSyncProgress({ currentFile: "a.pdf", done: 0, total: 2, doneBytes: 0, totalBytes: 2000, bytesPerSecond: 2_500 });
     expect(await screen.findByText("Synchronisiere 1 von 2")).toBeInTheDocument();
     expect(screen.getByTestId("sync-remaining")).toHaveTextContent("noch 2 Dateien");
     expect(screen.getByTestId("sync-rate")).toHaveTextContent("2,5 kB/s");

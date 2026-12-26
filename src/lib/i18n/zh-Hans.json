@@ -223,6 +223,7 @@
   "status_synchronized_hint": "没有等待上传的文件。",
   "status_synchronizing": "正在同步…",
   "status_synchronizing_count": "正在同步第 {done, number} 个，共 {total, number} 个",
+  "status_bytes": "{done}/{total}",
   "status_remaining": "{count, plural, other {剩余 # 个文件}}",
   "status_paused": "已暂停",
   "status_paused_hint": "在您继续之前，不会上传新文件。",

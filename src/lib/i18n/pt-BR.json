@@ -223,6 +223,7 @@
   "status_synchronized_hint": "Não há nada aguardando envio.",
   "status_synchronizing": "Sincronizando…",
   "status_synchronizing_count": "Sincronizando {done, number} de {total, number}",
+  "status_bytes": "{done} de {total}",
   "status_remaining": "{count, plural, one {# arquivo restante} other {# arquivos restantes}}",
   "status_paused": "Em pausa",
   "status_paused_hint": "Nenhum arquivo novo é enviado até você retomar.",

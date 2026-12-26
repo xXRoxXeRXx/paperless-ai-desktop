@@ -223,6 +223,7 @@
   "status_synchronized_hint": "Nic nie czeka na przesłanie.",
   "status_synchronizing": "Synchronizowanie…",
   "status_synchronizing_count": "Synchronizowanie {done, number} z {total, number}",
+  "status_bytes": "{done} z {total}",
   "status_remaining": "{count, plural, one {Pozostał # plik} few {Pozostały # pliki} many {Pozostało # plików} other {Pozostało # pliku}}",
   "status_paused": "Wstrzymano",
   "status_paused_hint": "Nowe pliki nie będą przesyłane, dopóki nie wznowisz synchronizacji.",

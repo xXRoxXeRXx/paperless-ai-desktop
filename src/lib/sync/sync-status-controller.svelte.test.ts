@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
-import { formatRate, instanceHost, SyncStatusController } from "./sync-status-controller.svelte";
+import { formatBytes, formatPercent, formatRate, instanceHost, SyncStatusController } from "./sync-status-controller.svelte";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -29,28 +29,50 @@ describe("SyncStatusController", () => {
       done: null,
       total: null,
       remaining: null,
+      bytes: null,
       currentFile: null,
       bytesPerSecond: 0,
     });
 
-    fake.emitSyncProgress({ currentFile: "2026/invoice.pdf", done: 3, total: 10, bytesPerSecond: 250_000 });
+    fake.emitSyncProgress({ currentFile: "2026/invoice.pdf", done: 3, total: 10, doneBytes: 3000, totalBytes: 10000, bytesPerSecond: 250_000 });
     expect(controller.view).toEqual({
       kind: "synchronizing",
       done: 3,
       total: 10,
       remaining: 7,
+      bytes: { done: 3000, total: 10000, percent: 30 },
       currentFile: "2026/invoice.pdf",
       bytesPerSecond: 250_000,
     });
 
-    fake.emitSyncProgress({ currentFile: null, done: 10, total: 10, bytesPerSecond: 0 });
+    fake.emitSyncProgress({ currentFile: null, done: 10, total: 10, doneBytes: 10000, totalBytes: 10000, bytesPerSecond: 0 });
     expect(controller.view).toMatchObject({ remaining: 0, currentFile: null });
+  });
+
+  it("measures progress in bytes, not in files", async () => {
+    const { fake, controller } = await watched();
+    fake.setSyncStatus("synchronizing");
+    const progress = { currentFile: "big.pdf", done: 9, total: 10, bytesPerSecond: 0 };
+    fake.emitSyncProgress({ ...progress, doneBytes: 999, totalBytes: 100_000 });
+    expect(controller.view).toMatchObject({ bytes: { percent: 0 } });
+    fake.emitSyncProgress({ ...progress, doneBytes: 99_999, totalBytes: 100_000 });
+    expect(controller.view).toMatchObject({ bytes: { percent: 99 } });
+    // Only empty files: nothing to measure.
+    fake.emitSyncProgress({ ...progress, doneBytes: 0, totalBytes: 0 });
+    expect(controller.view).toMatchObject({ bytes: null });
+  });
+
+  it("formats sizes and percentages in the user's language", () => {
+    expect(formatBytes(1_250_000, "en")).toBe("1.3 MB");
+    expect(formatBytes(2_500, "de")).toBe("2,5 kB");
+    expect(formatPercent(42, "en")).toBe("42%");
+    expect(formatPercent(42, "de")).toBe("42\u00a0%");
   });
 
   it("forgets the progress of a finished run", async () => {
     const { fake, controller } = await watched();
     fake.setSyncStatus("synchronizing");
-    fake.emitSyncProgress({ currentFile: "a.pdf", done: 1, total: 2, bytesPerSecond: 10 });
+    fake.emitSyncProgress({ currentFile: "a.pdf", done: 1, total: 2, doneBytes: 1000, totalBytes: 2000, bytesPerSecond: 10 });
     fake.setSyncStatus("synchronized");
     expect(controller.view).toEqual({ kind: "synchronized" });
     expect(controller.progress).toBeNull();

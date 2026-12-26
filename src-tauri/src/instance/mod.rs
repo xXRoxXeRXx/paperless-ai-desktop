@@ -20,6 +20,7 @@ pub(crate) mod mutual_tls;
 pub mod ngx;
 pub mod options;
 pub mod proxy_headers;
+mod sent_bytes;
 pub(crate) mod transport;
 mod types;
 
@@ -30,6 +31,7 @@ pub use fake::FakeInstance;
 pub use http::HttpInstanceClient;
 pub use kind::InstanceKind;
 pub use ngx::NgxInstanceClient;
+pub use sent_bytes::{report_sent_bytes, SentBytes};
 pub use types::{
     ArchiveInfo, ArchiveMode, Capabilities, ChecksumKind, DocumentPage, DocumentRow, LoginInfo,
     SessionInfo, SessionUser, SignInResult, SingleSignOnOffer, UploadResult, UploadStatus,

@@ -346,7 +346,7 @@ describe("TauriDesktopAdapter", () => {
     const handler = vi.fn();
     await adapter.onSyncProgress(handler);
     expect(tauri.listen).toHaveBeenCalledWith("sync-progress", expect.any(Function));
-    const progress = { currentFile: "a.pdf", done: 1, total: 3, bytesPerSecond: 10 };
+    const progress = { currentFile: "a.pdf", done: 1, total: 3, doneBytes: 1000, totalBytes: 3000, bytesPerSecond: 10 };
     const send = tauri.listen.mock.calls.at(-1)![1];
     send({ event: "sync-progress", id: 2, payload: { accountId: 5, progress: { ...progress, done: 2 } } });
     send({ event: "sync-progress", id: 2, payload: { accountId: 4, progress } });

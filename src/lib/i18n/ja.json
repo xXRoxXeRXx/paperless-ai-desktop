@@ -223,6 +223,7 @@
   "status_synchronized_hint": "アップロード待ちのファイルはありません。",
   "status_synchronizing": "同期しています…",
   "status_synchronizing_count": "同期しています（{done, number}/{total, number}）",
+  "status_bytes": "{done}/{total}",
   "status_remaining": "{count, plural, other {残り # 件}}",
   "status_paused": "一時停止中",
   "status_paused_hint": "再開するまで、新しいファイルはアップロードされません。",

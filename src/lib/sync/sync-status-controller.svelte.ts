@@ -11,6 +11,8 @@ export type StatusView =
       done: number | null;
       total: number | null;
       remaining: number | null;
+      /** `null` until the first progress event, and when there is nothing to measure. */
+      bytes: { done: number; total: number; percent: number } | null;
       currentFile: string | null;
       bytesPerSecond: number;
     }
@@ -59,6 +61,7 @@ export class SyncStatusController {
           done: progress?.done ?? null,
           total: progress?.total ?? null,
           remaining: progress ? Math.max(0, progress.total - progress.done) : null,
+          bytes: progress && progress.totalBytes > 0 ? bytesView(progress) : null,
           currentFile: progress?.currentFile ?? null,
           bytesPerSecond: progress?.bytesPerSecond ?? 0,
         };
@@ -122,10 +125,33 @@ export class SyncStatusController {
   }
 }
 
+/** The percentage is rounded down: 100 % only when everything is done. */
+function bytesView({ doneBytes, totalBytes }: SyncProgress) {
+  const done = Math.min(Math.max(0, doneBytes), totalBytes);
+  return { done, total: totalBytes, percent: Math.floor((done / totalBytes) * 100) };
+}
+
 /** A transfer rate in the user's language, e.g. "1.2 MB/s" / "1,2 MB/s". */
 export function formatRate(bytesPerSecond: number, locale: string): string {
-  const units = ["byte-per-second", "kilobyte-per-second", "megabyte-per-second", "gigabyte-per-second"];
-  let value = Math.max(0, bytesPerSecond);
+  return formatScaled(
+    bytesPerSecond,
+    ["byte-per-second", "kilobyte-per-second", "megabyte-per-second", "gigabyte-per-second"],
+    locale,
+  );
+}
+
+/** A size in the user's language, e.g. "1.2 MB" / "1,2 MB". */
+export function formatBytes(bytes: number, locale: string): string {
+  return formatScaled(bytes, ["byte", "kilobyte", "megabyte", "gigabyte"], locale);
+}
+
+/** A percentage in the user's language, e.g. "42%" / "42 %". */
+export function formatPercent(percent: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { style: "percent" }).format(percent / 100);
+}
+
+function formatScaled(amount: number, units: string[], locale: string): string {
+  let value = Math.max(0, amount);
   let unit = 0;
   while (value >= 1000 && unit < units.length - 1) {
     value /= 1000;

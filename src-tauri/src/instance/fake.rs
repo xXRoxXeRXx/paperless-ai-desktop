@@ -824,10 +824,14 @@ impl State {
     }
 }
 
+/// Reads the uploaded file, which counts as sent from then on.
 fn read_checksums(path: &Path) -> Result<Checksums, InstanceError> {
     let bytes = std::fs::read(path).map_err(|error| {
         InstanceError::Other(format!("cannot read {}: {error}", path.display()))
     })?;
+    if let Some(receiver) = super::sent_bytes::receiver() {
+        receiver(bytes.len() as u64);
+    }
     Ok(Checksums {
         sha256: hex(&Sha256::digest(&bytes)),
         md5: hex(&Md5::digest(&bytes)),

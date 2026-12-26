@@ -26,16 +26,16 @@
 
 use super::control::{StartRefresh, SyncControl};
 use super::process::record_activity;
-use super::progress::{ProgressSink, ProgressTracker};
+use super::progress::{Finished, ProgressSink, ProgressTracker};
 use super::retry::{backoff, Interruption, HTTP_REFUSED_DELAY, PROXY_REFUSED_DELAY};
 use super::status::{SyncStatus, SyncStatusBoard};
 use super::{decide, outcomes, process, Checksums, Processed};
 use crate::db::{folders, local_files, local_files::LocalFile, now_ms, settings, sync_state};
 use crate::failure::{FailureCode, FailureReason};
-use crate::hashing::{absolute_path, FileHash, HashError, Hasher};
+use crate::hashing::{absolute_path, HashError, Hasher};
 use crate::instance::{
-    ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind, UploadFile,
-    UploadResult, UploadTasks,
+    report_sent_bytes, ArchiveMode, Capabilities, InstanceClient, InstanceError, InstanceKind,
+    UploadFile, UploadResult, UploadTasks,
 };
 use crate::instance_settings;
 use crate::logging;
@@ -249,7 +249,7 @@ pub enum RunOutcome {
 /// What became of one Local File.
 #[derive(Debug)]
 enum FileOutcome {
-    Processed(Processed, u64),
+    Processed(Processed),
     /// Put aside until later (still changing, unreadable, folder unavailable).
     Deferred,
     /// The file is gone; its row was forgotten locally.
@@ -272,12 +272,12 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
     let mut started = false;
     loop {
         if context.signed_out() {
-            progress.idle();
+            progress.stopped();
             log::info!("Synchronization stopped by the sign-out: {summary}");
             return Ok(RunOutcome::Interrupted(InstanceError::SignedOut, summary));
         }
         if context.control.is_paused() || sync_state::get(pool).await?.paused {
-            progress.idle();
+            progress.stopped();
             if started {
                 log::info!("Synchronization paused: {summary}");
             }
@@ -287,7 +287,8 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
         let polled = outcomes::poll_due(pool, context.client.as_ref(), now).await?;
         summary.count_outcomes(&polled.outcomes);
         if let Some(error) = polled.interruption {
-            progress.idle();
+            show_remaining(pool, &progress, now).await?;
+            progress.stopped();
             log::warn!(
                 "Synchronization interrupted while asking for outcomes ({error}): {summary}"
             );
@@ -301,14 +302,13 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
             }
             return Ok(RunOutcome::Idle(summary));
         }
-        let due = local_files::count_due_pending(pool, now).await?;
-        progress.set_remaining(u64::try_from(due).unwrap_or_default());
+        let due = show_remaining(pool, &progress, now).await?;
         if !started {
             started = true;
             capabilities = match context.client.refresh_capabilities().await {
                 Ok(capabilities) => capabilities,
                 Err(error) if Interruption::of(&error).is_some() => {
-                    progress.idle();
+                    progress.stopped();
                     log::warn!("Synchronization interrupted while asking the Instance what it offers ({error})");
                     return Ok(RunOutcome::Interrupted(error, summary));
                 }
@@ -329,7 +329,7 @@ pub async fn run_until_idle(context: &QueueContext) -> Result<RunOutcome, sqlx::
         if let Some(error) =
             run_block(context, &progress, capabilities, block, &mut summary).await?
         {
-            progress.idle();
+            progress.stopped();
             log::warn!("Synchronization interrupted ({error}): {summary}");
             return Ok(RunOutcome::Interrupted(error, summary));
         }
@@ -406,17 +406,15 @@ async fn run_block(
             let tracked = context.control.track_file();
             running.spawn(logging::in_same_account(async move {
                 let _tracked = tracked;
-                progress.started(&file.relative_path);
-                let outcome = process_file(&context, capabilities, &folder_path, &file).await;
+                let size = u64::try_from(file.size).unwrap_or_default();
+                progress.started(file.id, &file.relative_path, size);
+                let outcome = report_sent_bytes(
+                    progress.sent_bytes(file.id),
+                    process_file(&context, capabilities, &folder_path, &file),
+                )
+                .await;
                 log_outcome(&folder_path, &file, &outcome);
-                let uploaded = match &outcome {
-                    Ok(FileOutcome::Processed(
-                        Processed::Synchronized { .. } | Processed::AwaitingOutcome { .. },
-                        bytes,
-                    )) => *bytes,
-                    _ => 0,
-                };
-                progress.finished(&file.relative_path, uploaded);
+                progress.finished(file.id, finished(&outcome));
                 outcome
             }));
         }
@@ -425,7 +423,7 @@ async fn run_block(
         };
         let outcome = joined.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
         match outcome {
-            Ok(FileOutcome::Processed(processed, _)) => {
+            Ok(FileOutcome::Processed(processed)) => {
                 summary.processed += 1;
                 match processed {
                     Processed::Synchronized { .. } => summary.uploaded += 1,
@@ -499,7 +497,7 @@ async fn process_file(
                 None,
             )
             .await?;
-            return Ok(FileOutcome::Processed(processed, 0));
+            return Ok(FileOutcome::Processed(processed));
         }
         Err(HashError::Missing) => {
             // Gone from disk: forgotten locally only, nothing changes on the Instance.
@@ -546,7 +544,7 @@ async fn process_file(
         // The lookup did not answer: never upload without it. Offline, 429 and 401 stop the run
         // like a failed upload; anything else puts the file aside with the back-off.
         Err(error) if Interruption::of(&error).is_some() => {
-            return lookup_interrupted(pool, folder_path, &row, &hash, error).await;
+            return lookup_interrupted(pool, folder_path, &row, error).await;
         }
         Err(error) => {
             let reason = FailureReason::with_detail(FailureCode::LookupFailed, error.to_string());
@@ -591,10 +589,7 @@ async fn process_file(
         }
         _ => {}
     }
-    Ok(FileOutcome::Processed(
-        processed,
-        u64::try_from(hash.size).unwrap_or_default(),
-    ))
+    Ok(FileOutcome::Processed(processed))
 }
 
 /// A checksum lookup that did not get through (offline, 429, 401): handled like an upload that
@@ -603,7 +598,6 @@ async fn lookup_interrupted(
     pool: &SqlitePool,
     folder_path: &FolderPath,
     row: &LocalFile,
-    hash: &FileHash,
     error: InstanceError,
 ) -> Result<FileOutcome, sqlx::Error> {
     if Interruption::of(&error) == Some(Interruption::Offline) {
@@ -618,10 +612,7 @@ async fn lookup_interrupted(
         )
         .await?;
     }
-    Ok(FileOutcome::Processed(
-        Processed::Interrupted(error),
-        u64::try_from(hash.size).unwrap_or_default(),
-    ))
+    Ok(FileOutcome::Processed(Processed::Interrupted(error)))
 }
 
 /// Puts `row` aside until the back-off for its next attempt has passed, with `reason`, and logs
@@ -646,6 +637,39 @@ async fn schedule_backoff(
     Ok(wait)
 }
 
+/// Shows how much is due at `now`, and returns the number of Local Files.
+async fn show_remaining(
+    pool: &SqlitePool,
+    progress: &ProgressTracker,
+    now: i64,
+) -> Result<i64, sqlx::Error> {
+    let (due, bytes) = local_files::sum_due_pending(pool, now).await?;
+    progress.set_remaining(
+        u64::try_from(due).unwrap_or_default(),
+        u64::try_from(bytes).unwrap_or_default(),
+    );
+    Ok(due)
+}
+
+/// What `outcome` means for the progress of the run.
+fn finished(outcome: &Result<FileOutcome, sqlx::Error>) -> Finished {
+    match outcome {
+        Ok(FileOutcome::Processed(processed)) => match processed {
+            Processed::Synchronized { .. }
+            | Processed::AwaitingOutcome { .. }
+            | Processed::Duplicate { .. }
+            | Processed::Skipped
+            | Processed::Failed { .. } => Finished::Done,
+            Processed::FileChanged | Processed::Cancelled => Finished::Dropped,
+            Processed::Interrupted(_) => Finished::StillDue,
+        },
+        Ok(FileOutcome::Deferred | FileOutcome::Forgotten | FileOutcome::Cancelled) => {
+            Finished::Dropped
+        }
+        Err(_) => Finished::StillDue,
+    }
+}
+
 /// One line per Local File in the log: path, what happened, Document id.
 fn log_outcome(
     folder_path: &FolderPath,
@@ -655,7 +679,7 @@ fn log_outcome(
     let path = absolute_path(folder_path, &file.relative_path);
     let path = path.display();
     match outcome {
-        Ok(FileOutcome::Processed(processed, _)) => match processed {
+        Ok(FileOutcome::Processed(processed)) => match processed {
             Processed::Synchronized {
                 document_id: Some(id),
             } => log::info!("{path}: uploaded as Document {id}"),
@@ -1108,6 +1132,11 @@ mod tests {
             (last.done, last.total, last.current_file.clone()),
             (200, 200, None)
         );
+        // The same in bytes, which never go back.
+        let bytes = rows.iter().map(|row| row.size).sum::<i64>() as u64;
+        assert_eq!((last.done_bytes, last.total_bytes), (bytes, bytes));
+        assert!(events.iter().all(|event| event.total_bytes == bytes));
+        assert!(events.is_sorted_by_key(|event| event.done_bytes));
 
         // A second run finds nothing to do.
         assert_eq!(
@@ -2560,6 +2589,11 @@ mod tests {
             );
             assert_eq!(fixture.fake.call_count(CallKind::Upload), 1);
             assert_eq!(fixture.outcomes().await, before, "{error:?}");
+            // While the app waits, the progress still shows them as due.
+            let last = fixture.events.lock().unwrap().last().cloned().unwrap();
+            assert_eq!((last.done, last.total), (0, 5));
+            assert_eq!(last.done_bytes, 0);
+            assert!(last.total_bytes > 0);
         }
     }
 

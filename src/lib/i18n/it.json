@@ -223,6 +223,7 @@
   "status_synchronized_hint": "Nessun file in attesa di caricamento.",
   "status_synchronizing": "Sincronizzazione…",
   "status_synchronizing_count": "Sincronizzazione di {done, number} su {total, number}",
+  "status_bytes": "{done} di {total}",
   "status_remaining": "{count, plural, one {# file rimanente} other {# file rimanenti}}",
   "status_paused": "In pausa",
   "status_paused_hint": "Nessun nuovo file viene caricato finché non riprendi.",

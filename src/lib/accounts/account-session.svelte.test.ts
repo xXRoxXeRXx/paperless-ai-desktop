@@ -21,7 +21,7 @@ describe("AccountSession", () => {
     await vi.waitFor(() => expect(session.status).toBe("synchronized"));
 
     fake.setSyncStatus("synchronizing");
-    fake.emitSyncProgress({ currentFile: "a.pdf", done: 3, total: 10, bytesPerSecond: 1 });
+    fake.emitSyncProgress({ currentFile: "a.pdf", done: 3, total: 10, doneBytes: 3000, totalBytes: 10000, bytesPerSecond: 1 });
     expect(session.status).toBe("synchronizing");
     expect(session.syncStatus.view).toMatchObject({ done: 3, total: 10 });
   });
@@ -145,12 +145,12 @@ describe("AccountSession", () => {
     await vi.advanceTimersByTimeAsync(0);
     fake.recordFailedSynchronizations(DEMO_FAILED_SYNCHRONIZATIONS);
     const read = vi.spyOn(fake.forAccount(1), "listFailedSynchronizations");
-    for (const done of [1, 2, 3]) fake.emitSyncProgress({ currentFile: "a.pdf", done, total: 10, bytesPerSecond: 1 });
+    for (const done of [1, 2, 3]) fake.emitSyncProgress({ currentFile: "a.pdf", done, total: 10, doneBytes: 1000, totalBytes: 10000, bytesPerSecond: 1 });
     await vi.advanceTimersByTimeAsync(PROGRESS_RELOAD_MS);
     expect(session.failedCount).toBe(2);
     expect(read).toHaveBeenCalledOnce();
 
-    fake.emitSyncProgress({ currentFile: "a.pdf", done: 4, total: 10, bytesPerSecond: 1 });
+    fake.emitSyncProgress({ currentFile: "a.pdf", done: 4, total: 10, doneBytes: 4000, totalBytes: 10000, bytesPerSecond: 1 });
     session.stop();
     await vi.advanceTimersByTimeAsync(PROGRESS_RELOAD_MS);
     expect(read, "not after it stopped").toHaveBeenCalledOnce();
