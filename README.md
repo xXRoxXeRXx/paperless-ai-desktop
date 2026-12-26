@@ -50,7 +50,7 @@ One of these servers (the "Instance"):
 
 | Server | Version | Sign-in | Document Versions |
 |---|---|---|---|
-| **Paperless-AI** with its Built-in Archive | **version 4.9.0 or newer** | User name and password (with two-factor code), or a personal API Key | Yes |
+| **Paperless-AI** with its Built-in Archive | **version 4.9.0 or newer** | User name and password (with two-factor code), single sign-on (from 4.10), or a personal API Key | Yes |
 | **Paperless-ngx** | **2.16 or newer** | User name and password (with two-factor code), or your API Token | From 3.0 |
 
 - **Paperless-AI in Companion Mode** (its documents live in Paperless-ngx): connect the app to that **Paperless-ngx** instead. Paperless-AI still processes the documents, as it does with every upload to Paperless-ngx. If you enter the Paperless-AI address, the app tells you so.
@@ -127,7 +127,7 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 
 1. Enter the address of your server. The app finds out whether it is Paperless-AI or Paperless-ngx and checks the version.
 2. Sign in:
-   - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key under **More options** (Paperless-AI → Settings → API keys).
+   - **Paperless-AI:** with your user name and password (and the two-factor code, if you use one), or paste a personal API Key under **More options** (Paperless-AI → Settings → API keys). If your Paperless-AI offers it to apps, you can also use [single sign-on](#single-sign-on-with-paperless-ai).
    - **Paperless-ngx:** with your user name and password (and the two-factor code, if you use one), or paste your API Token under **More options**. If you use single sign-on, you need the token: in Paperless-ngx, open **My Profile** (the user menu at the top right) and copy the **API Auth Token**, or generate one there.
 
    The app keeps only the API Key or API Token, in your system's keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). Your password is never stored.
@@ -136,6 +136,22 @@ The tray icon needs a desktop with system tray support. On GNOME, install the [A
 For each Account, the main window shows the sync status, files that could not be synchronized (with the reason, **Retry** and **Show in folder**) and the activity of the last 500 files, with a link to each Document. Synchronization can be paused from the window or the tray icon.
 
 On Paperless-ngx, a file counts as synchronized only once Paperless-ngx has reported that it stored the file. Until then it stays in the queue; if Paperless-ngx refuses it, the reason appears among the files that could not be synchronized.
+
+## Single sign-on with Paperless-AI
+
+With Paperless-AI 4.10 or newer you can sign in with the identity provider your Paperless-AI uses, such as Authentik, Authelia or Keycloak. Choose **Sign in with single sign-on**: your browser opens, you sign in there and confirm that the app may sign in, and the browser returns to the app. If it asks whether it may open Paperless-AI Desktop, allow it.
+
+An administrator has to allow this once in Paperless-AI, under **Settings → Sign-in → Apps that may sign in with single sign-on** (or `OIDC_APP_REDIRECT_URIS`), with this address, which is the same for the mobile app:
+
+```text
+io.github.xxroxxerxx.paperlessai:/oauth/callback
+```
+
+- **The button is missing:** no address is allowed there yet, or Paperless-AI is older than 4.10.
+- **The browser says that this app may not sign in:** the address above is missing or differs. The app shows it with a copy button while it waits.
+- **With `http://`** single sign-on works only if you entered the IP address of the server, not a name. Your browser could reach a name over the internet, where the app cannot protect the sign-in.
+- **Behind a reverse proxy with its own sign-in or a client certificate,** your browser has to get through as well. It does not have the app's proxy headers or certificate.
+- **Linux:** the AppImage registers itself for this address when you first use single sign-on, with a file in `~/.local/share/applications`. If you delete or move the AppImage, that file stays until you use single sign-on again or delete it. With a window manager alone, without a desktop such as GNOME, KDE or Xfce, the browser may not return to the AppImage: use the `.deb` or sign in with an API Key.
 
 ## Behind a reverse proxy with its own sign-in
 

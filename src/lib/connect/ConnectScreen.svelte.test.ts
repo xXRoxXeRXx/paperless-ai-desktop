@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { locale } from "svelte-i18n";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import de from "#lib/i18n/de.json";
 import en from "#lib/i18n/en.json";
 import type { InstanceCheck } from "../tauri/desktop-adapter";
@@ -101,6 +101,8 @@ describe("ConnectScreen", () => {
       instanceKind: "paperlessNgx",
       encrypted: true,
       version: null,
+      passwordSignIn: true,
+      singleSignOn: "notOffered",
     });
     await fireEvent.click(screen.getByRole("button", { name: en.connect_retry }));
     await vi.waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
@@ -116,6 +118,8 @@ describe("ConnectScreen", () => {
         instanceKind: "paperlessAi",
         encrypted: false,
         version: "4.9.1",
+        passwordSignIn: true,
+        singleSignOn: "notOffered",
       },
     });
     await checkAddress("http://nas.local:3000/");
@@ -320,6 +324,58 @@ describe("ConnectScreen", () => {
     await fireEvent.input(screen.getByLabelText(en.signin_api_key), { target: { value: "pai_demo_anna" } });
     await fireEvent.click(screen.getByRole("button", { name: en.signin_submit }));
     await vi.waitFor(() => expect(signedIn).toHaveBeenCalledWith(expect.objectContaining({ account: expect.objectContaining({ displayName: "Anna" }) })));
+  });
+
+  it("offers single sign-on after the password, and waits for the browser", async () => {
+    const { signedIn, fake } = setup();
+    await checkAddress("appsso.example.com");
+    const button = await screen.findByRole("button", { name: en.signin_sso });
+    const password = screen.getByLabelText(en.signin_password);
+    expect(password.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await fireEvent.click(button);
+    expect(screen.getByText(en.signin_sso_heading)).toBeInTheDocument();
+    expect(screen.getByText(en.signin_sso_waiting)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: en.connect_change_label })).toBeDisabled();
+    await fireEvent.click(screen.getByRole("button", { name: en.connect_cancel }));
+    expect(screen.getByLabelText(en.signin_password)).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: en.signin_sso }));
+    fake.returnFromBrowser();
+    await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce());
+  });
+
+  it("asks for no password where only single sign-on works", async () => {
+    setup();
+    await checkAddress("ssoonly.example.com");
+    const button = await screen.findByRole("button", { name: en.signin_sso });
+    expect(button).toHaveFocus();
+    expect(screen.queryByLabelText(en.signin_password)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.signin_submit })).not.toBeInTheDocument();
+    await openOptions();
+    expect(screen.getByRole("button", { name: en.signin_use_api_key })).toBeInTheDocument();
+  });
+
+  it("explains why a name without encryption has no single sign-on", async () => {
+    setup();
+    await checkAddress("http://appsso.local");
+    expect(await screen.findByTestId("sso-needs-https")).toHaveTextContent(en.signin_sso_needs_https);
+    expect(screen.queryByRole("button", { name: en.signin_sso })).not.toBeInTheDocument();
+  });
+
+  it("copies the return address an administrator has to allow", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const { signIn } = setup();
+    await signIn.load();
+    await checkAddress("appsso.example.com");
+    await fireEvent.click(await screen.findByRole("button", { name: en.signin_sso }));
+    const hint = screen.getByTestId("return-address");
+    expect(hint).toHaveTextContent("io.github.xxroxxerxx.paperlessai:/oauth/callback");
+    await fireEvent.click(within(hint).getByRole("button", { name: en.signin_sso_copy }));
+    expect(writeText).toHaveBeenCalledWith("io.github.xxroxxerxx.paperlessai:/oauth/callback");
+    expect(await within(hint).findByText(en.signin_sso_copied)).toBeInTheDocument();
   });
 
   it("reaches the API key from the options and back", async () => {

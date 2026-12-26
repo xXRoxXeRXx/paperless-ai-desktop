@@ -210,6 +210,7 @@ mod tests {
     use crate::instance::client_certificate::CertificateProblem;
     use crate::instance::connect::{check_instance, InstanceCheck};
     use crate::instance::options::EnteredOptions;
+    use crate::instance::SingleSignOnOffer;
     use crate::instance::{
         ConnectionSettings, HttpInstanceClient, InstanceError, InstanceKind, NgxInstanceClient,
         PaperlessAiClient, UploadResult,
@@ -338,6 +339,8 @@ mod tests {
                         instance_kind: InstanceKind::PaperlessAi,
                         encrypted: true,
                         version: Some("4.9.3".into()),
+                        password_sign_in: true,
+                        single_sign_on: SingleSignOnOffer::NotOffered,
                     }
                 );
             }

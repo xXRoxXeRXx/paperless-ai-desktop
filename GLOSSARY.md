@@ -48,6 +48,10 @@ _Avoid_: Token, password
 The credential of a Paperless-ngx Instance that authorises the client to act with all permissions of the user it belongs to.
 _Avoid_: API Key, auth token, password
 
+**Single Sign-on**:
+Signing in to an Instance through the user's identity provider in the system browser instead of with a password. On a Paperless-AI Instance that offers it to apps, the client gets its API Key this way.
+_Avoid_: OIDC login, SSO login, social login
+
 **Proxy Header**:
 A request header the user enters for an Account, sent with every request to its Instance so that a reverse proxy in front of the Instance (such as Authelia or Cloudflare Access) lets the client through. The Instance itself does not need it.
 _Avoid_: Custom header, extra header, proxy auth

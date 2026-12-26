@@ -22,7 +22,16 @@ export type InstanceKind = "paperlessAi" | "paperlessNgx";
  * (`version: null`: Paperless-ngx names it only after sign-in).
  */
 export type InstanceCheck =
-  | { kind: "connected"; url: string; instanceKind: InstanceKind; encrypted: boolean; version: string | null }
+  | {
+      kind: "connected";
+      url: string;
+      instanceKind: InstanceKind;
+      encrypted: boolean;
+      version: string | null;
+      /** Users can sign in with username and password. */
+      passwordSignIn: boolean;
+      singleSignOn: SingleSignOnOffer;
+    }
   | { kind: "companionMode" }
   | { kind: "versionTooOld"; found: string }
   | { kind: "archiveNotSetUp" }
@@ -39,6 +48,12 @@ export type InstanceCheck =
   /** The options stored for the Account cannot be read right now; nothing was sent. */
   | { kind: "storedOptionsUnavailable" }
   | { kind: "notFound" };
+
+/**
+ * Whether the app offers single sign-on (Rust `SingleSignOnOffer`). `needsHttps`: the Instance offers
+ * it, but the address is a name without encryption.
+ */
+export type SingleSignOnOffer = "notOffered" | "needsHttps" | "offered";
 
 /** A Proxy Header as entered; `value: null` keeps the one stored for the Account (Rust `EnteredHeader`). */
 export interface EnteredProxyHeader {
@@ -150,6 +165,16 @@ export type SignInFailure =
   | "certificateGone"
   /** The options stored for the Account cannot be read right now; nothing was sent. */
   | "storedOptionsUnavailable"
+  /** Single sign-on: the user cancelled in the browser. */
+  | "ssoCancelled"
+  /** Single sign-on: the Instance does not let the user or this app sign in; `message` says why. */
+  | "ssoRefused"
+  /** Single sign-on: the Instance cannot reach the identity provider. */
+  | "ssoProviderUnreachable"
+  /** Single sign-on: the one-time code has expired or was used. */
+  | "ssoExpired"
+  /** Single sign-on: the browser cannot be opened, or could not return to the app. */
+  | "browserUnavailable"
   | "other";
 
 /** The answer of one sign-in step (Rust `SignInOutcome`). */
@@ -167,6 +192,14 @@ export type SignInOutcome =
   | { kind: "codeRequired" }
   | { kind: "failed"; reason: SignInFailure; message: string | null };
 
+/** How waiting for the browser ended (Rust `BrowserAnswer`). */
+export type BrowserAnswer =
+  /** The browser is back: `finishSingleSignOn` signs in. */
+  | { kind: "returned" }
+  /** The user stopped waiting in the app. */
+  | { kind: "stopped" }
+  | { kind: "failed"; reason: SignInFailure; message: string | null };
+
 export interface SignInTarget extends ConnectionOptions {
   /** The normalised Instance address from `checkInstance`. */
   url: string;
@@ -182,6 +215,10 @@ export interface CodeSignIn extends SignInTarget {
   /** The ticket from the `twoFactor` answer. */
   ticket: string;
   code: string;
+  deviceName: string;
+}
+
+export interface SingleSignOnRequest extends SignInTarget {
   deviceName: string;
 }
 
@@ -496,6 +533,16 @@ export interface AccountPort {
    * Token. Only the token is saved. Answers `codeRequired` when the two-factor code is missing.
    */
   signInWithNgxPassword(request: NgxPasswordSignIn): Promise<SignInOutcome>;
+  /** Opens the single sign-on in the system browser and waits for its return to the app. */
+  waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer>;
+  /** Opens the page of the waiting single sign-on once more; false when the browser does not open. */
+  openSingleSignOnAgain(): Promise<boolean>;
+  /** Stops waiting for the browser; a later return is ignored. */
+  stopSingleSignOn(): Promise<void>;
+  /** After `returned`: gets the API Key and saves it, as after a password sign-in. */
+  finishSingleSignOn(): Promise<SignInOutcome>;
+  /** The address the browser returns to, which an administrator has to allow in Paperless-AI. */
+  getSingleSignOnAddress(): Promise<string>;
   /** After `otherUser`: adds that user as a new Account, or signs in to the one they already have. */
   acceptOtherUser(): Promise<SignInOutcome>;
   /** After `otherUser`: forgets that sign-in and revokes the API Key issued for it (best effort). */
@@ -739,6 +786,26 @@ export class TauriDesktopAdapter implements DesktopAdapter {
     return invoke<SignInOutcome>("sign_in_with_ngx_password", { ...request });
   }
 
+  waitForSingleSignOn(request: SingleSignOnRequest): Promise<BrowserAnswer> {
+    return invoke<BrowserAnswer>("wait_for_single_sign_on", { ...request });
+  }
+
+  openSingleSignOnAgain(): Promise<boolean> {
+    return invoke<boolean>("open_single_sign_on_again");
+  }
+
+  stopSingleSignOn(): Promise<void> {
+    return invoke<void>("stop_single_sign_on");
+  }
+
+  finishSingleSignOn(): Promise<SignInOutcome> {
+    return invoke<SignInOutcome>("finish_single_sign_on");
+  }
+
+  getSingleSignOnAddress(): Promise<string> {
+    return invoke<string>("get_single_sign_on_address");
+  }
+
   acceptOtherUser(): Promise<SignInOutcome> {
     return invoke<SignInOutcome>("accept_other_user");
   }
@@ -973,6 +1040,7 @@ export function createDesktopAdapter(target: object | undefined = globalThis.win
   if (isTauriRuntime(target)) return new TauriDesktopAdapter();
   const fake = new FakeDesktopAdapter({
     latencyMs: 400,
+    browserReturnMs: 4000,
     accounts: demoAccounts(globalThis.location?.search),
   });
   // Lets the browser console (and UI checks) play backend events, e.g.

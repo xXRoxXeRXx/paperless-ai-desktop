@@ -9,6 +9,8 @@ const builtin: InstanceCheck = {
   instanceKind: "paperlessAi",
   encrypted: true,
   version: "4.9.0",
+  passwordSignIn: true,
+  singleSignOn: "notOffered",
 };
 
 function controllerWith(instances: Record<string, InstanceCheck>) {

@@ -21,7 +21,9 @@ pub mod remote_index;
 pub mod removable;
 pub mod scanner;
 pub mod sent_files;
+pub mod single_sign_on;
 pub mod sync;
+pub mod system_browser;
 pub mod tray;
 pub mod update;
 pub mod watched_folders;
@@ -60,6 +62,9 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS
             );
+            app.manage(single_sign_on::SingleSignOn::new(std::sync::Arc::new(
+                system_browser::DefaultBrowser(app.handle().clone()),
+            )));
             let data_dir = app.path().app_data_dir()?;
             let app_pool =
                 tauri::async_runtime::block_on(db::open_app(&db::app_database_path(&data_dir)))?;
@@ -117,6 +122,11 @@ pub fn run() {
             commands::list_accounts,
             commands::sign_in,
             commands::sign_in_with_code,
+            commands::wait_for_single_sign_on,
+            commands::open_single_sign_on_again,
+            commands::stop_single_sign_on,
+            commands::finish_single_sign_on,
+            commands::get_single_sign_on_address,
             commands::sign_in_with_api_key,
             commands::sign_in_with_api_token,
             commands::sign_in_with_ngx_password,
@@ -158,19 +168,27 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running Paperless-AI Desktop")
-        .run(|app, event| {
+        .run(|app, event| match event {
             // Quit in the tray menu and the restart after an update both end here.
-            if let tauri::RunEvent::Exit = event {
+            tauri::RunEvent::Exit => {
                 if let Some(accounts) = app.try_state::<Accounts>() {
                     tauri::async_runtime::block_on(accounts.decline_before_exit());
                 }
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                for url in urls {
+                    on_browser_return(app, url.as_str());
+                }
+                tray::show_main_window(app);
+            }
+            _ => {}
         });
 }
 
 /// The app was started again while it runs. The second copy ends itself; this one
 /// shows its window, unless the login item started the second copy, and takes over the files the
-/// user sent.
+/// user sent. On Windows and Linux the browser returns from a single sign-on this way, too.
 fn on_second_start(app: &tauri::AppHandle, args: &[String], directory: &std::path::Path) {
     let by_system = autostart::is_system_start(args);
     log::info!("started again while running (by the system: {by_system})");
@@ -178,7 +196,22 @@ fn on_second_start(app: &tauri::AppHandle, args: &[String], directory: &std::pat
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || tray::show_main_window(&handle));
     }
+    // The system passes the address as the only argument. Behind `--send` it would be a file.
+    if let [_, address] = args {
+        if single_sign_on::is_callback(address) {
+            on_browser_return(app, address);
+            return;
+        }
+    }
     hand_to_window(app, sent_files::paths_to_send(args, directory));
+}
+
+/// The system opened the app with an address of its URL scheme.
+fn on_browser_return(app: &tauri::AppHandle, address: &str) {
+    // A copy that is still starting waits for no sign-in.
+    if let Some(sso) = app.try_state::<single_sign_on::SingleSignOn>() {
+        sso.on_callback(address);
+    }
 }
 
 /// Keeps the files the user sent until the window takes them, and tells it. A window that is still

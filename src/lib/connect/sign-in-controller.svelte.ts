@@ -1,4 +1,13 @@
-import type { Account, AccountPort, EnteredOptions, SignInFailure, SignInOutcome, SignInTarget } from "../tauri/desktop-adapter";
+import type {
+  Account,
+  AccountPort,
+  BrowserAnswer,
+  EnteredOptions,
+  SignInFailure,
+  SignInOutcome,
+  SignInTarget,
+  SingleSignOnOffer,
+} from "../tauri/desktop-adapter";
 import { subscribeAll } from "../tauri/subscriptions";
 import { CERTIFICATE_MESSAGES, type ConnectedInstance } from "./connect-controller.svelte";
 
@@ -15,8 +24,9 @@ export interface OtherUser {
  * The form the sign-in shows. `password`: username and password, for Paperless-AI also the device
  * name. `code`: the two-factor code. `apiKey`: a pasted personal API Key (Paperless-AI).
  * `apiToken`: a pasted API Token (Paperless-ngx), for users without a password (single sign-on).
+ * `browser`: single sign-on goes on in the system browser, and the app waits for it (Paperless-AI).
  */
-export type SignInStep = "password" | "code" | "apiKey" | "apiToken";
+export type SignInStep = "password" | "code" | "apiKey" | "apiToken" | "browser";
 
 /** The device name the Instance accepts at most. */
 export const DEVICE_NAME_MAX_LENGTH = 60;
@@ -54,6 +64,11 @@ const FAILURE_KEYS: Record<SignInFailure, string> = {
   clientCertificateExpired: CERTIFICATE_MESSAGES.expired,
   certificateGone: "connect_certificate_gone",
   storedOptionsUnavailable: "connect_stored_options_unavailable",
+  ssoCancelled: "signin_error_sso_cancelled",
+  ssoRefused: "signin_error_sso_refused",
+  ssoProviderUnreachable: "signin_error_sso_provider",
+  ssoExpired: "signin_error_sso_expired",
+  browserUnavailable: "signin_error_sso_browser",
   other: "signin_error_other",
 };
 
@@ -70,6 +85,7 @@ const NEEDS_OPTIONS: ReadonlySet<SignInFailure> = new Set([
 const MESSAGE_VALUES: Partial<Record<SignInFailure, string>> = {
   ngxVersionTooOld: "found",
   hostNotAllowed: "host",
+  ssoRefused: "reason",
 };
 
 /** The desktop adapter ports SignInController uses. */
@@ -81,6 +97,11 @@ export type SignInControllerPorts = Pick<
   | "signInWithApiKey"
   | "signInWithApiToken"
   | "signInWithNgxPassword"
+  | "waitForSingleSignOn"
+  | "openSingleSignOnAgain"
+  | "stopSingleSignOn"
+  | "finishSingleSignOn"
+  | "getSingleSignOnAddress"
   | "acceptOtherUser"
   | "declineOtherUser"
   | "onOtherUserDeclined"
@@ -101,6 +122,10 @@ export class SignInController {
   /** The pasted Paperless-ngx API Token; kept only until the request is answered. */
   apiToken = $state("");
   busy = $state(false);
+  /** The browser is back, and the app gets its API Key: too late to stop waiting. */
+  finishing = $state(false);
+  /** Where the browser returns to; empty until it is known. */
+  returnAddress = $state("");
   failure = $state<{ reason: SignInFailure; message: string | null } | null>(null);
   /** The question whether to use the sign-in of another user than the Account's. */
   otherUser = $state.raw<OtherUser | null>(null);
@@ -131,8 +156,15 @@ export class SignInController {
     return subscribeAll([this.#adapter.onOtherUserDeclined(() => (this.otherUser = null))]);
   }
 
-  /** Prefills the device name with `Paperless-AI Desktop (<host name>)`. */
+  /** Asks for the return address and prefills the device name with `Paperless-AI Desktop (<host name>)`. */
   async load(): Promise<void> {
+    if (this.returnAddress === "") {
+      this.#adapter.getSingleSignOnAddress().then(
+        (address) => (this.returnAddress = address),
+        // The hint stays away without it.
+        () => {},
+      );
+    }
     if (this.deviceName !== "") return;
     try {
       const name = await this.#adapter.getDefaultDeviceName();
@@ -147,8 +179,19 @@ export class SignInController {
     return this.#instance?.instanceKind === "paperlessNgx";
   }
 
+  get singleSignOn(): SingleSignOnOffer {
+    return this.#instance?.singleSignOn ?? "notOffered";
+  }
+
+  /** Nobody can use a password at this Instance, but single sign-on works: the form asks for none. */
+  get ssoOnly(): boolean {
+    return this.singleSignOn === "offered" && this.#instance?.passwordSignIn === false;
+  }
+
   get canSubmit(): boolean {
     switch (this.step) {
+      case "browser":
+        return false;
       case "apiToken":
         return this.canSubmitApiToken;
       case "password":
@@ -176,9 +219,16 @@ export class SignInController {
     return !this.busy && this.apiToken.trim() !== "";
   }
 
-  /** The Instance refuses password sign-in: offer the API Key instead. */
+  /** The Instance refuses password sign-in, or the browser does not work: offer the API Key instead. */
   get offersApiKey(): boolean {
-    return this.step === "password" && this.failure?.reason === "passwordLoginDisabled";
+    const reason = this.failure?.reason;
+    return this.step === "password" && (reason === "passwordLoginDisabled" || reason === "browserUnavailable");
+  }
+
+  /** An administrator may have to allow the app: show the return address. */
+  get showsReturnAddress(): boolean {
+    if (this.returnAddress === "") return false;
+    return this.step === "browser" ? !this.finishing : this.failure?.reason === "ssoRefused";
   }
 
   /** The password did not work out at Paperless-ngx: offer the API Token instead. */
@@ -195,6 +245,7 @@ export class SignInController {
     const failure = this.failure;
     if (!failure) return null;
     if (this.isNgx && failure.reason === "wrongCredentials") return { key: "signin_error_wrong_credentials_ngx" };
+    if (failure.reason === "ssoRefused" && !failure.message) return { key: FAILURE_KEYS.forbidden };
     if (failure.message && SERVER_TEXT.has(failure.reason)) return { text: failure.message };
     const value = MESSAGE_VALUES[failure.reason];
     if (value) return { key: FAILURE_KEYS[failure.reason], values: { [value]: failure.message ?? "?" } };
@@ -225,6 +276,8 @@ export class SignInController {
   async submit(): Promise<void> {
     const url = this.#instance?.url ?? null;
     switch (this.step) {
+      case "browser":
+        return;
       case "apiToken":
         if (url) await this.#submitApiToken(url);
         return;
@@ -244,6 +297,55 @@ export class SignInController {
         if (this.isNgx) await this.#submitNgxPassword(url);
         else await this.#submitPassword(url);
     }
+  }
+
+  /**
+   * Single sign-on: opens the browser and waits until it returns or the user stops waiting, then
+   * signs in with what it brought.
+   */
+  async signInWithBrowser(): Promise<void> {
+    const url = this.#instance?.url;
+    if (!url || this.busy || this.singleSignOn !== "offered") return;
+    this.backToPassword();
+    this.step = "browser";
+    this.busy = true;
+    const request = this.#request;
+    let answer: BrowserAnswer;
+    try {
+      answer = await this.#adapter.waitForSingleSignOn({ ...this.#target(url), deviceName: this.deviceName });
+    } catch {
+      answer = { kind: "failed", reason: "other", message: null };
+    }
+    if (request !== this.#request) return;
+    let outcome: SignInOutcome | null = answer.kind === "failed" ? answer : null;
+    if (answer.kind === "returned") {
+      this.finishing = true;
+      outcome = await this.#run(() => this.#adapter.finishSingleSignOn());
+      // Meanwhile the user left for another address or Account.
+      if (!outcome) return;
+    }
+    this.busy = false;
+    this.backToPassword();
+    if (outcome) this.#apply(outcome);
+  }
+
+  /** Opens the page the app waits for in the browser once more. */
+  async openBrowserAgain(): Promise<void> {
+    if (!this.waitsForBrowser) return;
+    const request = this.#request;
+    const opened = await this.#adapter.openSingleSignOnAgain().catch(() => false);
+    if (request === this.#request && this.waitsForBrowser) {
+      this.failure = opened ? null : { reason: "browserUnavailable", message: null };
+    }
+  }
+
+  get waitsForBrowser(): boolean {
+    return this.step === "browser" && !this.finishing;
+  }
+
+  /** Stops waiting for the browser; if it returns later, nothing happens. */
+  stopWaiting(): void {
+    if (this.waitsForBrowser) this.backToPassword();
   }
 
   /** Sends username and password to the Paperless-ngx Instance at `url`, in the code step with `code`. */
@@ -347,8 +449,11 @@ export class SignInController {
     this.backToPassword();
   }
 
-  /** Leaves the code, API Key or API Token step; the user enters the password again. */
+  /** Leaves the code, API Key, API Token or browser step; the user starts the sign-in again. */
   backToPassword(): void {
+    // The backend must not go on waiting for a sign-in the window has given up.
+    if (this.waitsForBrowser && this.busy) this.#adapter.stopSingleSignOn().catch(() => {});
+    this.finishing = false;
     this.#request += 1;
     this.busy = false;
     this.step = "password";
@@ -377,13 +482,14 @@ export class SignInController {
 
   /**
    * The checked address changed or was discarded: drop any answer still on its way, forget the
-   * old address's refusal and leave the code step, whose ticket belongs to the old address.
+   * old address's refusal and leave the code step, whose ticket belongs to the old address, and the
+   * browser step.
    */
   cancel(): void {
+    if (this.step === "code" || this.step === "browser") this.backToPassword();
     this.#request += 1;
     this.busy = false;
     this.failure = null;
-    if (this.step === "code") this.backToPassword();
   }
 
   async #run(call: () => Promise<SignInOutcome>): Promise<SignInOutcome | null> {

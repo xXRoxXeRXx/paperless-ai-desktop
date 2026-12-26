@@ -18,7 +18,7 @@ use super::local_only::{LocalOnlyResolver, SystemResolver, VpnOnly};
 use super::transport::{self, Refusal};
 use super::{
     ConnectionSettings, DocumentList, DocumentPage, InstanceError, PaperlessAiClient, SessionInfo,
-    SessionUser, SignInResult, UploadResult,
+    SessionUser, SignInResult, UploadResult, EXPIRED_SSO_CODE,
 };
 use async_trait::async_trait;
 use reqwest::dns::Resolve;
@@ -337,6 +337,8 @@ struct TokenRequest<'a> {
     ticket: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code_verifier: Option<&'a str>,
     device_name: &'a str,
     scopes: [&'static str; 3],
 }
@@ -389,6 +391,13 @@ fn map_status(status: StatusCode, body: ErrorBody, retry_after_secs: Option<u64>
             code,
             message: error,
         },
+        // The Instance answers this with a 400, but it means what a 401 does.
+        StatusCode::BAD_REQUEST if code.as_deref() == Some(EXPIRED_SSO_CODE) => {
+            InstanceError::Unauthorized {
+                code,
+                message: error,
+            }
+        }
         StatusCode::NOT_FOUND => InstanceError::NotFound,
         StatusCode::CONFLICT if code.as_deref() == Some("not_supported_by_backend") => {
             InstanceError::NotSupported(error.unwrap_or_default())
@@ -490,6 +499,7 @@ impl PaperlessAiClient for HttpInstanceClient {
             password: Some(password),
             ticket: None,
             code,
+            code_verifier: None,
             device_name,
             scopes: APP_SCOPES,
         })
@@ -507,6 +517,25 @@ impl PaperlessAiClient for HttpInstanceClient {
             password: None,
             ticket: Some(ticket),
             code: Some(code),
+            code_verifier: None,
+            device_name,
+            scopes: APP_SCOPES,
+        })
+        .await
+    }
+
+    async fn sign_in_sso(
+        &self,
+        code: &str,
+        verifier: &str,
+        device_name: &str,
+    ) -> Result<SignInResult, InstanceError> {
+        self.token(&TokenRequest {
+            username: None,
+            password: None,
+            ticket: None,
+            code: Some(code),
+            code_verifier: Some(verifier),
             device_name,
             scopes: APP_SCOPES,
         })
@@ -1132,6 +1161,40 @@ mod tests {
         let second = client.sign_in_ticket("t-1", "123456", "pc").await.unwrap();
         assert!(matches!(second, SignInResult::Token { .. }));
         assert_eq!(client.api_key().as_deref(), Some("pai_new"));
+    }
+
+    #[tokio::test]
+    async fn sso_sends_the_code_with_its_verifier() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/token"))
+            .and(body_json(json!({
+                "code": "c-1", "codeVerifier": "v-1", "deviceName": "pc",
+                "scopes": ["read", "write", "upload"]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(token_body()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client(&server, None).await;
+        let answer = client.sign_in_sso("c-1", "v-1", "pc").await.unwrap();
+        assert!(matches!(answer, SignInResult::Token { .. }));
+        assert_eq!(client.api_key().as_deref(), Some("pai_new"));
+    }
+
+    #[tokio::test]
+    async fn an_expired_sso_code_is_told_apart_from_a_bad_request() {
+        let error = token_error(ResponseTemplate::new(400).set_body_json(json!({
+            "error": "The sign-in has expired or was already used - sign in again",
+            "code": "invalid_code"
+        })))
+        .await;
+        assert_eq!(error.code(), Some(EXPIRED_SSO_CODE));
+        let error = token_error(
+            ResponseTemplate::new(400).set_body_json(json!({ "error": "Invalid input" })),
+        )
+        .await;
+        assert_eq!(error, InstanceError::Other("Invalid input".into()));
     }
 
     async fn token_error(template: ResponseTemplate) -> InstanceError {

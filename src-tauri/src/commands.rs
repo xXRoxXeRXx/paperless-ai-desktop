@@ -14,6 +14,7 @@ use crate::instance::{
     connect::InstanceCheck,
     options::{EnteredCertificate, EnteredOptions, InvalidOptions},
     ClientCertificate, ConnectionSettings, HttpInstanceClient, NgxInstanceClient,
+    SingleSignOnOffer,
 };
 use crate::instance_session::SignInRefresh;
 use crate::instance_settings;
@@ -22,6 +23,7 @@ use crate::logging;
 use crate::preferences;
 use crate::problems;
 use crate::sent_files::{self, FilesToSend, SendReport};
+use crate::single_sign_on::{self, BrowserAnswer, Returned, SignInTarget, SingleSignOn};
 use crate::sync::SyncStatus;
 use crate::watched_folders::paths::FolderPath;
 use crate::watched_folders::{
@@ -721,6 +723,88 @@ pub async fn sign_in_with_code(
         Err(outcome) => return outcome,
     };
     run_sign_in(&app, account_id, &connection, &device_name, credentials).await
+}
+
+/// Opens the single sign-on of a Paperless-AI Instance in the system browser and waits until it
+/// returns to the app or the user stops waiting. After `returned`, [`finish_single_sign_on`] signs in.
+#[tauri::command]
+pub async fn wait_for_single_sign_on(
+    app: AppHandle,
+    account_id: Option<i64>,
+    url: String,
+    options: Option<EnteredOptions>,
+    device_name: String,
+) -> BrowserAnswer {
+    let sso = app.state::<SingleSignOn>().inner().clone();
+    // Before the checks, so that the user can stop them, too.
+    let attempt = sso.begin();
+    let failed = |outcome| match outcome {
+        SignInOutcome::Failed { reason, message } => BrowserAnswer::Failed { reason, message },
+        _ => BrowserAnswer::Failed {
+            reason: SignInFailure::Other,
+            message: None,
+        },
+    };
+    let connection = match allowed_connection(&app, &url, account_id, options).await {
+        Ok(connection) => connection,
+        Err(outcome) => return failed(outcome),
+    };
+    let encrypted = connection.address.starts_with("https://");
+    if single_sign_on::offer(&connection.address, encrypted) != SingleSignOnOffer::Offered {
+        return failed(SignInOutcome::failed(SignInFailure::Refused));
+    }
+    let target = SignInTarget {
+        account_id,
+        connection,
+        device_name: account::clean_device_name(&device_name, &account::this_device_name()),
+    };
+    sso.sign_in(attempt, target).await
+}
+
+/// Opens the page of the waiting single sign-on in the browser once more; false when that fails.
+#[tauri::command]
+pub async fn open_single_sign_on_again(app: AppHandle) -> bool {
+    let sso = app.state::<SingleSignOn>().inner().clone();
+    sso.open_again().await
+}
+
+/// Stops waiting for the browser. [`wait_for_single_sign_on`] then answers `stopped`.
+#[tauri::command]
+pub fn stop_single_sign_on(app: AppHandle) {
+    app.state::<SingleSignOn>().stop();
+}
+
+/// Exchanges the code the browser returned with for an API Key and goes on as after a password
+/// sign-in, at the address and with the options the sign-in started with.
+#[tauri::command]
+pub async fn finish_single_sign_on(app: AppHandle) -> SignInOutcome {
+    let Some(Returned {
+        target,
+        code,
+        verifier,
+    }) = app.state::<SingleSignOn>().take_returned()
+    else {
+        return SignInOutcome::failed(SignInFailure::SsoExpired);
+    };
+    let credentials = Credentials::SingleSignOn {
+        code: &code,
+        verifier: &verifier,
+    };
+    run_sign_in(
+        &app,
+        target.account_id,
+        &target.connection,
+        &target.device_name,
+        credentials,
+    )
+    .await
+}
+
+/// The address the browser returns to after a single sign-on, which an administrator has to allow in
+/// Paperless-AI.
+#[tauri::command]
+pub fn get_single_sign_on_address() -> &'static str {
+    single_sign_on::REDIRECT_URI
 }
 
 /// Signs in with an API Key the user pasted, after checking it with an authenticated request.

@@ -39,6 +39,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Account Removal | Konto entfernen | Verb and button label. Not "Konto löschen": the user on the Instance stays. |
 | API Key | API-Schlüssel | Mobile app. Not "Token". |
 | API Token | API-Token | Neuter: "das API-Token". Paperless-ngx's own field is "API-Auth-Token" ("Mein Profil"). Not "API-Schlüssel". |
+| Single Sign-on | Single Sign-on | Mobile app. Without article: "mit Single Sign-on". The label in Paperless-AI says "per Single Sign-on". |
 | Proxy Header | Proxy-Header | Mobile app. Masculine: "der Header"; plural "Proxy-Header". |
 | Client Certificate | Client-Zertifikat | Mobile app. Neuter; plural "Client-Zertifikate". |
 | Document | Dokument | Mobile app. Plural "Dokumente". |
@@ -68,6 +69,7 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Account Removal | Retirer le compte | Quitar cuenta | Rimuovi account | Account verwijderen | Usuń konto | Remover conta | 移除账号 | アカウントを削除 |
 | API Key | Clé API | Clave de API | Chiave API | API-sleutel | Klucz API | Chave de API | API 密钥 | API キー |
 | API Token | Jeton API | Token de API | Token API | API-token | Token API | Token de API | API 令牌 | API トークン |
+| Single Sign-on | Authentification unique | Inicio de sesión único | Single Sign-On | Single sign-on | Logowanie jednokrotne (SSO) | Login único (SSO) | 单点登录 | シングルサインオン |
 | Proxy Header | En-tête de proxy | Encabezado de proxy | Intestazione proxy | Proxy-header | Nagłówek proxy | Cabeçalho de proxy | 代理请求头 | プロキシヘッダー |
 | Client Certificate | Certificat client | Certificado de cliente | Certificato client | Clientcertificaat | Certyfikat klienta | Certificado de cliente | 客户端证书 | クライアント証明書 |
 | Document | Document | Documento | Documento | Document | Dokument | Documento | 文档 | ドキュメント |
