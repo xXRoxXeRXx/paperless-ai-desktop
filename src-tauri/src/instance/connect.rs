@@ -6,6 +6,7 @@
 //! version only to an authenticated request, so its version is checked at sign-in.
 
 use super::address::{check_url, normalise_url, UrlPolicy};
+use super::connection::ConnectionSettings;
 use super::ngx::detect::{self, NgxProbe};
 use super::{
     ArchiveMode, HttpInstanceClient, InstanceError, InstanceKind, PaperlessAiClient, SessionInfo,
@@ -53,13 +54,14 @@ pub async fn check_instance(input: &str) -> InstanceCheck {
         Ok(UrlPolicy::Refused) => return InstanceCheck::HttpRefused,
         Err(_) => return InstanceCheck::NotFound,
     };
-    let client = match HttpInstanceClient::new(&url, None) {
+    let connection = ConnectionSettings::new(url.clone());
+    let client = match HttpInstanceClient::new(&connection, None) {
         Ok(client) => client,
         Err(_) => return InstanceCheck::NotFound,
     };
     match session_outcome(url.clone(), encrypted, client.get_session().await) {
         InstanceCheck::NotFound => {
-            let probe = detect::probe(&url).await;
+            let probe = detect::probe(&connection).await;
             ngx_outcome(url, encrypted, probe)
         }
         outcome => outcome,

@@ -3597,6 +3597,7 @@ name = "paperless-ai-desktop"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "gethostname",
  "globset",

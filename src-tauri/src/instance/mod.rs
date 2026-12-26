@@ -8,6 +8,7 @@
 
 pub mod address;
 pub mod connect;
+mod connection;
 mod error;
 pub mod fake;
 pub mod http;
@@ -17,6 +18,7 @@ pub mod ngx;
 mod transport;
 mod types;
 
+pub use connection::{ConnectionSecrets, ConnectionSettings, ProxyHeader};
 pub use error::InstanceError;
 pub use fake::FakeInstance;
 pub use http::HttpInstanceClient;

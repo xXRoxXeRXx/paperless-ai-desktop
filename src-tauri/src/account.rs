@@ -9,7 +9,8 @@ use crate::credentials::{on_keyring, CredentialError, SharedCredentialStore, Sto
 use crate::db::accounts::Account;
 use crate::instance::ngx::{token, NgxServer, NgxUser};
 use crate::instance::{
-    InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient, SessionUser, SignInResult,
+    ConnectionSettings, InstanceError, InstanceKind, PaperlessAiClient, PaperlessNgxClient,
+    SessionUser, SignInResult,
 };
 use serde::Serialize;
 use std::time::Duration;
@@ -211,10 +212,10 @@ pub enum Credentials<'a> {
 pub type SignInStep<T = StoredAccount> = Result<T, SignInOutcome>;
 
 /// Runs one sign-in step against `client`. When the Instance issues an API Key, answers it together
-/// with `instance_url` and the user.
+/// with `connection` and the user.
 pub async fn sign_in(
     client: &dyn PaperlessAiClient,
-    instance_url: &str,
+    connection: &ConnectionSettings,
     device_name: &str,
     credentials: Credentials<'_>,
 ) -> SignInStep {
@@ -234,19 +235,20 @@ pub async fn sign_in(
     let step = match answer {
         Ok(SignInResult::TwoFactor { ticket }) => Err(SignInOutcome::TwoFactor { ticket }),
         Ok(SignInResult::Token { token, user, .. }) => {
-            Ok(paperless_ai_account(instance_url, token, user))
+            Ok(paperless_ai_account(connection, token, user))
         }
         Err(error) => Err(failure(
             error,
             matches!(credentials, Credentials::Ticket { .. }),
         )),
     };
-    log_step(instance_url, step.as_ref());
+    log_step(connection, step.as_ref());
     step
 }
 
 /// The log line of a sign-in step: never the API Key, the password, the code or the ticket.
-fn log_step(instance_url: &str, step: Result<&StoredAccount, &SignInOutcome>) {
+fn log_step(connection: &ConnectionSettings, step: Result<&StoredAccount, &SignInOutcome>) {
+    let instance_url = &connection.address;
     match step {
         Ok(account) => log::info!("signed in to {instance_url} as user {}", account.user_id),
         Err(SignInOutcome::Failed { reason, message }) => log::warn!(
@@ -273,17 +275,17 @@ fn log_step(instance_url: &str, step: Result<&StoredAccount, &SignInOutcome>) {
 /// its user.
 pub async fn sign_in_with_api_key(
     client: &dyn PaperlessAiClient,
-    instance_url: &str,
+    connection: &ConnectionSettings,
     api_key: &str,
 ) -> SignInStep {
-    let step = check_api_key(client, instance_url, api_key).await;
-    log_step(instance_url, step.as_ref());
+    let step = check_api_key(client, connection, api_key).await;
+    log_step(connection, step.as_ref());
     step
 }
 
 async fn check_api_key(
     client: &dyn PaperlessAiClient,
-    instance_url: &str,
+    connection: &ConnectionSettings,
     api_key: &str,
 ) -> SignInStep {
     let api_key = api_key.trim();
@@ -297,7 +299,7 @@ async fn check_api_key(
     client.list_document_ids().await.map_err(refused)?;
     let session = client.get_session().await.map_err(refused)?;
     match session.user {
-        Some(user) => Ok(paperless_ai_account(instance_url, api_key.to_owned(), user)),
+        Some(user) => Ok(paperless_ai_account(connection, api_key.to_owned(), user)),
         None => Err(SignInOutcome::failed(SignInFailure::NotPersonalKey)),
     }
 }
@@ -306,17 +308,17 @@ async fn check_api_key(
 /// two-factor `code` once [`SignInOutcome::CodeRequired`] asked for it. The password is used for this
 /// one request only; [`sign_in_with_api_token`] signs in with the token.
 pub async fn fetch_ngx_api_token(
-    instance_url: &str,
+    connection: &ConnectionSettings,
     username: &str,
     password: &str,
     code: Option<&str>,
 ) -> SignInStep<String> {
     let code = code.map(str::trim).filter(|code| !code.is_empty());
-    token::fetch_api_token(instance_url, username.trim(), password, code)
+    token::fetch_api_token(connection, username.trim(), password, code)
         .await
         .map_err(|error| {
             let outcome = ngx_password_failure(error);
-            log_step(instance_url, Err(&outcome));
+            log_step(connection, Err(&outcome));
             outcome
         })
 }
@@ -356,17 +358,17 @@ fn ngx_password_failure(error: InstanceError) -> SignInOutcome {
 /// version.
 pub async fn sign_in_with_api_token(
     client: &dyn PaperlessNgxClient,
-    instance_url: &str,
+    connection: &ConnectionSettings,
     api_token: &str,
 ) -> SignInStep<(StoredAccount, NgxServer)> {
-    let step = check_api_token(client, instance_url, api_token).await;
-    log_step(instance_url, step.as_ref().map(|(account, _)| account));
+    let step = check_api_token(client, connection, api_token).await;
+    log_step(connection, step.as_ref().map(|(account, _)| account));
     step
 }
 
 async fn check_api_token(
     client: &dyn PaperlessNgxClient,
-    instance_url: &str,
+    connection: &ConnectionSettings,
     api_token: &str,
 ) -> SignInStep<(StoredAccount, NgxServer)> {
     let api_token = api_token.trim();
@@ -381,7 +383,7 @@ async fn check_api_token(
     } = client.current_user().await.map_err(ngx_failure)?;
     let account = StoredAccount {
         kind: InstanceKind::PaperlessNgx,
-        instance_url: instance_url.to_owned(),
+        connection: connection.clone(),
         credential: api_token.to_owned(),
         user_id: id.to_string(),
         display_name: Some(display_name.unwrap_or(username)),
@@ -445,14 +447,18 @@ pub async fn revoke(client: &dyn PaperlessAiClient) {
     }
 }
 
-fn paperless_ai_account(instance_url: &str, api_key: String, user: SessionUser) -> StoredAccount {
+fn paperless_ai_account(
+    connection: &ConnectionSettings,
+    api_key: String,
+    user: SessionUser,
+) -> StoredAccount {
     let display_name = user
         .display_name
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(user.username);
     StoredAccount {
         kind: InstanceKind::PaperlessAi,
-        instance_url: instance_url.to_owned(),
+        connection: connection.clone(),
         credential: api_key,
         user_id: user.id.to_string(),
         display_name: Some(display_name),
@@ -487,7 +493,7 @@ fn failure(error: InstanceError, code_step: bool) -> SignInOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::MemoryStore;
+    use crate::credentials::{CredentialStore, MemoryStore};
     use crate::instance::fake::{CallKind, FAKE_PASSWORD, FAKE_USERNAME};
     use crate::instance::FakeInstance;
     use serde_json::json;
@@ -500,7 +506,7 @@ mod tests {
         for (api_version, version) in [(9, "2.16.3"), (10, "3.5.1")] {
             let fake = FakeInstance::ngx(api_version).with_version(version);
 
-            let (account, agreed) = sign_in_with_api_token(&fake, URL, " tok-123 ")
+            let (account, agreed) = sign_in_with_api_token(&fake, &URL.into(), " tok-123 ")
                 .await
                 .unwrap();
 
@@ -508,7 +514,7 @@ mod tests {
                 account,
                 StoredAccount {
                     kind: InstanceKind::PaperlessNgx,
-                    instance_url: URL.into(),
+                    connection: URL.into(),
                     credential: "tok-123".into(),
                     user_id: "1".into(),
                     display_name: Some("Anna".into())
@@ -526,18 +532,18 @@ mod tests {
         // Invalid token (401) and blank token.
         let unauthed = FakeInstance::ngx(10).signed_out();
         assert_eq!(
-            sign_in_with_api_token(&unauthed, URL, "wrong").await,
+            sign_in_with_api_token(&unauthed, &URL.into(), "wrong").await,
             Err(SignInOutcome::failed(SignInFailure::InvalidToken))
         );
         assert_eq!(
-            sign_in_with_api_token(&unauthed, URL, "   ").await,
+            sign_in_with_api_token(&unauthed, &URL.into(), "   ").await,
             Err(SignInOutcome::failed(SignInFailure::InvalidToken))
         );
 
         // Unsupported Paperless-ngx version (API < 9).
         let old = FakeInstance::ngx(8).with_version("2.15.3");
         assert_eq!(
-            sign_in_with_api_token(&old, URL, "tok").await,
+            sign_in_with_api_token(&old, &URL.into(), "tok").await,
             Err(SignInOutcome::Failed {
                 reason: SignInFailure::NgxVersionTooOld,
                 message: Some("2.15.3".into())
@@ -553,7 +559,7 @@ mod tests {
             },
         );
         assert_eq!(
-            sign_in_with_api_token(&fake, URL, "tok").await,
+            sign_in_with_api_token(&fake, &URL.into(), "tok").await,
             Err(SignInOutcome::Failed {
                 reason: SignInFailure::HostNotAllowed,
                 message: Some("127.0.0.1".into())
@@ -566,7 +572,7 @@ mod tests {
             InstanceError::Network("offline".into()),
         );
         assert_eq!(
-            sign_in_with_api_token(&fake, URL, "tok").await,
+            sign_in_with_api_token(&fake, &URL.into(), "tok").await,
             Err(SignInOutcome::failed(SignInFailure::Unreachable))
         );
     }
@@ -653,7 +659,7 @@ mod tests {
 
         let account = sign_in(
             &fake,
-            URL,
+            &URL.into(),
             "Paperless-AI Desktop (pc)",
             password(" anna ", FAKE_PASSWORD),
         )
@@ -664,14 +670,15 @@ mod tests {
             account,
             StoredAccount {
                 kind: InstanceKind::PaperlessAi,
-                instance_url: URL.into(),
+                connection: URL.into(),
                 credential: fake.api_key().unwrap(),
                 user_id: "1".into(),
                 display_name: Some("Anna".into())
             }
         );
-        let stored = serde_json::to_string(&account).unwrap();
-        assert!(!stored.contains(FAKE_PASSWORD));
+        let store = MemoryStore::default();
+        store.save(1, &account).unwrap();
+        assert!(!store.raw(1).unwrap().contains(FAKE_PASSWORD));
         assert!(fake.calls().iter().any(|call| matches!(
             call,
             crate::instance::fake::Call::SignIn { username, device_name, code: None }
@@ -685,14 +692,14 @@ mod tests {
             .signed_out()
             .with_two_factor("123456");
 
-        let first = sign_in(&fake, URL, "pc", password("anna", FAKE_PASSWORD)).await;
+        let first = sign_in(&fake, &URL.into(), "pc", password("anna", FAKE_PASSWORD)).await;
         let Err(SignInOutcome::TwoFactor { ticket }) = first else {
             panic!("expected the code step, got {first:?}");
         };
 
         let wrong = sign_in(
             &fake,
-            URL,
+            &URL.into(),
             "pc",
             Credentials::Ticket {
                 ticket: &ticket,
@@ -710,7 +717,7 @@ mod tests {
 
         let done = sign_in(
             &fake,
-            URL,
+            &URL.into(),
             "pc",
             Credentials::Ticket {
                 ticket: &ticket,
@@ -727,7 +734,7 @@ mod tests {
             .signed_out()
             .with_two_factor("123456");
         let Err(SignInOutcome::TwoFactor { ticket }) =
-            sign_in(&fake, URL, "pc", password("anna", FAKE_PASSWORD)).await
+            sign_in(&fake, &URL.into(), "pc", password("anna", FAKE_PASSWORD)).await
         else {
             panic!("expected the code step");
         };
@@ -735,7 +742,7 @@ mod tests {
 
         let outcome = sign_in(
             &fake,
-            URL,
+            &URL.into(),
             "pc",
             Credentials::Ticket {
                 ticket: &ticket,
@@ -756,7 +763,7 @@ mod tests {
     async fn failures_carry_the_server_message() {
         let fake = FakeInstance::builtin().signed_out();
         assert_eq!(
-            sign_in(&fake, URL, "pc", password("anna", "wrong")).await,
+            sign_in(&fake, &URL.into(), "pc", password("anna", "wrong")).await,
             Err(SignInOutcome::Failed {
                 reason: SignInFailure::WrongCredentials,
                 message: Some("Invalid username or password".into())
@@ -767,7 +774,13 @@ mod tests {
             .signed_out()
             .with_password_login_disabled();
         assert!(matches!(
-            sign_in(&disabled, URL, "pc", password("anna", FAKE_PASSWORD)).await,
+            sign_in(
+                &disabled,
+                &URL.into(),
+                "pc",
+                password("anna", FAKE_PASSWORD)
+            )
+            .await,
             Err(SignInOutcome::Failed {
                 reason: SignInFailure::PasswordLoginDisabled,
                 message: Some(_)
@@ -795,7 +808,7 @@ mod tests {
             (InstanceError::Server { status: 502 }, SignInFailure::Other),
         ] {
             fake.fail_next(CallKind::SignIn, error);
-            let outcome = sign_in(&fake, URL, "pc", password("anna", FAKE_PASSWORD)).await;
+            let outcome = sign_in(&fake, &URL.into(), "pc", password("anna", FAKE_PASSWORD)).await;
             assert!(
                 matches!(outcome, Err(SignInOutcome::Failed { reason: r, .. }) if r == reason),
                 "{outcome:?}"
@@ -811,7 +824,7 @@ mod tests {
                 username: "bob".into(),
                 display_name,
             };
-            let account = paperless_ai_account(URL, "k".into(), user);
+            let account = paperless_ai_account(&URL.into(), "k".into(), user);
             assert_eq!(account.display_name.as_deref(), Some("bob"));
             assert_eq!(account.user_id, "7");
         }
@@ -821,7 +834,7 @@ mod tests {
     async fn a_pasted_key_is_checked() {
         let fake = FakeInstance::builtin();
 
-        let account = sign_in_with_api_key(&fake, URL, "  pai_pasted  ")
+        let account = sign_in_with_api_key(&fake, &URL.into(), "  pai_pasted  ")
             .await
             .unwrap();
 
@@ -829,7 +842,7 @@ mod tests {
             account,
             StoredAccount {
                 kind: InstanceKind::PaperlessAi,
-                instance_url: URL.into(),
+                connection: URL.into(),
                 credential: "pai_pasted".into(),
                 user_id: "1".into(),
                 display_name: Some("Anna".into())
@@ -843,11 +856,11 @@ mod tests {
     async fn an_invalid_key_is_refused() {
         let fake = FakeInstance::builtin().signed_out();
         assert_eq!(
-            sign_in_with_api_key(&fake, URL, "pai_wrong").await,
+            sign_in_with_api_key(&fake, &URL.into(), "pai_wrong").await,
             Err(SignInOutcome::failed(SignInFailure::InvalidKey))
         );
         assert_eq!(
-            sign_in_with_api_key(&fake, URL, "   ").await,
+            sign_in_with_api_key(&fake, &URL.into(), "   ").await,
             Err(SignInOutcome::failed(SignInFailure::InvalidKey))
         );
     }
@@ -856,7 +869,7 @@ mod tests {
     async fn the_legacy_key_is_refused() {
         let fake = FakeInstance::builtin().with_legacy_api_key();
         assert_eq!(
-            sign_in_with_api_key(&fake, URL, "global-key").await,
+            sign_in_with_api_key(&fake, &URL.into(), "global-key").await,
             Err(SignInOutcome::failed(SignInFailure::NotPersonalKey))
         );
     }
@@ -869,7 +882,7 @@ mod tests {
             InstanceError::Network("down".into()),
         );
         assert_eq!(
-            sign_in_with_api_key(&fake, URL, "pai_x").await,
+            sign_in_with_api_key(&fake, &URL.into(), "pai_x").await,
             Err(SignInOutcome::failed(SignInFailure::Unreachable))
         );
         fake.fail_next(
@@ -880,7 +893,7 @@ mod tests {
             },
         );
         assert_eq!(
-            sign_in_with_api_key(&fake, URL, "pai_x").await,
+            sign_in_with_api_key(&fake, &URL.into(), "pai_x").await,
             Err(SignInOutcome::Failed {
                 reason: SignInFailure::Forbidden,
                 message: Some("This API key lacks the read permission".into())
@@ -891,7 +904,7 @@ mod tests {
     fn stored() -> StoredAccount {
         StoredAccount {
             kind: InstanceKind::PaperlessAi,
-            instance_url: URL.into(),
+            connection: URL.into(),
             credential: "pai_fake_0".into(),
             user_id: "1".into(),
             display_name: Some("Anna".into()),

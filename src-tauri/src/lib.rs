@@ -77,9 +77,9 @@ pub fn run() {
                 )));
             let handle = app.handle().clone();
             let accounts = tauri::async_runtime::block_on(Accounts::load(accounts::Shared {
+                credentials: std::sync::Arc::new(credentials::KeyringStore::new(&data_dir)),
                 data_dir,
                 app_pool,
-                credentials: std::sync::Arc::new(credentials::KeyringStore::default()),
                 connector: std::sync::Arc::new(instance_session::HttpConnector),
                 hasher: hashing::Hasher::default(),
                 events: std::sync::Arc::new(move |id, event| on_account_event(&handle, id, event)),
@@ -193,10 +193,16 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
         return;
     };
     match &event {
-        AccountEvent::CredentialsFound => {
+        AccountEvent::CredentialsFound | AccountEvent::CredentialsLost => {
+            let found = event == AccountEvent::CredentialsFound;
             let (app, accounts) = (app.clone(), accounts.inner().clone());
             tauri::async_runtime::spawn(async move {
-                if accounts.credentials_found(id).await {
+                let changed = if found {
+                    accounts.credentials_found(id).await
+                } else {
+                    accounts.credentials_lost(id).await
+                };
+                if changed {
                     tray::refresh(&app);
                     let _ = app.emit(commands::ACCOUNTS_CHANGED, ());
                 }

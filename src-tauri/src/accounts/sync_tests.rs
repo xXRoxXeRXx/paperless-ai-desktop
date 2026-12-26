@@ -180,7 +180,7 @@ async fn sign_in(
 ) -> AccountRuntime {
     let credentials = StoredAccount {
         kind,
-        instance_url: "http://instance.invalid".into(),
+        connection: "http://instance.invalid".into(),
         credential: format!("{kind:?}"),
         user_id: "1".into(),
         display_name: None,

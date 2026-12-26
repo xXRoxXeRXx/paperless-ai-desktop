@@ -224,7 +224,7 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> NgxInstanceClient {
-        NgxInstanceClient::new(&server.uri(), "token").unwrap()
+        NgxInstanceClient::new(&server.uri().as_str().into(), "token").unwrap()
     }
 
     #[tokio::test]
@@ -303,9 +303,9 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_before_the_first_request_use_the_known_version() {
-        let unused = NgxInstanceClient::new("https://paperless.example", "token").unwrap();
+        let unused = NgxInstanceClient::new(&"https://paperless.example".into(), "token").unwrap();
         assert_eq!(unused.capabilities(), Capabilities::paperless_ngx(9));
-        let known = NgxInstanceClient::new("https://paperless.example", "token")
+        let known = NgxInstanceClient::new(&"https://paperless.example".into(), "token")
             .unwrap()
             .with_api_version(10);
         assert_eq!(known.capabilities(), Capabilities::paperless_ngx(10));

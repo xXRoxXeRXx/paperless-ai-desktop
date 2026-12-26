@@ -182,7 +182,9 @@ pub mod capture {
 mod tests {
     use super::capture;
     use crate::account::{self, Credentials, SignInOutcome};
-    use crate::instance::{HttpInstanceClient, PaperlessAiClient, UploadStatus};
+    use crate::instance::{
+        ConnectionSettings, HttpInstanceClient, PaperlessAiClient, ProxyHeader, UploadStatus,
+    };
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -191,6 +193,16 @@ mod tests {
     const PASSWORD: &str = "hunter2-leakcheck";
     const TICKET: &str = "ticket-leakcheck-51c2";
     const CODE: &str = "804215";
+    const PROXY_SECRET: &str = "proxy-leakcheck-c07d";
+
+    fn with_proxy_header(address: String) -> ConnectionSettings {
+        let mut connection = ConnectionSettings::new(address);
+        connection.secrets.proxy_headers = vec![ProxyHeader {
+            name: "X-Proxy-Auth".into(),
+            value: PROXY_SECRET.into(),
+        }];
+        connection
+    }
 
     fn token() -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({
@@ -256,13 +268,13 @@ mod tests {
                 .set_body_json(json!({ "twoFactor": true, "ticket": TICKET })),
         )
         .await;
-        let url = two_factor.uri();
-        let client = HttpInstanceClient::new(&url, None).unwrap();
+        let connection = with_proxy_header(two_factor.uri());
+        let client = HttpInstanceClient::new(&connection, None).unwrap();
         let password = Credentials::Password {
             username: "anna",
             password: PASSWORD,
         };
-        let outcome = account::sign_in(&client, &url, "pc", password).await;
+        let outcome = account::sign_in(&client, &connection, "pc", password).await;
         assert!(
             matches!(outcome, Err(SignInOutcome::TwoFactor { .. })),
             "{outcome:?}"
@@ -271,13 +283,16 @@ mod tests {
         // Code step, answered with the API Key.
         let instance = server(token()).await;
         let url = instance.uri();
-        let client = HttpInstanceClient::new(&url, None).unwrap();
+        let connection = with_proxy_header(url.clone());
+        let client = HttpInstanceClient::new(&connection, None).unwrap();
         let code = Credentials::Ticket {
             ticket: TICKET,
             code: CODE,
         };
-        let outcome = account::sign_in(&client, &url, "pc", code).await;
+        let outcome = account::sign_in(&client, &connection, "pc", code).await;
         assert!(outcome.is_ok(), "{outcome:?}");
+        // As a careless line would log the settings and the Account.
+        log::debug!("secret-check {connection:?} {outcome:?}");
         assert_eq!(client.api_key().as_deref(), Some(API_KEY));
 
         // A pasted API Key the Instance refuses, with a message.
@@ -288,8 +303,8 @@ mod tests {
             )
             .mount(&instance)
             .await;
-        let pasted = HttpInstanceClient::new(&url, Some(API_KEY.to_owned())).unwrap();
-        let outcome = account::sign_in_with_api_key(&pasted, &url, API_KEY).await;
+        let pasted = HttpInstanceClient::new(&connection, Some(API_KEY.to_owned())).unwrap();
+        let outcome = account::sign_in_with_api_key(&pasted, &connection, API_KEY).await;
         assert!(
             matches!(outcome, Err(SignInOutcome::Failed { .. })),
             "{outcome:?}"
@@ -329,9 +344,11 @@ mod tests {
             .mount(&ngx)
             .await;
         let ngx_url = ngx.uri();
-        let first = account::fetch_ngx_api_token(&ngx_url, " anna ", PASSWORD, None).await;
+        let ngx_connection = with_proxy_header(ngx_url.clone());
+        let first = account::fetch_ngx_api_token(&ngx_connection, " anna ", PASSWORD, None).await;
         assert_eq!(first, Err(SignInOutcome::CodeRequired));
-        let token = account::fetch_ngx_api_token(&ngx_url, "anna", PASSWORD, Some(CODE)).await;
+        let token =
+            account::fetch_ngx_api_token(&ngx_connection, "anna", PASSWORD, Some(CODE)).await;
         assert_eq!(token.as_deref(), Ok(API_KEY));
 
         // Every step is in the log ...
@@ -350,7 +367,7 @@ mod tests {
             );
         }
         // ... and no secret is.
-        for secret in [API_KEY, PASSWORD, TICKET, CODE] {
+        for secret in [API_KEY, PASSWORD, TICKET, CODE, PROXY_SECRET] {
             let leaked: Vec<_> = lines.iter().filter(|line| line.contains(secret)).collect();
             assert!(leaked.is_empty(), "{secret} logged: {leaked:#?}");
         }

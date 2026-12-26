@@ -25,7 +25,7 @@ pub fn window_event(id: i64, event: &AccountEvent) -> Option<(&'static str, Valu
         AccountEvent::WatchedFoldersChanged => {
             Some((WATCHED_FOLDERS_CHANGED, json!({ "accountId": id })))
         }
-        AccountEvent::CredentialsFound => None,
+        AccountEvent::CredentialsFound | AccountEvent::CredentialsLost => None,
     }
 }
 
@@ -66,5 +66,6 @@ mod tests {
             Some(("watched-folders-changed", json!({ "accountId": 9 })))
         );
         assert_eq!(window_event(9, &AccountEvent::CredentialsFound), None);
+        assert_eq!(window_event(9, &AccountEvent::CredentialsLost), None);
     }
 }

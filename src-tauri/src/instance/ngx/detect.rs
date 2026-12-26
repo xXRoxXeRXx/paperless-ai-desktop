@@ -8,6 +8,7 @@
 //! is checked after the token is entered.
 
 use super::{is_host_refusal, UI_SETTINGS_PATH};
+use crate::instance::connection::ConnectionSettings;
 use crate::instance::http::build_http_client;
 use reqwest::header::{ACCEPT, WWW_AUTHENTICATE};
 use reqwest::{Response, StatusCode};
@@ -23,11 +24,12 @@ pub enum NgxProbe {
     NotPaperlessNgx,
 }
 
-/// Asks the server at `base_url` (normalised, no trailing `/`) whether it is Paperless-ngx.
-pub async fn probe(base_url: &str) -> NgxProbe {
-    let Ok(http) = build_http_client(base_url) else {
+/// Asks the server `connection` leads to whether it is Paperless-ngx.
+pub async fn probe(connection: &ConnectionSettings) -> NgxProbe {
+    let Ok(http) = build_http_client(connection) else {
         return NgxProbe::NotPaperlessNgx;
     };
+    let base_url = connection.address.as_str();
     let url = format!("{}{UI_SETTINGS_PATH}", base_url.trim_end_matches('/'));
     let response = match http
         .get(&url)
@@ -107,7 +109,7 @@ mod tests {
             )
             .await;
             assert_eq!(
-                probe(&server.uri()).await,
+                probe(&server.uri().as_str().into()).await,
                 NgxProbe::PaperlessNgx,
                 "{challenge}"
             );
@@ -131,7 +133,10 @@ mod tests {
             )
             .mount(&server)
             .await;
-        assert_eq!(probe(&server.uri()).await, NgxProbe::PaperlessNgx);
+        assert_eq!(
+            probe(&server.uri().as_str().into()).await,
+            NgxProbe::PaperlessNgx
+        );
     }
 
     #[tokio::test]
@@ -142,7 +147,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            probe(&server.uri()).await,
+            probe(&server.uri().as_str().into()).await,
             NgxProbe::HostNotAllowed {
                 host: "127.0.0.1".into()
             }
@@ -168,7 +173,10 @@ mod tests {
         ];
         for answer in answers {
             let server = server_answering(answer).await;
-            assert_eq!(probe(&server.uri()).await, NgxProbe::NotPaperlessNgx);
+            assert_eq!(
+                probe(&server.uri().as_str().into()).await,
+                NgxProbe::NotPaperlessNgx
+            );
         }
     }
 
@@ -178,7 +186,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         assert_eq!(
-            probe(&format!("http://{address}")).await,
+            probe(&format!("http://{address}").as_str().into()).await,
             NgxProbe::NotPaperlessNgx
         );
     }
@@ -189,6 +197,6 @@ mod tests {
     #[ignore = "needs a real Paperless-ngx server"]
     async fn real_server_detection() {
         let url = std::env::var("PAD_NGX_URL").expect("PAD_NGX_URL");
-        assert_eq!(probe(&url).await, NgxProbe::PaperlessNgx);
+        assert_eq!(probe(&url.as_str().into()).await, NgxProbe::PaperlessNgx);
     }
 }

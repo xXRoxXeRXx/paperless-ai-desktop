@@ -13,8 +13,8 @@ use super::address::{http_allowed, via_vpn, ViaVpn};
 use super::local_only::{LocalOnlyResolver, SystemResolver, VpnOnly};
 use super::transport::{self, Refusal};
 use super::{
-    DocumentList, DocumentPage, InstanceError, PaperlessAiClient, SessionInfo, SessionUser,
-    SignInResult, UploadResult,
+    ConnectionSettings, DocumentList, DocumentPage, InstanceError, PaperlessAiClient, SessionInfo,
+    SessionUser, SignInResult, UploadResult,
 };
 use async_trait::async_trait;
 use reqwest::dns::Resolve;
@@ -54,12 +54,15 @@ impl std::fmt::Debug for HttpInstanceClient {
 }
 
 impl HttpInstanceClient {
-    /// A client for the Instance at `base_url` (e.g. `https://paperless.example`), using `api_key`
+    /// A client for the Instance `connection` leads to, using `api_key`
     /// when one is given.
-    pub fn new(base_url: &str, api_key: Option<String>) -> Result<Self, InstanceError> {
-        let http = build_http_client(base_url)?;
+    pub fn new(
+        connection: &ConnectionSettings,
+        api_key: Option<String>,
+    ) -> Result<Self, InstanceError> {
+        let http = build_http_client(connection)?;
         Ok(HttpInstanceClient {
-            base_url: base_url.trim_end_matches('/').to_owned(),
+            base_url: connection.address.trim_end_matches('/').to_owned(),
             api_key: RwLock::new(api_key),
             http,
         })
@@ -130,12 +133,14 @@ fn user_agent() -> String {
 /// For an `http://` address the client connects only within the user's network, checked at each
 /// new connection ([`LocalOnlyResolver`], [`VpnOnly`]), and never through a proxy: the proxy would resolve the
 /// name itself.
-pub(super) fn build_http_client(base_url: &str) -> Result<reqwest::Client, InstanceError> {
-    build_http_client_with(base_url, Arc::new(SystemResolver), via_vpn)
+pub(super) fn build_http_client(
+    connection: &ConnectionSettings,
+) -> Result<reqwest::Client, InstanceError> {
+    build_http_client_with(connection, Arc::new(SystemResolver), via_vpn)
 }
 
 fn build_http_client_with(
-    base_url: &str,
+    connection: &ConnectionSettings,
     resolver: Arc<dyn Resolve>,
     via_vpn: ViaVpn,
 ) -> Result<reqwest::Client, InstanceError> {
@@ -144,7 +149,7 @@ fn build_http_client_with(
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(120));
-    if let Some(url) = Url::parse(base_url)
+    if let Some(url) = Url::parse(&connection.address)
         .ok()
         .filter(|url| url.scheme() == "http")
     {
@@ -467,7 +472,11 @@ mod tests {
     }
 
     async fn client(server: &MockServer, key: Option<&str>) -> HttpInstanceClient {
-        HttpInstanceClient::new(&format!("{}/", server.uri()), key.map(str::to_owned)).unwrap()
+        HttpInstanceClient::new(
+            &format!("{}/", server.uri()).as_str().into(),
+            key.map(str::to_owned),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -488,7 +497,8 @@ mod tests {
 
     #[test]
     fn debug_output_hides_the_api_key() {
-        let client = HttpInstanceClient::new("https://x.example", Some(KEY.into())).unwrap();
+        let client =
+            HttpInstanceClient::new(&"https://x.example".into(), Some(KEY.into())).unwrap();
         let debug = format!("{client:?}");
         assert!(!debug.contains(KEY), "{debug}");
         assert!(debug.contains("redacted"));
@@ -590,7 +600,9 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let client = HttpInstanceClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        let client =
+            HttpInstanceClient::new(&format!("http://127.0.0.1:{port}").as_str().into(), None)
+                .unwrap();
         assert!(matches!(
             client.get_session().await,
             Err(InstanceError::Network(_))
@@ -610,7 +622,8 @@ mod tests {
         let client = HttpInstanceClient {
             base_url: base_url.clone(),
             api_key: RwLock::new(Some(KEY.to_owned())),
-            http: build_http_client_with(&base_url, resolver.clone(), |_| true).unwrap(),
+            http: build_http_client_with(&base_url.as_str().into(), resolver.clone(), |_| true)
+                .unwrap(),
         };
 
         // Away: refused, and nothing is sent.
@@ -646,7 +659,7 @@ mod tests {
             base_url: base_url.clone(),
             api_key: RwLock::new(Some(KEY.to_owned())),
             http: build_http_client_with(
-                &base_url,
+                &base_url.as_str().into(),
                 FixedResolver::new(&["203.0.113.7", "127.0.0.1"]),
                 |_| true,
             )
@@ -663,7 +676,7 @@ mod tests {
         let client = HttpInstanceClient {
             base_url: base_url.to_owned(),
             api_key: RwLock::new(Some(KEY.to_owned())),
-            http: build_http_client_with(base_url, Arc::new(SystemResolver), |_| {
+            http: build_http_client_with(&base_url.into(), Arc::new(SystemResolver), |_| {
                 CHECKS.fetch_add(1, Ordering::SeqCst);
                 false
             })
@@ -691,7 +704,7 @@ mod tests {
             ("http://[fd00::2]:8000", true),
             ("https://203.0.113.7", true),
         ] {
-            assert_eq!(build_http_client(url).is_ok(), allowed, "{url}");
+            assert_eq!(build_http_client(&url.into()).is_ok(), allowed, "{url}");
         }
     }
 

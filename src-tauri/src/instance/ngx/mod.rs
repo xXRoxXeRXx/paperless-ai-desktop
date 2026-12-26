@@ -26,6 +26,7 @@ mod tags;
 mod tasks;
 pub mod token;
 
+use super::connection::ConnectionSettings;
 use super::http::build_http_client;
 use super::transport::{self, Refusal};
 use super::{
@@ -102,10 +103,10 @@ impl std::fmt::Debug for NgxInstanceClient {
 }
 
 impl NgxInstanceClient {
-    /// A client for the Paperless-ngx server at `base_url` (e.g. `https://paperless.example`),
+    /// A client for the Paperless-ngx server `connection` leads to,
     /// authenticated with `api_token`. Makes no request yet.
-    pub fn new(base_url: &str, api_token: &str) -> Result<Self, InstanceError> {
-        let base_url = base_url.trim_end_matches('/').to_owned();
+    pub fn new(connection: &ConnectionSettings, api_token: &str) -> Result<Self, InstanceError> {
+        let base_url = connection.address.trim_end_matches('/').to_owned();
         let host = url::Url::parse(&base_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
@@ -116,7 +117,7 @@ impl NgxInstanceClient {
             })?;
         authorization.set_sensitive(true);
         Ok(NgxInstanceClient {
-            http: build_http_client(&base_url)?,
+            http: build_http_client(connection)?,
             base_url,
             host,
             authorization,
@@ -536,7 +537,7 @@ mod tests {
     }
 
     fn client(server: &MockServer) -> NgxInstanceClient {
-        NgxInstanceClient::new(&format!("{}/", server.uri()), TOKEN).unwrap()
+        NgxInstanceClient::new(&format!("{}/", server.uri()).as_str().into(), TOKEN).unwrap()
     }
 
     fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
@@ -769,7 +770,9 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let client = NgxInstanceClient::new(&format!("http://127.0.0.1:{port}"), TOKEN).unwrap();
+        let client =
+            NgxInstanceClient::new(&format!("http://127.0.0.1:{port}").as_str().into(), TOKEN)
+                .unwrap();
         let error = client.connect().await.unwrap_err();
         assert!(matches!(error, InstanceError::Network(_)), "{error:?}");
         assert!(error.is_transient());
@@ -791,7 +794,7 @@ mod tests {
 
     #[test]
     fn debug_output_hides_the_token() {
-        let client = NgxInstanceClient::new("https://paperless.example", TOKEN).unwrap();
+        let client = NgxInstanceClient::new(&"https://paperless.example".into(), TOKEN).unwrap();
         let debug = format!("{client:?}");
         assert!(!debug.contains(TOKEN), "{debug}");
         assert!(client.authorization.is_sensitive());
@@ -799,6 +802,6 @@ mod tests {
 
     #[test]
     fn an_address_without_a_host_is_refused() {
-        assert!(NgxInstanceClient::new("not a url", TOKEN).is_err());
+        assert!(NgxInstanceClient::new(&"not a url".into(), TOKEN).is_err());
     }
 }
