@@ -188,6 +188,11 @@
   #root {
     height: 100%;
   }
+  /* No elastic scrolling past the ends: the window stays fixed, as in a native app. */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
   body {
     background: var(--canvas);
     color: var(--text);

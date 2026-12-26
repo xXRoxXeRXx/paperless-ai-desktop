@@ -61,7 +61,7 @@
       </nav>
     {/if}
   </header>
-  <main bind:this={content} class="relative min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-10">
+  <main bind:this={content} class="relative min-h-0 flex-1 overflow-y-auto overscroll-none px-8 pt-6 pb-10">
     <div class="mx-auto w-full max-w-[760px]">
       {#if alreadyAdded}
         <div class="alert alert-success mb-5" role="status" data-testid="account-already-added">

@@ -31,7 +31,7 @@
 
   <nav class="mt-6 flex min-h-0 flex-1 flex-col" aria-labelledby="sidebar-accounts">
     <h2 id="sidebar-accounts" class="shrink-0 px-3 pb-1.5 text-[0.75rem] font-medium text-faint">{$_("accounts_title")}</h2>
-    <ul class="relative min-h-0 space-y-0.5 overflow-y-auto" data-testid="account-list">
+    <ul class="relative min-h-0 space-y-0.5 overflow-y-auto overscroll-none" data-testid="account-list">
       {#each app.sessions as session (session.id)}
         <li>
           <button
