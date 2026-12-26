@@ -39,6 +39,14 @@ jobs:
             exit 1
           fi
 
+      - name: Release notes exist
+        run: |
+          notes="docs/releases/${GITHUB_REF_NAME#v}.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::$notes is missing or empty; the update dialog would show no release notes."
+            exit 1
+          fi
+
       - name: Updater signing key is configured
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -61,13 +69,18 @@ jobs:
       contents: write
     outputs:
       release_id: ${{ steps.release.outputs.result }}
+      notes: ${{ steps.release.outputs.notes }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       # One draft for all three build jobs, so they do not race to create it.
       - id: release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const tag = context.ref.replace("refs/tags/", "");
+            const notes = require("fs").readFileSync(`docs/releases/${tag.slice(1)}.md`, "utf8").trim();
+            core.setOutput("notes", notes);
             const { data } = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -75,6 +88,8 @@ jobs:
               name: `Paperless-AI Desktop ${tag}`,
               draft: true,
               prerelease: false,
+              body: notes,
+              // GitHub appends its list of changes to the body.
               generate_release_notes: true,
             });
             return data.id;
@@ -135,6 +150,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
+          # Becomes `notes` in latest.json, which the update dialog shows. Later edits of the release do not reach it.
+          releaseBody: ${{ needs.create-release.outputs.notes }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} -- --locked
