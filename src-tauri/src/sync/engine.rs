@@ -111,7 +111,7 @@ impl SyncEngine {
     /// Resumes Synchronization, wakes the runner, and clears `Paused` status.
     pub async fn resume(&self) -> Result<(), sqlx::Error> {
         self.control.resume(&self.pool).await?;
-        self.clear_paused_status();
+        self.status.clear_paused();
         Ok(())
     }
 
@@ -135,7 +135,7 @@ impl SyncEngine {
     pub async fn abandon_update(&self) -> Result<bool, UpdateError> {
         let resumed = update::abandon(&self.pool, &self.control).await?;
         if resumed {
-            self.clear_paused_status();
+            self.status.clear_paused();
         }
         Ok(resumed)
     }
@@ -202,13 +202,6 @@ impl SyncEngine {
     /// Lets a waiting runner look for work now.
     pub fn wake(&self) {
         self.control.wake();
-    }
-
-    fn clear_paused_status(&self) {
-        // The runner, woken now, reports Synchronizing when work is due.
-        if self.status.get() == SyncStatus::Paused {
-            self.status.set(SyncStatus::Synchronized);
-        }
     }
 }
 

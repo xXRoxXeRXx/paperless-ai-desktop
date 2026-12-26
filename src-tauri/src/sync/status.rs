@@ -2,6 +2,7 @@
 
 use crate::instance::CertificateProblem;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The app event that carries each change of [`SyncStatus`].
@@ -71,7 +72,20 @@ pub type StatusListener = Arc<dyn Fn(SyncStatus) + Send + Sync>;
 #[derive(Clone)]
 pub struct SyncStatusBoard {
     current: Arc<Mutex<SyncStatus>>,
+    /// A run with due work is going on (see [`SyncStatusBoard::begin_run`]).
+    running: Arc<AtomicBool>,
     listener: StatusListener,
+}
+
+/// A run that works on due Local Files, until dropped (see [`SyncStatusBoard::begin_run`]).
+pub struct ActiveRun {
+    running: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveRun {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Default for SyncStatusBoard {
@@ -88,6 +102,7 @@ impl SyncStatusBoard {
     pub fn with_initial(initial: SyncStatus, listener: StatusListener) -> Self {
         Self {
             current: Arc::new(Mutex::new(initial)),
+            running: Arc::default(),
             listener,
         }
     }
@@ -126,6 +141,37 @@ impl SyncStatusBoard {
             std::mem::replace(&mut *current, SyncStatus::Paused)
         };
         self.report(previous, SyncStatus::Paused);
+    }
+
+    /// The queue runner starts on due work: `Synchronizing`, unless the state is blocked. Keep the
+    /// returned guard until the run is over; [`Self::clear_paused`] relies on it.
+    pub fn begin_run(&self) -> ActiveRun {
+        self.running.store(true, Ordering::SeqCst);
+        if !self.get().is_blocked() {
+            self.set(SyncStatus::Synchronizing);
+        }
+        ActiveRun {
+            running: self.running.clone(),
+        }
+    }
+
+    /// Synchronization was resumed: `Paused` no longer holds. A run whose uploads outlasted the
+    /// pause just goes on and does not report itself again, so the state is `Synchronizing` then.
+    pub fn clear_paused(&self) {
+        let status = {
+            let mut current = self.lock();
+            if *current != SyncStatus::Paused {
+                return;
+            }
+            *current = if self.running.load(Ordering::SeqCst) {
+                SyncStatus::Synchronizing
+            } else {
+                // The runner, woken by the resume, reports Synchronizing when work is due.
+                SyncStatus::Synchronized
+            };
+            *current
+        };
+        self.report(SyncStatus::Paused, status);
     }
 
     /// After a sign-in: a pending "Sign-in required" (or a refused `http://` address, a refusing proxy or the start

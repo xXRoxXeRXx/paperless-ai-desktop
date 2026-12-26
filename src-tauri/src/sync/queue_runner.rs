@@ -832,9 +832,9 @@ where
     let due = local_files::count_due_pending(&service.pool, now_ms())
         .await
         .unwrap_or_default();
-    if due > 0 && !service.control.signed_out_since(sign_outs) && !status.get().is_blocked() {
-        status.set(SyncStatus::Synchronizing);
-    }
+    // Held until this run has set the state it ends with.
+    let _active =
+        (due > 0 && !service.control.signed_out_since(sign_outs)).then(|| status.begin_run());
     let context = service.with_client(client, sign_outs);
     let run = match ask_unknown_archive_mode(&context).await {
         Ok(answered) => {
@@ -2892,6 +2892,45 @@ mod tests {
         assert!(matches!(outcome, RunOutcome::Idle(_)), "{outcome:?}");
         assert_eq!(fixture.fake.documents().len(), 30);
         assert_eq!(fixture.fake.call_count(CallKind::Upload), 30);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn resuming_while_uploads_still_run_shows_synchronizing_again() {
+        use crate::sync::SyncEngine;
+
+        let fixture =
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(500)))
+                .await;
+        fixture.add_many(6).await;
+        let status = SyncStatusBoard::default();
+        let engine = SyncEngine::from_parts(
+            fixture.pool.clone(),
+            fixture.control.clone(),
+            status.clone(),
+        );
+        let service = fixture.spawn_service(status.clone());
+        wait_for("the first uploads", Duration::from_secs(5), || {
+            fixture.fake.call_count(CallKind::Upload) >= 3
+        })
+        .await;
+
+        // The run does not end in between: its uploads are still on their way.
+        engine.pause().await.unwrap();
+        assert_eq!(status.get(), SyncStatus::Paused);
+        engine.resume().await.unwrap();
+        assert_eq!(status.get(), SyncStatus::Synchronizing);
+
+        wait_for("the end of the run", Duration::from_secs(10), || {
+            status.get() == SyncStatus::Synchronized
+        })
+        .await;
+        assert_eq!(fixture.fake.documents().len(), 6);
+
+        // With no run going on, nothing claims to synchronize.
+        engine.pause().await.unwrap();
+        engine.resume().await.unwrap();
+        assert_eq!(status.get(), SyncStatus::Synchronized);
+        service.abort();
     }
 
     #[tokio::test]
