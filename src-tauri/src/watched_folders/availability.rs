@@ -230,21 +230,22 @@ pub(crate) mod tests {
             }),
         ));
 
-        // The first check runs at once.
-        wait_until(|| !availability.is_available(id)).await;
+        // The first check runs at once. It marks the folder before it reports the change.
+        let reported = || changes.load(std::sync::atomic::Ordering::SeqCst);
+        wait_until(|| reported() == 1).await;
         assert!(started.elapsed() < period, "first check waited a period");
-        assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!availability.is_available(id));
 
         std::fs::create_dir(dir.path().join("missing")).unwrap();
         let created = std::time::Instant::now();
-        wait_until(|| availability.is_available(id)).await;
+        wait_until(|| reported() == 2).await;
+        assert!(availability.is_available(id));
         // Found again by the next periodic check, not before it was due.
         assert!(
             started.elapsed() >= period,
             "checked before the period passed"
         );
         assert!(created.elapsed() <= period + Duration::from_millis(500));
-        assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 2);
         task.abort();
     }
 

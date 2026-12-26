@@ -2933,7 +2933,7 @@ mod tests {
         use crate::sync::SyncEngine;
 
         let fixture =
-            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(500)))
+            Fixture::new(FakeInstance::builtin().with_upload_delay(Duration::from_millis(1500)))
                 .await;
         fixture.add_many(6).await;
         let status = SyncStatusBoard::default();
@@ -2944,7 +2944,8 @@ mod tests {
         );
         let service = fixture.spawn_service(status.clone());
         wait_for("the first uploads", Duration::from_secs(5), || {
-            fixture.fake.call_count(CallKind::Upload) >= 3
+            // Counted when an upload starts; its call only when it is answered.
+            fixture.fake.most_uploads_in_flight() == 3
         })
         .await;
 
