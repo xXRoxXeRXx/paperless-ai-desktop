@@ -145,7 +145,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 **Acceptance Criteria:**
 - [ ] "Add folder" opens the native folder picker. A folder that is inside, or contains, an existing Watched Folder is refused with a message (port Lymic's overlap check).
 - [ ] In **Companion Mode**, before the folder is added, a dialog explains: "Files that are already in your archive will be added again; Paperless-ngx marks them as duplicates. To prevent this, set `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true` in Paperless-ngx." Buttons: "Add anyway" / "Cancel". The dialog has a "Don't show again" checkbox.
-- [ ] The list shows each folder with its path and counts (synchronized, Duplicates, failed, pending).
+- [ ] The list shows each folder with its path. Progress is in the status panel, Failed Synchronizations are under Problems, and single files are in the Activity, so the list has no counts.
 - [ ] "Remove" asks for confirmation, cancels that folder's queued work, deletes its `local_files` rows, and **does not touch any Document or any Local File**.
 - [ ] Verify in the running app.
 

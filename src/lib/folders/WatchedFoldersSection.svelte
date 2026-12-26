@@ -8,9 +8,9 @@
   import Unplug from "lucide-svelte/icons/unplug";
   import X from "lucide-svelte/icons/x";
   import { onMount } from "svelte";
-  import { _, number } from "svelte-i18n";
+  import { _ } from "svelte-i18n";
   import { instanceNameKey } from "../instance/instance-name";
-  import type { InstanceKind, StateCounts } from "../tauri/desktop-adapter";
+  import type { InstanceKind } from "../tauri/desktop-adapter";
   import AddFolderDialog from "./AddFolderDialog.svelte";
   import FolderSettingsDialog from "./FolderSettingsDialog.svelte";
   import RemoveFolderDialog from "./RemoveFolderDialog.svelte";
@@ -25,13 +25,6 @@
     void controller.load();
     return controller.watchChanges();
   });
-
-  const COUNTS: { key: keyof StateCounts; label: string; dot: string }[] = [
-    { key: "synchronized", label: "folders_count_synchronized", dot: "bg-success" },
-    { key: "duplicate", label: "folders_count_duplicate", dot: "bg-info" },
-    { key: "failed", label: "folders_count_failed", dot: "bg-danger" },
-    { key: "pending", label: "folders_count_pending", dot: "bg-warn" },
-  ];
 </script>
 
 <section class="mt-6" aria-labelledby="watched-folders-title" data-testid="watched-folders">
@@ -92,7 +85,8 @@
             {/if}
           </div>
           <div class="min-w-0 flex-1">
-            <div class="flex min-w-0 items-center gap-2">
+            <!-- As high as the icon, so the path is centred to it. -->
+            <div class="flex min-h-9 min-w-0 items-center gap-2">
               <p
                 class="min-w-0 truncate text-[0.83rem] font-medium {folder.available ? 'text-fg' : 'text-muted'}"
                 title={folder.path}
@@ -114,15 +108,6 @@
                 {$_("folders_not_available_hint")}
               </p>
             {/if}
-            <dl class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[0.8rem]">
-              {#each COUNTS as count (count.key)}
-                <div class="flex items-center gap-1.5" data-testid="folder-count-{count.key}">
-                  <span class="status-dot {count.dot}" aria-hidden="true"></span>
-                  <dt class="text-muted">{$_(count.label)}</dt>
-                  <dd class="font-medium text-fg tabular-nums">{$number(folder.counts[count.key])}</dd>
-                </div>
-              {/each}
-            </dl>
             {#if folder.tag}
               <p class="mt-1.5 text-[0.8rem] break-words text-muted" data-testid="folder-tag">
                 {$_("folder_tag_value", { values: { tag: folder.tag } })}

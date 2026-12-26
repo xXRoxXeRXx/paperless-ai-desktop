@@ -33,7 +33,6 @@ import type {
   SignInProvider,
   SingleSignOnCode,
   SingleSignOnRequest,
-  StateCounts,
   StoredOptions,
   SyncProgress,
   SyncStatus,
@@ -108,7 +107,6 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
     exclusionPatterns: ["**/tmp/**"],
     tag: "Paperless Desktop",
     tagRefused: false,
-    counts: { synchronized: 128, duplicate: 4, failed: 2, pending: 7 },
     available: true,
   },
   {
@@ -117,7 +115,6 @@ export const DEMO_WATCHED_FOLDERS: WatchedFolder[] = [
     exclusionPatterns: [],
     tag: null,
     tagRefused: false,
-    counts: { synchronized: 31, duplicate: 0, failed: 0, pending: 0 },
     available: false,
   },
 ];
@@ -355,7 +352,7 @@ const ACCOUNT_OPTIONS = new Set<string>(
  * - play a backend that fails with `failNext` / `failAlways`, or that answers late with
  *   `holdNext` / `holdAll`;
  * - play what the backend or the user does on their own with the test hooks: `setSyncStatus`,
- *   `emitSyncProgress`, `setFolderAvailable`, `setFolderCounts`, `storeInstanceInfo`,
+ *   `emitSyncProgress`, `setFolderAvailable`, `storeInstanceInfo`,
  *   `recordActivity`, `recordFailedSynchronizations`, `setPickedFolder`,
  *   `setFileManagerFailure`, `expireTickets`, `sendFromFileManager`.
  *
@@ -785,10 +782,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   forgetFailedSynchronizations(ids: number[]): void {
     this.#current.forgetFailedSynchronizations(ids);
-  }
-
-  setFolderCounts(id: number, counts: StateCounts): void {
-    this.#current.setFolderCounts(id, counts);
   }
 
   storeInstanceInfo(info: Partial<Pick<InstanceInfo, "version" | "archiveMode">>): void {

@@ -15,7 +15,6 @@ const paperless: WatchedFolder = {
   exclusionPatterns: [],
   tag: null,
   tagRefused: false,
-  counts: { synchronized: 12, duplicate: 1, failed: 2, pending: 3 },
   available: true,
 };
 
@@ -46,15 +45,11 @@ function renderEmpty(instanceKind: InstanceKind) {
 }
 
 describe("WatchedFoldersSection", () => {
-  it("lists the folders with path and counts", async () => {
+  it("lists the folders with their path", async () => {
     await locale.set("en");
     setup();
     const row = await screen.findByTestId("watched-folder");
     expect(within(row).getByTestId("folder-path")).toHaveTextContent(paperless.path);
-    expect(within(row).getByTestId("folder-count-synchronized")).toHaveTextContent(`${en.folders_count_synchronized} 12`);
-    expect(within(row).getByTestId("folder-count-duplicate")).toHaveTextContent(`${en.folders_count_duplicate} 1`);
-    expect(within(row).getByTestId("folder-count-failed")).toHaveTextContent(`${en.folders_count_failed} 2`);
-    expect(within(row).getByTestId("folder-count-pending")).toHaveTextContent(`${en.folders_count_pending} 3`);
   });
 
   it("explains a folder another Account watches in both languages, per kind of Instance", async () => {

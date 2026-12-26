@@ -94,16 +94,6 @@ impl LocalFile {
     }
 }
 
-/// Number of Local Files per state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StateCounts {
-    pub pending: i64,
-    pub synchronized: i64,
-    pub duplicate: i64,
-    pub failed: i64,
-}
-
 const COLUMNS: &str =
     "id, watched_folder_id, sent_from, relative_path, size, mtime, sha256, md5, state, \
      linked_document_id, last_uploaded_sha256, task_id, failure_reason, attempts, \
@@ -697,27 +687,6 @@ pub async fn retry_failed(pool: &SqlitePool, ids: Option<&[i64]>) -> Result<u64,
     Ok(query.build().execute(pool).await?.rows_affected())
 }
 
-/// Number of Local Files per state for each Watched Folder (folders without files are absent).
-pub async fn counts_by_folder(pool: &SqlitePool) -> Result<HashMap<i64, StateCounts>, sqlx::Error> {
-    let rows: Vec<(i64, LocalFileState, i64)> = sqlx::query_as(
-        "SELECT watched_folder_id, state, COUNT(*) FROM local_files \
-         WHERE watched_folder_id IS NOT NULL GROUP BY watched_folder_id, state",
-    )
-    .fetch_all(pool)
-    .await?;
-    let mut counts: HashMap<i64, StateCounts> = HashMap::new();
-    for (folder_id, state, count) in rows {
-        let entry = counts.entry(folder_id).or_default();
-        match state {
-            LocalFileState::Pending => entry.pending = count,
-            LocalFileState::Synchronized => entry.synchronized = count,
-            LocalFileState::Duplicate => entry.duplicate = count,
-            LocalFileState::Failed => entry.failed = count,
-        }
-    }
-    Ok(counts)
-}
-
 /// Forgets one Local File (for example after it was excluded). Returns whether it existed.
 pub async fn delete(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM local_files WHERE id = ?")
@@ -959,34 +928,6 @@ mod tests {
         assert_eq!(retry_failed(&pool, None).await.unwrap(), 1);
         assert!(list_failed(&pool).await.unwrap().is_empty());
         assert_eq!(count_failed(&pool).await.unwrap(), 0);
-    }
-
-    #[tokio::test]
-    async fn counts_are_grouped_by_folder_and_state() {
-        let pool = test_pool().await;
-        let one = folder(&pool, "/one").await;
-        let two = folder(&pool, "/two").await;
-        let a = upsert_discovered(&pool, one, "a.pdf", 1, 1).await.unwrap();
-        let b = upsert_discovered(&pool, one, "b.pdf", 1, 1).await.unwrap();
-        upsert_discovered(&pool, one, "c.pdf", 1, 1).await.unwrap();
-        let d = upsert_discovered(&pool, two, "d.pdf", 1, 1).await.unwrap();
-        mark_synchronized(&pool, a.id, Some(1), "x").await.unwrap();
-        mark_duplicate(&pool, b.id, 2, None, None).await.unwrap();
-        mark_failed(&pool, d.id, &FailureReason::code(FailureCode::Rejected))
-            .await
-            .unwrap();
-
-        let counts = counts_by_folder(&pool).await.unwrap();
-        assert_eq!(
-            counts[&one],
-            StateCounts {
-                pending: 1,
-                synchronized: 1,
-                duplicate: 1,
-                failed: 0
-            }
-        );
-        assert_eq!(counts[&two].failed, 1);
     }
 
     #[tokio::test]

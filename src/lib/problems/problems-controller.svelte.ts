@@ -31,14 +31,11 @@ export class ProblemsController {
   error = $state<ProblemsError | null>(null);
 
   readonly #adapter: ProblemsControllerPorts;
-  readonly #onRetried: () => void;
   /** Counts list reads: only the answer of the latest one counts. */
   #generation = 0;
 
-  /** `onRetried` runs after files went back to the queue (e.g. to refresh the folder counts). */
-  constructor(adapter: ProblemsControllerPorts, onRetried: () => void = () => {}) {
+  constructor(adapter: ProblemsControllerPorts) {
     this.#adapter = adapter;
-    this.#onRetried = onRetried;
   }
 
   async load(): Promise<void> {
@@ -129,7 +126,6 @@ export class ProblemsController {
     try {
       await this.#adapter.retryFailedSynchronizations(ids);
       this.items = ids ? this.items.filter((item) => !ids.includes(item.id)) : [];
-      this.#onRetried();
     } catch {
       this.error = { kind: "retryFailed" };
     }

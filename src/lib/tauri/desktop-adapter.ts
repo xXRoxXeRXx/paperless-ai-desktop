@@ -261,15 +261,7 @@ export interface NgxPasswordSignIn extends SignInTarget {
   code?: string;
 }
 
-/** Number of Local Files per state (Rust `StateCounts`). */
-export interface StateCounts {
-  pending: number;
-  synchronized: number;
-  duplicate: number;
-  failed: number;
-}
-
-/** A Watched Folder with its counts (Rust `WatchedFolderSummary`). */
+/** A Watched Folder (Rust `WatchedFolderSummary`). */
 export interface WatchedFolder {
   id: number;
   /** The canonical absolute path, in the form of the OS (`C:\Scans`, `/home/me/Scans`). */
@@ -280,7 +272,6 @@ export interface WatchedFolder {
   tag: string | null;
   /** The last upload went without the tag: the user may not view or create tags on the Instance. */
   tagRefused: boolean;
-  counts: StateCounts;
   /**
    * False while the folder cannot be reached (unplugged drive, share offline): shown as
    * "Not available". It is checked again every 30 seconds.

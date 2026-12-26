@@ -379,9 +379,6 @@ mod tests {
                     .unwrap(),
                 1
             );
-            // Counted as queued for its Watched Folder.
-            let counts = local_files::counts_by_folder(&fixture.pool).await.unwrap();
-            assert_eq!(counts[&fixture.folder_id].pending, 1);
             // Nothing in the Activity log until the outcome is known.
             assert!(fixture.activity().await.is_empty());
         }

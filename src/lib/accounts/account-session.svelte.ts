@@ -63,8 +63,7 @@ export class AccountSession {
     this.folders = new WatchedFoldersController(ports, () => void this.problems.load());
     this.instance = new InstanceController(ports);
     this.syncStatus = new SyncStatusController(ports);
-    // Retried files move from "failed" to "pending" in the folder counts.
-    this.problems = new ProblemsController(ports, () => void this.folders.load());
+    this.problems = new ProblemsController(ports);
     this.activity = new ActivityController(ports);
     this.update(entry);
   }

@@ -95,7 +95,7 @@ export function tagProblemMessage(problem: TagProblem): FolderMessage {
 export type WatchedFoldersControllerPorts = WatchedFoldersPort & Pick<SyncPort, "onSyncStatusChanged">;
 
 /**
- * The Watched Folders section of the main window: the list with counts, adding through the native
+ * The Watched Folders section of the main window: the list, adding through the native
  * folder picker and a dialog for the tag, removing after the user confirmed, and the settings (the tag
  * and the Exclusion Patterns) of one folder.
  */
@@ -157,8 +157,8 @@ export class WatchedFoldersController {
 
   /**
    * Reloads the list whenever the backend reports a change on its own (a folder became available
-   * or not), and when a run starts or ends: its uploads change the counts and tell whether the
-   * Instance takes the tags. Returns the function that stops listening.
+   * or not), and when a run starts or ends: its uploads tell whether the Instance takes the
+   * tags. Returns the function that stops listening.
    */
   watchChanges(): () => void {
     return subscribeAll([
@@ -356,7 +356,7 @@ export class WatchedFoldersController {
     return this.folders.find((folder) => folder.id === this.#settingsOf);
   }
 
-  /** Saves `patterns`; `onSaved` runs before the counts are reloaded, so the editor is free again. */
+  /** Saves `patterns`; `onSaved` runs before the list is reloaded, so the editor is free again. */
   async #savePatterns(folderId: number, patterns: string[], onSaved?: () => void): Promise<void> {
     if (this.savingPatterns) return;
     this.savingPatterns = true;
@@ -379,7 +379,7 @@ export class WatchedFoldersController {
     } finally {
       this.savingPatterns = false;
     }
-    // Excluded Local Files were forgotten: the counts changed.
+    // Excluded Local Files were forgotten, and a list read that was under way is out of date.
     if (!saved) return;
     this.#onFilesForgotten();
     await this.load();

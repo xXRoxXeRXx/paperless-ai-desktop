@@ -14,7 +14,6 @@ import type {
   SendRefusal,
   SendReport,
   SharedFolder,
-  StateCounts,
   SyncProgress,
   SyncStatus,
   TagOutcome,
@@ -160,12 +159,6 @@ export class FakeAccount implements AccountPorts {
     ];
   }
 
-  /** Test and demo hook: Synchronization moved the counts of a Watched Folder on. */
-  setFolderCounts(id: number, counts: StateCounts): void {
-    const folder = this.state.watchedFolders.find((candidate) => candidate.id === id);
-    if (folder) folder.counts = { ...counts };
-  }
-
   /**
    * Test and demo hook: Synchronization stored newer facts about the signed-in Instance (its
    * version after an upgrade, or its archive mode), as the queue runner does while the app runs.
@@ -207,7 +200,6 @@ export class FakeAccount implements AccountPorts {
       exclusionPatterns: [],
       tag: normalised,
       tagRefused: false,
-      counts: { pending: 0, synchronized: 0, duplicate: 0, failed: 0 },
       available: true,
     };
     this.state.watchedFolders.push(folder);
@@ -379,18 +371,11 @@ export class FakeAccount implements AccountPorts {
     return structuredClone(this.state.failedSynchronizations);
   }
 
-  /** Like the backend: the rows go back to pending (the folder counts move along). */
+  /** Like the backend: the rows go back to pending. */
   async retryFailedSynchronizations(ids?: number[]): Promise<number> {
     await this.#host.delay();
     const retried = this.state.failedSynchronizations.filter((item) => !ids || ids.includes(item.id));
     this.state.failedSynchronizations = this.state.failedSynchronizations.filter((item) => !retried.includes(item));
-    for (const item of retried) {
-      const folder = this.state.watchedFolders.find((candidate) => candidate.id === item.watchedFolderId);
-      if (folder && folder.counts.failed > 0) {
-        folder.counts.failed -= 1;
-        folder.counts.pending += 1;
-      }
-    }
     return retried.length;
   }
 
