@@ -122,6 +122,17 @@ Sign-in:
 - API Key: `pai_demo_anna`, `pai_demo_bob`, or the global key `legacy-demo-key`.
 - API Token: `ngx_demo_anna`, `ngx_demo_bob`.
 
+## Screenshots
+
+The README screenshots and the banner in `docs/assets/` come from the fake in the browser. After a visible change to the app, create them again:
+
+```
+pip install playwright pillow
+python tools/screenshots/capture.py
+```
+
+It needs Google Chrome. The data shown is in [demo-data.js](../tools/screenshots/demo-data.js), the banner in [banner.html](../tools/screenshots/banner.html). GitHub does not take the social preview from the repository: upload the banner under Settings → General → Social preview.
+
 ## Release
 
 1. Set the same version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
