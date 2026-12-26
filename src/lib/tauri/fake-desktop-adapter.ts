@@ -249,7 +249,6 @@ const APP_METHODS: Record<AppMethod, true> = {
   onOtherUserDeclined: true,
   signOut: true,
   removeAccount: true,
-  renameAccount: true,
   onAccountsChanged: true,
   openRepository: true,
   openIssues: true,
@@ -628,15 +627,6 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
     if (this.#accounts.length === 0) this.#accounts.push(new FakeAccount(this.#host));
     if (removed === this.#current) this.#current = this.#firstSignedIn() ?? this.#accounts[0];
     this.#accountsChanged();
-  }
-
-  async renameAccount(accountId: number, name: string): Promise<Account> {
-    await this.delay();
-    const account = this.#accounts.find((entry) => entry.state.account?.id === accountId)?.state.account;
-    if (!account) throw `there is no Account ${accountId}`;
-    account.name = name.trim() || account.displayName;
-    this.#accountsChanged();
-    return { ...account };
   }
 
   #firstSignedIn(): FakeAccount | undefined {
@@ -1147,9 +1137,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
   ): { entry: FakeAccount; added: boolean } {
     const known = this.#find(kind, instanceUrl, userId);
     const id = known?.state.account?.id ?? Math.max(this.#lastRemovedId, ...this.#accounts.map((entry) => entry.state.account?.id ?? 0)) + 1;
-    // The Account Name stays when the user signs in again.
-    const name = known?.state.account?.name ?? displayName;
-    const entry = this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName, name });
+    const entry = this.#makeCurrent({ id, kind, instanceUrl, userId: String(userId), displayName });
     return { entry, added: !known };
   }
 

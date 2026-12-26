@@ -5,7 +5,7 @@ import { DEMO_FAILED_SYNCHRONIZATIONS, DEMO_WATCHED_FOLDERS, FakeDesktopAdapter,
 import { AccountSession } from "./account-session.svelte";
 
 const anna: Account = {
-  id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Private",
+  id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna",
 };
 const ngx: Account = { ...anna, kind: "paperlessNgx" };
 
@@ -73,17 +73,6 @@ describe("AccountSession", () => {
     await session.signOut();
     expect(session.state).toBe("signedOut");
     expect(session.signOutFailed).toBe(false);
-  });
-
-  it("renames its Account, and keeps the name when that fails", async () => {
-    const { fake, session } = setup();
-    await session.rename(" Home ");
-    expect(session.account.name).toBe("Home");
-    fake.failNext("renameAccount");
-    await expect(session.rename("Other")).rejects.toBeDefined();
-    expect(session.account.name).toBe("Home");
-    await session.rename("");
-    expect(session.account.name).toBe("Anna");
   });
 
   it("asks before signing out of Paperless-ngx", async () => {

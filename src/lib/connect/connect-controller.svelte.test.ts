@@ -128,7 +128,7 @@ describe("ConnectController", () => {
 
   it("stays at the sign-in for an Account, whatever the check says", async () => {
     const controller = controllerWith({ [builtin.url]: { kind: "notFound" } });
-    controller.open({ id: 1, kind: "paperlessAi", instanceUrl: builtin.url, userId: "1", displayName: "Anna", name: "Anna" });
+    controller.open({ id: 1, kind: "paperlessAi", instanceUrl: builtin.url, userId: "1", displayName: "Anna" });
     expect(controller.atSignIn).toBe(true);
     await vi.waitFor(() => expect(controller.message?.key).toBe("connect_not_found"));
     controller.changeAddress();
@@ -165,7 +165,7 @@ describe("ConnectController", () => {
 
   describe("with Proxy Headers", () => {
     const account = {
-      id: 1, kind: "paperlessAi", instanceUrl: "https://proxy.example.com", userId: "1", displayName: "Anna", name: "Anna",
+      id: 1, kind: "paperlessAi", instanceUrl: "https://proxy.example.com", userId: "1", displayName: "Anna",
     } as const;
 
     it("opens the options when a proxy answers and gets through with its header", async () => {
@@ -343,7 +343,7 @@ describe("ConnectController", () => {
 
   describe("with a Client Certificate", () => {
     const account = {
-      id: 1, kind: "paperlessAi", instanceUrl: "https://mtls.example.com", userId: "1", displayName: "Anna", name: "Anna",
+      id: 1, kind: "paperlessAi", instanceUrl: "https://mtls.example.com", userId: "1", displayName: "Anna",
     } as const;
 
     async function choose(controller: ConnectController, password: string) {

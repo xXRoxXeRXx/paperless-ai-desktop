@@ -70,8 +70,6 @@ pub struct AccountSummary {
     pub user_id: String,
     /// The display name, or the username when the Account has none.
     pub display_name: String,
-    /// The Account Name.
-    pub name: String,
 }
 
 impl From<&Account> for AccountSummary {
@@ -82,7 +80,6 @@ impl From<&Account> for AccountSummary {
             instance_url: account.instance_url.clone(),
             user_id: account.user_id.clone(),
             display_name: account.display_name.clone(),
-            name: account.name.clone(),
         }
     }
 }
@@ -1145,12 +1142,11 @@ mod tests {
                     instance_url: URL.into(),
                     user_id: "1".into(),
                     display_name: "Anna".into(),
-                    name: "Anna".into()
                 },
                 added: true
             })
             .unwrap(),
-            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna", "name": "Anna" }, "added": true })
+            json!({ "kind": "signedIn", "account": { "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1", "displayName": "Anna" }, "added": true })
         );
     }
 
@@ -1163,7 +1159,6 @@ mod tests {
                 instance_url: URL.into(),
                 user_id: "1".into(),
                 display_name: "Anna".into(),
-                name: "Private".into(),
             },
             state: AccountState::SignedOut,
             signed_in: false,
@@ -1173,7 +1168,7 @@ mod tests {
             json!({
                 "account": {
                     "id": 4, "kind": "paperlessAi", "instanceUrl": URL, "userId": "1",
-                    "displayName": "Anna", "name": "Private"
+                    "displayName": "Anna"
                 },
                 "state": "signedOut",
                 "signedIn": false

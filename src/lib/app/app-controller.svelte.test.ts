@@ -4,8 +4,8 @@ import { FakeDesktopAdapter } from "../tauri/fake-desktop-adapter";
 import { AppController } from "./app-controller.svelte";
 
 const URL = "https://paperless.example.com";
-const anna: Account = { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna", name: "Private" };
-const bob: Account = { ...anna, id: 2, userId: "2", displayName: "bob", name: "Company" };
+const anna: Account = { id: 1, kind: "paperlessAi", instanceUrl: URL, userId: "1", displayName: "Anna" };
+const bob: Account = { ...anna, id: 2, userId: "2", displayName: "bob" };
 
 const both = () =>
   new FakeDesktopAdapter({
@@ -29,9 +29,9 @@ describe("AppController", () => {
     await app.load();
     expect(app.view).toBe("main");
     expect(app.page).toBe("account");
-    expect(app.sessions.map((session) => [session.account.name, session.state])).toEqual([
-      ["Private", "signedIn"],
-      ["Company", "signedOut"],
+    expect(app.sessions.map((session) => [session.account.displayName, session.state])).toEqual([
+      ["Anna", "signedIn"],
+      ["bob", "signedOut"],
     ]);
     expect(app.selected?.account).toEqual(anna);
   });
@@ -73,7 +73,7 @@ describe("AppController", () => {
     expect(app.selected?.id).toBe(2);
   });
 
-  it("adds the Account of a sign-in, asks for its name and opens its tab", async () => {
+  it("adds the Account of a sign-in, and opens its tab", async () => {
     const fake = both();
     const app = new AppController(fake);
     await app.load();
@@ -82,9 +82,7 @@ describe("AppController", () => {
     const outcome = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
     if (outcome.kind !== "signedIn") throw new Error("not signed in");
     app.signedIn(outcome);
-    expect(app.view).toBe("setup");
-    await app.setup?.saveName();
-    expect(app.setup, "no other Account has Watched Folders").toBeNull();
+    await vi.waitFor(() => expect(app.setup, "no other Account has Watched Folders").toBeNull());
     expect(app.alreadyAdded).toBe(false);
     expect(app.view).toBe("main");
     expect(app.page).toBe("account");
@@ -184,7 +182,7 @@ describe("AppController", () => {
   // The backend's event can say it before the command answers, and the other way round.
   for (const watching of [true, false]) {
     it(`opens the neighbour of a removed Account (${watching ? "with" : "without"} the event)`, async () => {
-      const cara: Account = { ...anna, id: 3, userId: "3", displayName: "Cara", name: "Club" };
+      const cara: Account = { ...anna, id: 3, userId: "3", displayName: "Cara" };
       const fake = new FakeDesktopAdapter({ accounts: [anna, bob, cara].map((account) => ({ account, signedIn: true })) });
       const app = new AppController(fake);
       if (watching) onTestFinished(app.watchChanges());

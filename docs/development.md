@@ -86,12 +86,12 @@ The query of the page picks the Accounts it starts with; reloading starts them a
 
 | Id | Name | Instance | User | State |
 |---|---|---|---|---|
-| 1 | Private | Paperless-AI, `paperless.example.com` | `anna` | Failed Synchronizations, one folder not available |
-| 2 | Company | Paperless-ngx, `ngx.example.com` | `ngx_demo_anna` | Synchronized |
-| 3 | Club | Paperless-AI, `club.example.org` | `bob` | Paused |
-| 4 | Archive | Paperless-ngx, `ngx2.example.com` | `ngx_demo_bob` | Signed out |
+| 1 | Anna | Paperless-AI, `paperless.example.com` | `anna` | Failed Synchronizations, one folder not available |
+| 2 | Anna Muster | Paperless-ngx, `ngx.example.com` | `ngx_demo_anna` | Synchronized |
+| 3 | bob | Paperless-AI, `club.example.org` | `bob` | Paused |
+| 4 | bob | Paperless-ngx, `ngx2.example.com` | `ngx_demo_bob` | Signed out |
 
-Signing out keeps the Account in the sidebar; removing it forgets its state, so the same user is a new Account afterwards. Signing in as the same user on the same address adds nothing and continues with the state the Account had: "Add account" with `paperless.example.com` and `anna` shows the message for it. Any other sign-in adds an Account and asks for its Account Name, then offers to copy the Watched Folders of another one. Copying from an Account on the same address asks first, because both would synchronize the same files: add `paperless.example.com` with `pai_demo_bob` and copy from Account 1. "Add folder" always picks `/home/anna/Scans` and then asks for the tag; set another folder with `setPickedFolder("/home/anna")`. "Sign in again" as another user asks what to do with that sign-in: on Account 4 with `ngx_demo_anna` it offers a new Account, and once that exists, to use it. The fake keeps each Account's state apart, and commands for an unknown id fail as in the backend.
+Signing out keeps the Account in the sidebar; removing it forgets its state, so the same user is a new Account afterwards. Signing in as the same user on the same address adds nothing and continues with the state the Account had: "Add account" with `paperless.example.com` and `anna` shows the message for it. Any other sign-in adds an Account and offers to copy the Watched Folders of another one. Copying from an Account on the same address asks first, because both would synchronize the same files: add `paperless.example.com` with `pai_demo_bob` and copy from Account 1. "Add folder" always picks `/home/anna/Scans` and then asks for the tag; set another folder with `setPickedFolder("/home/anna")`. "Sign in again" as another user asks what to do with that sign-in: on Account 4 with `ngx_demo_anna` it offers a new Account, and once that exists, to use it. The fake keeps each Account's state apart, and commands for an unknown id fail as in the backend.
 
 The address entered on the connect screen picks the Instance:
 

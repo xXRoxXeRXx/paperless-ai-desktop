@@ -24,34 +24,16 @@ async function added(
 }
 
 describe("AccountSetup", () => {
-  it("starts with the display name and stores what the user enters", async () => {
-    const { fake, session, setup } = await added();
-    expect(setup.name).toBe("Anna");
-    setup.name = " Home ";
-    await setup.saveName();
-    expect(session.account.name).toBe("Home");
-    expect((await fake.listAccounts()).at(-1)?.account.name).toBe("Home");
-    expect(setup.step).toBe("folders");
-  });
-
-  it("falls back to the display name when the name is empty", async () => {
-    const { session, setup } = await added();
-    setup.name = " ";
-    await setup.saveName();
-    expect(session.account.name).toBe("Anna");
-  });
-
-  it("is done after the name when no other Account has Watched Folders", async () => {
+  it("is done at once when no other Account has Watched Folders", async () => {
     const { setup, onDone } = await added(new FakeDesktopAdapter());
-    await setup.saveName();
-    expect(onDone).toHaveBeenCalledOnce();
-    expect(setup.step).toBe("name");
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(setup.ready).toBe(false);
   });
 
   it("offers every Account with Watched Folders, also a signed-out one, and selects none", async () => {
     const { setup, onDone, folders } = await added();
-    await setup.saveName();
-    expect(setup.sources.map(({ account }) => account.name)).toContain("Archive");
+    await ready(setup);
+    expect(setup.sources.map(({ account }) => account.id)).toContain(4);
     expect(setup.sources.every((source) => source.folders.length > 0)).toBe(true);
     expect(setup.sourceId).toBeNull();
     await setup.copyFolders();
@@ -64,19 +46,13 @@ describe("AccountSetup", () => {
   it("does not offer an Account whose folders cannot be read", async () => {
     const fake = new FakeDesktopAdapter({ accounts: DEMO_ACCOUNTS });
     fake.failAlways("listWatchedFolders");
-    const { setup, onDone } = await added(fake);
-    await setup.saveName();
-    expect(onDone).toHaveBeenCalledOnce();
+    const { onDone } = await added(fake);
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledOnce());
   });
 
-  it("stays on a step that failed, so it can be tried again", async () => {
+  it("stays when copying failed, so it can be tried again", async () => {
     const { fake, setup, onDone, folders } = await added();
-    fake.failNext("renameAccount");
-    await setup.saveName();
-    expect([setup.failed, setup.step]).toEqual([true, "name"]);
-    await setup.saveName();
-    expect([setup.failed, setup.step]).toEqual([false, "folders"]);
-
+    await ready(setup);
     setup.sourceId = 1;
     fake.failNext("copyWatchedFoldersFrom");
     await setup.copyFolders();
@@ -89,18 +65,21 @@ describe("AccountSetup", () => {
   });
 });
 
+/** Waits until the other Accounts were read. */
+const ready = (setup: AccountSetup) => vi.waitFor(() => expect(setup.ready).toBe(true));
+
 /** Adds bob on the Instance of Account 1. */
 const sameInstance = () => added(undefined, { url: "https://paperless.example.com", apiKey: "pai_demo_bob" });
 
 describe("copying from an Account of the same Instance", () => {
   it("asks first, and copies nothing when the user cancels", async () => {
     const { fake, setup, onDone, folders } = await sameInstance();
-    await setup.saveName();
+    await ready(setup);
     setup.sourceId = 1;
     await setup.copyFolders();
-    expect(setup.shared.map(({ accountName }) => accountName)).toEqual(["Private", "Private"]);
+    expect(setup.shared.map(({ accountName }) => accountName)).toEqual(["Anna", "Anna"]);
     setup.cancelShared();
-    expect([setup.shared, setup.step]).toEqual([[], "folders"]);
+    expect(setup.shared).toEqual([]);
     expect(onDone).not.toHaveBeenCalled();
     expect(await folders()).toEqual([]);
 
@@ -117,7 +96,7 @@ describe("copying from an Account of the same Instance", () => {
 
   it("does not ask for the folders of an Account elsewhere", async () => {
     const { setup, onDone } = await sameInstance();
-    await setup.saveName();
+    await ready(setup);
     setup.sourceId = 2;
     await setup.copyFolders();
     expect(setup.shared).toEqual([]);
@@ -128,7 +107,7 @@ describe("copying from an Account of the same Instance", () => {
     await locale.set("en");
     const { setup, onDone } = await sameInstance();
     render(AccountSetupScreen, { setup });
-    await setup.saveName();
+    await ready(setup);
     setup.sourceId = 1;
     await fireEvent.click(await screen.findByRole("button", { name: en.setup_folders_copy }));
     expect(await screen.findByTestId("shared-folders-dialog")).toHaveTextContent(en.shared_folders_effect_ai);
@@ -139,17 +118,11 @@ describe("copying from an Account of the same Instance", () => {
 });
 
 describe("AccountSetupScreen", () => {
-  it("leads through both steps in both languages", async () => {
+  it("offers the folders to copy in both languages", async () => {
     for (const [language, copy] of [["de", de], ["en", en]] as const) {
       await locale.set(language);
       const { setup, onDone, folders } = await added();
       const { unmount } = render(AccountSetupScreen, { setup });
-      const name = screen.getByLabelText(copy.setup_name_label);
-      expect(name).toHaveValue("Anna");
-      expect(name).toHaveFocus();
-      await fireEvent.input(name, { target: { value: "Home" } });
-      await fireEvent.click(screen.getByRole("button", { name: copy.setup_continue }));
-
       expect(await screen.findByRole("heading", { name: copy.setup_folders_title })).toHaveFocus();
       const choices = screen.getAllByRole("radio");
       expect(choices.length).toBeGreaterThan(1);
@@ -167,18 +140,13 @@ describe("AccountSetupScreen", () => {
     }
   });
 
-  it("says when a step failed", async () => {
+  it("says when copying failed", async () => {
     await locale.set("en");
     const { fake, setup } = await added();
     render(AccountSetupScreen, { setup });
-    fake.failNext("renameAccount");
-    await fireEvent.click(screen.getByRole("button", { name: en.setup_continue }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(en.setup_name_failed);
-
-    // A name that can never be saved keeps nobody here.
-    fake.failAlways("renameAccount");
-    await fireEvent.click(screen.getByRole("button", { name: en.setup_skip }));
-    expect(await screen.findByRole("heading", { name: en.setup_folders_title })).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await fireEvent.click((await screen.findAllByRole("radio"))[0]);
+    fake.failNext("copyWatchedFoldersFrom");
+    await fireEvent.click(screen.getByRole("button", { name: en.setup_folders_copy }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.setup_folders_failed);
   });
 });

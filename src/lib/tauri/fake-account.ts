@@ -225,7 +225,7 @@ export class FakeAccount implements AccountPorts {
       other.watchedFolders.flatMap((existing) =>
         candidates
           .filter((path) => folderRelation(path, existing.path))
-          .map((path) => ({ path, accountName: other.account!.name, existingPath: existing.path })),
+          .map((path) => ({ path, accountName: other.account!.displayName, existingPath: existing.path })),
       ),
     );
   }

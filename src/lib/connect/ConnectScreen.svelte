@@ -139,7 +139,7 @@
         <p class="mt-2 text-[15px] text-muted">{$_("connect_intro")}</p>
       {:else if account && signIn.step !== "code" && signIn.step !== "browser"}
         <p class="mt-2 text-[15px] break-words text-muted">
-          {$_("connect_again_hint", { values: { name: account.name, user: account.displayName } })}
+          {$_("connect_again_hint", { values: { user: account.displayName } })}
         </p>
       {/if}
     </header>

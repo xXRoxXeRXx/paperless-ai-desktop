@@ -10,7 +10,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 
 **Read first:**
 
-- [GLOSSARY.md](../../GLOSSARY.md): Account, Account Name, Sign-out, Account Removal, Watched Folder, Duplicate, Duplicate Copy.
+- [GLOSSARY.md](../../GLOSSARY.md): Account, Sign-out, Account Removal, Watched Folder, Duplicate, Duplicate Copy.
 - [ADR-0006](../adr/0006-one-database-file-per-account.md): one database file per Account.
 - [desktop-sync-client-v1.md](desktop-sync-client-v1.md) and [paperless-ngx-instance.md](paperless-ngx-instance.md): everything not mentioned here stays as specified there. This PRD replaces v1 US-008 (switching Accounts and the reset question), v1 FR-3 and the "one Account" non-goals of both.
 
@@ -42,7 +42,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 
 **Acceptance Criteria:**
 - [ ] `app.db` in the app data directory holds the Account list and the app settings (language, theme, accent, start with system, updates, upload parallelism).
-- [ ] The Account list stores: id, kind, Instance URL, user id, display name, Account Name, time added. Kind, Instance URL and user id are unique together. Ids are never reused.
+- [ ] The Account list stores: id, kind, Instance URL, user id, display name, time added. Kind, Instance URL and user id are unique together. Ids are never reused.
 - [ ] `accounts/<id>.db` holds Watched Folders, Local Files, Activity, remote checksums, `sync_state` and the Instance settings (kind, version, API version, archive mode, Office documents, Tika).
 - [ ] The two schemas have separate migration directories, each starting with one clean initial migration. The existing ten migrations and the `account_binding` table are gone.
 - [ ] Nothing reads the old `paperless-ai-desktop.db`, and nothing deletes it.
@@ -85,7 +85,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 **Acceptance Criteria:**
 - [ ] "Add account" in the sidebar opens the existing connect and sign-in flow. With at least one Account it can be cancelled.
 - [ ] Without any Account, the app shows the connect screen as today.
-- [ ] After sign-in the user can change the Account Name, which starts as the display name. An empty name falls back to the display name.
+- [ ] The Account is shown under the user's display name, or the username when there is none. There is no separate name to enter.
 - [ ] If other Accounts have Watched Folders, the user can copy the folder list of one of them, including tags and Exclusion Patterns. Nothing is preselected, and the step can be skipped. Afterwards the two lists are independent.
 - [ ] Synchronization of the new Account starts after these steps, and its tab opens.
 - [ ] Signing in as a user who is already an Account adds nothing: the app replaces that Account's credentials, opens its tab and says so. A replaced API Key is revoked (best effort) unless it is the same key.
@@ -115,12 +115,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 - [ ] Verify in the browser.
 
 #### US-008: Rename an Account
-**Description:** As a user, I want to name my Accounts, so I can tell them apart.
-
-**Acceptance Criteria:**
-- [ ] The Account Name can be changed on the Account page. The sidebar and tray follow at once.
-- [ ] Two Accounts may have the same name; the host is shown below it.
-- [ ] Verify in the browser.
+Dropped: an Account always shows the user's display name, or the username when there is none. Two Accounts may show the same name; the host is shown below it.
 
 ### User interface
 
@@ -144,9 +139,9 @@ The app has not been released yet. There is **no migration**: databases and keyr
 ```
 
 **Acceptance Criteria:**
-- [ ] The sidebar lists the Accounts in the order they were added, each with Account Name, host, a status symbol and the number of Failed Synchronizations if there are any.
+- [ ] The sidebar lists the Accounts in the order they were added, each with display name, host, a status symbol and the number of Failed Synchronizations if there are any.
 - [ ] The status symbol differs by shape as well as colour and has a text for screen readers.
-- [ ] An Account has three pages: Synchronization (status, problems, Watched Folders), Activity, and Account (name, user, Instance, archive, Tika, Sign-out, Account Removal).
+- [ ] An Account has three pages: Synchronization (status, problems, Watched Folders), Activity, and Account (user, Instance, archive, Tika, Sign-out, Account Removal).
 - [ ] Settings and Info belong to the app. The button for the log folder moves from Logs to Info, and the Logs entry in the sidebar is gone.
 - [ ] Switching tabs keeps running progress and does not show data of the previous Account, not even briefly.
 - [ ] The list scrolls with many Accounts; Settings and Info stay reachable. Long names are truncated and shown in full in a tooltip.
@@ -181,7 +176,7 @@ The app has not been released yet. There is **no migration**: databases and keyr
 **Description:** As a user, I want the README to explain several Accounts.
 
 **Acceptance Criteria:**
-- [ ] `src/lib/i18n/terms.md` lists the German words for Account Name ("Kontoname"), Sign-out ("Abmelden") and Account Removal ("Konto entfernen").
+- [ ] `src/lib/i18n/terms.md` lists the German words for Sign-out ("Abmelden") and Account Removal ("Konto entfernen").
 - [ ] The README describes several Accounts, the same directory in two Accounts, and Sign-out versus Account Removal. Its section on Companion Mode no longer mentions the reset.
 - [ ] `CLAUDE.md` points to this PRD, and `docs/development.md` matches the new database files.
 

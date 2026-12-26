@@ -83,7 +83,7 @@ describe("ConnectScreen", () => {
     const instances: Record<string, InstanceCheck> = { "https://nas.example": { kind: "notFound" } };
     const { controller, fake } = setup(instances, () => {});
     const answer = fake.holdNext("checkInstance");
-    controller.open({ id: 1, kind: "paperlessNgx", instanceUrl: "https://nas.example", userId: "3", displayName: "Anna", name: "Home" });
+    controller.open({ id: 1, kind: "paperlessNgx", instanceUrl: "https://nas.example", userId: "3", displayName: "Anna" });
 
     expect(await screen.findByRole("heading", { name: en.connect_again_title })).toBeInTheDocument();
     expect(screen.getByTestId("sign-in-instance")).toHaveTextContent("Paperless-ngx · nas.example");
@@ -240,7 +240,7 @@ describe("ConnectScreen", () => {
     await vi.waitFor(() =>
       expect(signedIn).toHaveBeenCalledWith({
         kind: "signedIn",
-        account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna" },
+        account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
         added: true,
       }),
     );
@@ -478,7 +478,7 @@ describe("ConnectScreen", () => {
     const { controller, fake } = setup();
     fake.failNext("getStoredOptions");
     controller.open({
-      id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna",
+      id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna",
     });
     expect(await screen.findByTestId("connect-message")).toHaveTextContent(en.connect_stored_options_unavailable);
     await fireEvent.click(screen.getByRole("button", { name: en.connect_advanced_options }));
@@ -532,7 +532,7 @@ describe("ConnectScreen", () => {
   it("opens the options of an Account when a proxy refuses the sign-in", async () => {
     const { controller, signIn, fake } = setup();
     controller.open({
-      id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna",
+      id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna",
     });
     await vi.waitFor(() => expect(controller.canSignIn).toBe(true));
     vi.spyOn(fake, "signIn").mockResolvedValue({ kind: "failed", reason: "proxyRefused", message: null });

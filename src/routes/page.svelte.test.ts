@@ -58,7 +58,6 @@ describe("app shell", () => {
     await screen.findByText(en.connect_intro);
     expect(screen.queryByTestId("connect-cancel")).not.toBeInTheDocument();
     await signIn("paperless.example", "pai_demo_anna");
-    await fireEvent.click(await screen.findByRole("button", { name: en.setup_continue }));
     expect(await screen.findByTestId("account-name")).toHaveTextContent("Anna");
 
     await fireEvent.click(screen.getByTestId("account-add"));
@@ -71,10 +70,7 @@ describe("app shell", () => {
     await fireEvent.click(screen.getByTestId("account-add"));
     expect(screen.getByLabelText(en.connect_url_label)).toHaveValue("");
     await signIn("paperless.example", "pai_demo_bob");
-    const name = await screen.findByLabelText(en.setup_name_label);
-    await fireEvent.input(name, { target: { value: "Bob at home" } });
-    await fireEvent.click(screen.getByRole("button", { name: en.setup_continue }));
-    await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent("Bob at home"));
+    await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent("bob"));
     expect(screen.getAllByTestId("account-tab")).toHaveLength(2);
 
     await fireEvent.click(screen.getByTestId("account-add"));
@@ -112,7 +108,7 @@ describe("app shell", () => {
     await waitFor(() => expect(screen.getByTestId("sign-in-form")).toBeEnabled());
     await signInAgain("pai_demo_bob");
     const question = await screen.findByRole("alertdialog");
-    expect(question).toHaveTextContent("“Bob at home”");
+    expect(question).toHaveTextContent("bob already has an account in this app.");
     await fireEvent.click(within(question).getByRole("button", { name: en.other_user_cancel }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     await signInAgain("pai_demo_anna");
@@ -123,10 +119,10 @@ describe("app shell", () => {
 
   it("opens the neighbour of a removed Account, and an empty connect screen after the last one", async () => {
     render(Page);
-    for (const name of ["Anna", "Bob at home"]) {
+    for (const name of ["Anna", "bob"]) {
       await waitFor(() => expect(screen.getByTestId("account-name")).toHaveTextContent(name));
       await fireEvent.click(screen.getByTestId("account-page-details"));
-      if (name === "Bob at home") {
+      if (name === "bob") {
         // The sign-in just before must not leave its address in the connect screen.
         await fireEvent.click(screen.getByTestId("account-sign-out"));
         await fireEvent.click(await screen.findByRole("button", { name: en.status_sign_in_again }));

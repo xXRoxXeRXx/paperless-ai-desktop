@@ -1,8 +1,6 @@
 //! Tauri commands: the backend side of the frontend's desktop adapter.
 
-use crate::account::{
-    self, AccountEntry, AccountSummary, Credentials, SignInFailure, SignInOutcome, SignInStep,
-};
+use crate::account::{self, AccountEntry, Credentials, SignInFailure, SignInOutcome, SignInStep};
 use crate::accounts::{AccountRuntime, Accounts};
 use crate::credentials::{CredentialError, StoredAccount};
 use crate::db;
@@ -39,7 +37,7 @@ use tauri::{AppHandle, Emitter, Manager};
 pub struct AppDatabase(pub SqlitePool);
 
 /// The frontend event that tells the window to ask for the Accounts again: credentials the keyring
-/// did not give out at start can be read now, or an Account was renamed, signed out or removed.
+/// did not give out at start can be read now, or an Account was signed out or removed.
 pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
 
 /// The frontend event that tells the window that the sign-in held since `otherUser` is gone without
@@ -204,25 +202,6 @@ pub async fn list_accounts(app: AppHandle) -> Vec<AccountEntry> {
     // The keyring may have become readable since the tray was last told.
     crate::tray::refresh(&app);
     entries
-}
-
-/// Changes the Account Name and answers the Account; an empty name becomes the display name.
-#[tauri::command]
-pub async fn rename_account(
-    app: AppHandle,
-    account_id: i64,
-    name: String,
-) -> Result<AccountSummary, String> {
-    let accounts = app.state::<Accounts>().inner().clone();
-    let renamed = accounts
-        .rename(account_id, &name)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("there is no Account {account_id}"))?;
-    crate::tray::refresh(&app);
-    // A list the window is reading right now may still have the old name.
-    let _ = app.emit(ACCOUNTS_CHANGED, ());
-    Ok(renamed)
 }
 
 /// Every Watched Folder with its path and the number of Local Files per state.

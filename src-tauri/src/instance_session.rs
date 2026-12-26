@@ -316,7 +316,6 @@ mod tests {
             instance_url: URL.into(),
             user_id: user_id.into(),
             display_name: "Anna".into(),
-            name: "Anna".into(),
             added_at: 1,
         }
     }

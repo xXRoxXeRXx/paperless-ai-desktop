@@ -38,13 +38,13 @@
             type="button"
             class="{entry} {isOpen(session) ? open : closed}"
             aria-current={isOpen(session) ? "page" : undefined}
-            title={`${session.account.name}\n${session.account.instanceUrl}\n${statusText(session)}`}
+            title={`${session.account.displayName}\n${session.account.instanceUrl}\n${statusText(session)}`}
             onclick={() => app.openAccount(session.id)}
             data-testid="account-tab"
           >
             <AccountStatusIcon status={session.status} />
             <span class="min-w-0 flex-1 leading-tight">
-              <span class="block truncate" data-testid="account-tab-name">{session.account.name}</span>
+              <span class="block truncate" data-testid="account-tab-name">{session.account.displayName}</span>
               <span class="block truncate text-[0.72rem] font-normal text-faint">{instanceHost(session.account.instanceUrl)}</span>
               <span class="sr-only">{statusText(session)}</span>
             </span>

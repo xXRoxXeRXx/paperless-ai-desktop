@@ -34,7 +34,6 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Paperless-ngx Instance | Paperless-ngx-Instanz | Mostly just "Paperless-ngx": the product name stays as it is in both languages. |
 | Built-in Archive | Integriertes Archiv | Mobile app (`archiveModeBuiltIn`). |
 | Account | Konto | Mobile app. |
-| Account Name | Kontoname | Not "Benutzername" (that is the user on the Instance). |
 | Sign-out | Abmelden | Verb and button label; "abgemeldet" for the state. Not "Konto entfernen". |
 | Account Removal | Konto entfernen | Verb and button label. Not "Konto löschen": the user on the Instance stays. |
 | API Key | API-Schlüssel | Mobile app. Not "Token". |
@@ -64,7 +63,6 @@ A text that sends the user to a menu quotes the label the user sees there:
 | Instance | Instance | Instancia | Istanza | Instantie | Instancja | Instância | 实例 | インスタンス |
 | Built-in Archive | Archive intégrée | Archivo integrado | Archivio integrato | Ingebouwd archief | Wbudowane archiwum | Arquivo integrado | 内置归档 | 内蔵アーカイブ |
 | Account | Compte | Cuenta | Account | Account | Konto | Conta | 账号 | アカウント |
-| Account Name | Nom du compte | Nombre de la cuenta | Nome dell'account | Accountnaam | Nazwa konta | Nome da conta | 账号名称 | アカウント名 |
 | Sign-out | Se déconnecter | Cerrar sesión | Esci | Uitloggen | Wyloguj się | Sair | 退出登录 | サインアウト |
 | Account Removal | Retirer le compte | Quitar cuenta | Rimuovi account | Account verwijderen | Usuń konto | Remover conta | 移除账号 | アカウントを削除 |
 | API Key | Clé API | Clave de API | Chiave API | API-sleutel | Klucz API | Chave de API | API 密钥 | API キー |

@@ -13,9 +13,8 @@ const anna: Account = {
   instanceUrl: "https://paperless.example.com",
   userId: "1",
   displayName: "Anna",
-  name: "Private",
 };
-const company: Account = { ...anna, id: 2, kind: "paperlessNgx", userId: "2", name: "Company" };
+const company: Account = { ...anna, id: 2, kind: "paperlessNgx", userId: "2", displayName: "Company" };
 const SCAN = "/home/anna/Downloads/scan.pdf";
 const LETTER = "/home/anna/Downloads/letter.pdf";
 
@@ -251,7 +250,7 @@ describe("SendDialog", () => {
     fake.sendFromFileManager([SCAN]);
     await settled(send, "choose");
     render(SendDialog, { controller: send });
-    expect(screen.getByRole("radio", { name: /Private.*You are signed out of this account\./ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /Anna.*You are signed out of this account\./ })).toBeDisabled();
     expect(screen.getByRole("radio", { name: /Company/ })).toBeChecked();
   });
 

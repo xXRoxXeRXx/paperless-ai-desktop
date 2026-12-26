@@ -125,8 +125,6 @@ export interface Account {
   userId: string;
   /** The display name, or the username when the Account has none. */
   displayName: string;
-  /** The Account Name. */
-  name: string;
 }
 
 /**
@@ -322,7 +320,7 @@ export type AddFolderOutcome =
 export interface SharedFolder {
   /** The folder about to be added. */
   path: string;
-  /** The Account Name of the other Account. */
+  /** The display name of the other Account. */
   accountName: string;
   /** Its Watched Folder that is the same as, lies inside or contains `path`. */
   existingPath: string;
@@ -583,11 +581,9 @@ export interface AccountPort {
    * Synchronization history. Local Files and Documents stay.
    */
   removeAccount(accountId: number): Promise<void>;
-  /** Changes the Account Name and answers the Account; an empty name becomes the display name. */
-  renameAccount(accountId: number, name: string): Promise<Account>;
   /**
    * Calls `handler` when `listAccounts` may answer something else: the keyring was locked at start
-   * and can be read now, or an Account was renamed, signed out or removed. Resolves to a function
+   * and can be read now, or an Account was signed out or removed. Resolves to a function
    * that stops it.
    */
   onAccountsChanged(handler: () => void): Promise<() => void>;
@@ -773,10 +769,6 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   removeAccount(accountId: number): Promise<void> {
     return invoke<void>("remove_account", { accountId });
-  }
-
-  renameAccount(accountId: number, name: string): Promise<Account> {
-    return invoke<Account>("rename_account", { accountId, name });
   }
 
   onAccountsChanged(handler: () => void): Promise<() => void> {

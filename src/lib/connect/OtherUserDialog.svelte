@@ -28,10 +28,10 @@
     <span class="break-words">{$_("other_user_title", { values: { user: otherUser.displayName } })}</span>
   {/snippet}
   <div id="other-user-text" class="mt-2 space-y-2 text-sm leading-relaxed break-words text-muted">
-    <p>{$_("other_user_text", { values: { name: account.name, user: account.displayName } })}</p>
+    <p>{$_("other_user_text", { values: { user: account.displayName } })}</p>
     <p>
       {existing
-        ? $_("other_user_existing", { values: { user: otherUser.displayName, name: existing.name } })
+        ? $_("other_user_existing", { values: { user: otherUser.displayName } })
         : $_("other_user_new", { values: { user: otherUser.displayName } })}
     </p>
   </div>

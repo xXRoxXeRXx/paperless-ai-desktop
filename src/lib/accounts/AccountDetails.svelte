@@ -6,7 +6,6 @@
   import { certificateValidity } from "../connect/client-certificate-form.svelte";
   import SwitchRow from "../settings/SwitchRow.svelte";
   import type { AccountSession } from "./account-session.svelte";
-  import AccountNameField from "./AccountNameField.svelte";
   import RemoveAccountButton from "./RemoveAccountButton.svelte";
   import SignOutButton from "./SignOutButton.svelte";
 
@@ -34,10 +33,6 @@
 <section aria-label={$_("nav_account")} data-testid="account-details">
   <div class="rounded-xl border border-border bg-sheet">
     <dl class="divide-y divide-border">
-      <div class={row}>
-        <dt class={term}>{$_("settings_account_name")}</dt>
-        <dd class={value}><AccountNameField {session} /></dd>
-      </div>
       <div class={row}>
         <dt class={term}>{$_("settings_account_user")}</dt>
         <dd class="{value} flex items-center gap-2.5">

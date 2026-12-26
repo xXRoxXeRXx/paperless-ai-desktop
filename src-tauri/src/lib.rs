@@ -136,7 +136,6 @@ pub fn run() {
             commands::decline_other_user,
             commands::sign_out,
             commands::remove_account,
-            commands::rename_account,
             commands::list_watched_folders,
             commands::add_watched_folder,
             commands::find_shared_folders,

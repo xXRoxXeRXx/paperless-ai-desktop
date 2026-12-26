@@ -22,7 +22,7 @@
 
 <Modal role="alertdialog" size="md" {busy} {onCancel} describedBy="remove-account-text" testid="remove-account-dialog">
   {#snippet title()}
-    <span class="break-words">{$_("remove_account_title", { values: { name: account.name } })}</span>
+    <span class="break-words">{$_("remove_account_title", { values: { name: account.displayName } })}</span>
   {/snippet}
   <div id="remove-account-text" class="mt-2 space-y-2 text-sm leading-relaxed text-muted">
     <!-- Two Accounts may have the same name. -->

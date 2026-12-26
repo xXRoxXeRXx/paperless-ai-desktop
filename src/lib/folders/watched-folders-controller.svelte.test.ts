@@ -79,7 +79,7 @@ describe("WatchedFoldersController", () => {
     await controller.add("Choose");
     expect(controller.sharedCandidate).toEqual({
       path: "/home/anna/Documents",
-      shared: [{ path: "/home/anna/Documents", accountName: "Private", existingPath: paperless.path }],
+      shared: [{ path: "/home/anna/Documents", accountName: "Anna", existingPath: paperless.path }],
     });
     expect(controller.adding).toBe(false);
     controller.cancelShared();

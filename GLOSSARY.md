@@ -25,12 +25,8 @@ The Paperless-AI operating mode in which the Documents live in a separate Paperl
 _Avoid_: ngx mode, sidecar mode
 
 **Account**:
-A sign-in of the client: one user of one Instance, together with that user's API Key or API Token. The client can hold several Accounts, on the same or on different Instances, but each user of an Instance only once. Synchronization runs for every Account at the same time and independently of the others.
+A sign-in of the client: one user of one Instance, together with that user's API Key or API Token. The client can hold several Accounts, on the same or on different Instances, but each user of an Instance only once. It is shown under the user's display name on the Instance, or the username when there is none, with the host below it. Synchronization runs for every Account at the same time and independently of the others.
 _Avoid_: Profile, login, connection, multi-user
-
-**Account Name**:
-The name the user gives an Account to tell it apart from the others, such as "Private" or "Company". It exists only in the client and starts as the user's display name on the Instance.
-_Avoid_: Label, alias, username
 
 **Sign-out**:
 Ending an Account's access to its Instance while the client keeps the Account with its Watched Folders and Synchronization history. Signing in again as the same user continues where it stopped.

@@ -14,7 +14,7 @@ import { UpdateController } from "../update/update-controller.svelte";
 import MainScreen from "./MainScreen.svelte";
 
 const account: Account = {
-  id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob", name: "Private",
+  id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "2", displayName: "bob",
 };
 
 /** The main window on `fake`, with its Accounts loaded. */
@@ -45,25 +45,11 @@ describe("Accounts in the sidebar", () => {
     await openDemo();
     const icon = (tab: HTMLElement) => within(tab).getByTestId("account-status-icon").getAttribute("data-status");
     await waitFor(() => expect(tabs().map(icon)).toEqual(["problems", "synchronized", "paused", "signInRequired"]));
-    expect(screen.getAllByTestId("account-tab-name").map((name) => name.textContent)).toEqual(["Private", "Company", "Club", "Archive"]);
+    expect(screen.getAllByTestId("account-tab-name").map((name) => name.textContent)).toEqual(["Anna", "Anna Muster", "bob", "bob"]);
     expect(tabs()[1]).toHaveTextContent("ngx.example.com");
-    expect(tabs()[0]).toHaveAccessibleName(/Private.*Some files could not be synchronized.*2 failed synchronizations/);
-    expect(tabs()[3]).toHaveAccessibleName(/Archive.*Sign-in required/);
+    expect(tabs()[0]).toHaveAccessibleName(/Anna.*Some files could not be synchronized.*2 failed synchronizations/);
+    expect(tabs()[3]).toHaveAccessibleName(/bob.*Sign-in required/);
     expect(screen.getAllByTestId("account-tab-failed")).toHaveLength(1);
-  });
-
-  it("follow a new Account Name at once; two may have the same", async () => {
-    await locale.set("en");
-    await openDemo();
-    await fireEvent.click(screen.getByTestId("account-page-details"));
-    await fireEvent.click(screen.getByTestId("account-rename"));
-    await fireEvent.input(screen.getByRole("textbox", { name: en.setup_name_label }), { target: { value: "Company" } });
-    await fireEvent.submit(screen.getByTestId("account-rename-form"));
-    await waitFor(() => expect(tabs()[0]).toHaveTextContent("Company"));
-    expect(screen.getByTestId("account-name")).toHaveTextContent("Company");
-    expect(tabs()[0]).toHaveTextContent("paperless.example.com");
-    expect(tabs()[1]).toHaveTextContent("Company");
-    expect(tabs()[1]).toHaveTextContent("ngx.example.com");
   });
 
   it("gives each state another shape and a text in both languages", async () => {
@@ -96,9 +82,9 @@ describe("Accounts in the sidebar", () => {
   });
 
   it("shows long names in full in the tooltip", async () => {
-    const name = "The archive of the allotment garden association, received invoices";
-    await openWith({}, { ...account, name });
-    expect(tabs()[0].title).toContain(name);
+    const displayName = "The archive of the allotment garden association, received invoices";
+    await openWith({}, { ...account, displayName });
+    expect(tabs()[0].title).toContain(displayName);
     expect(tabs()[0].title).toContain(account.instanceUrl);
   });
 
@@ -112,7 +98,7 @@ describe("Accounts in the sidebar", () => {
     await fireEvent.click(tabs()[1]);
     expect(tabs()[1]).toHaveAttribute("aria-current", "page");
     expect(tabs()[0]).not.toHaveAttribute("aria-current");
-    expect(screen.getByTestId("account-name")).toHaveTextContent("Company");
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna Muster");
     expect(screen.queryByTestId("failed-synchronization")).not.toBeInTheDocument();
     expect(screen.getByTestId("sync-view")).not.toHaveTextContent("/home/anna/Documents/Paperless");
   });
@@ -136,7 +122,7 @@ describe("Accounts in the sidebar", () => {
     app.signedIn({ kind: "signedIn", account: DEMO_ACCOUNTS[1].account!, added: false });
     const notice = await screen.findByTestId("account-already-added");
     expect(notice).toHaveTextContent(en.account_already_added);
-    expect(screen.getByTestId("account-name")).toHaveTextContent("Company");
+    expect(screen.getByTestId("account-name")).toHaveTextContent("Anna Muster");
     await fireEvent.click(within(notice).getByRole("button", { name: en.account_already_added_dismiss }));
     expect(screen.queryByTestId("account-already-added")).not.toBeInTheDocument();
   });
@@ -162,7 +148,7 @@ describe("MainScreen", () => {
       expect(own.getAllByRole("button").map((button) => button.textContent?.trim())).toEqual([copy.nav_settings, copy.nav_info]);
       if (language === "de") document.body.innerHTML = "";
     }
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Private");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("bob");
     expect(screen.getByTestId("sync-view")).toBeInTheDocument();
 
     await fireEvent.click(screen.getByTestId("account-page-activity"));
@@ -207,7 +193,7 @@ describe("MainScreen", () => {
     await locale.set("de");
     const { fake, onSignInAgain } = await openWith({}, broken);
     expect(screen.getByRole("alert")).toHaveTextContent(de.account_unavailable_title);
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Private");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("bob");
     expect(screen.queryByTestId("account-page-sync")).not.toBeInTheDocument();
     fake.failNext("removeAccount");
     await fireEvent.click(screen.getByTestId("account-remove"));

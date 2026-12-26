@@ -56,8 +56,8 @@
   {#snippet title()}{$_("send_title")}{/snippet}
   {#snippet subtitle()}
     {#if view && "session" in view}
-      <p class="truncate text-[0.8rem] text-muted" title={view.session.account.name} data-testid="send-account">
-        {view.session.account.name}
+      <p class="truncate text-[0.8rem] text-muted" title={view.session.account.displayName} data-testid="send-account">
+        {view.session.account.displayName}
       </p>
     {/if}
   {/snippet}
@@ -93,7 +93,7 @@
                 bind:group={controller.accountId}
               />
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[0.9rem] font-semibold {available ? 'text-fg' : 'text-muted'}" title={account.name}>{account.name}</span>
+                <span class="block truncate text-[0.9rem] font-semibold {available ? 'text-fg' : 'text-muted'}" title={account.displayName}>{account.displayName}</span>
                 <span class="block truncate text-[0.8rem] text-muted" title={account.instanceUrl}>{account.instanceUrl}</span>
                 {#if !available}
                   <span class="mt-1 block text-[0.8rem] text-fg">

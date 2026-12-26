@@ -1,10 +1,10 @@
-import type { Account, AccountPort, AccountPorts, SharedFolder, WatchedFolder } from "../tauri/desktop-adapter";
+import type { Account, AccountPorts, SharedFolder, WatchedFolder } from "../tauri/desktop-adapter";
 import type { AccountSession } from "./account-session.svelte";
 
 /** The desktop adapter ports AccountSetup uses. */
-export type AccountSetupPorts = Pick<AccountPort, "renameAccount"> & {
+export interface AccountSetupPorts {
   forAccount(accountId: number): AccountPorts;
-};
+}
 
 /** Another Account whose Watched Folders can be copied. */
 export interface CopySource {
@@ -12,37 +12,33 @@ export interface CopySource {
   folders: WatchedFolder[];
 }
 
-export type AccountSetupStep = "name" | "folders";
-
 /**
- * The steps after a new Account signed in: its Account Name, then, if other Accounts have Watched
- * Folders, copying the list of one of them. Both can be skipped, and leaving the app in between does
- * no harm: the Account is there and has no Watched Folders, so nothing is synchronized yet.
+ * The step after a new Account signed in: if other Accounts have Watched Folders, copying the list
+ * of one of them. It can be skipped, and leaving the app meanwhile does no harm: the Account is there
+ * and has no Watched Folders, so nothing is synchronized yet.
  */
 export class AccountSetup {
-  step = $state<AccountSetupStep>("name");
-  name = $state("");
+  /** The other Accounts were read, and there is something to copy. */
+  ready = $state(false);
   sources = $state.raw<CopySource[]>([]);
   /** The Account to copy from; nothing is preselected. */
   sourceId = $state<number | null>(null);
   /** Folders to copy that another Account of the same Instance watches, too: the question is open. */
   shared = $state.raw<SharedFolder[]>([]);
   busy = $state(false);
-  /** The current step did not work; the user can try it again or go on without it. */
+  /** Copying did not work; the user can try it again or go on without it. */
   failed = $state(false);
 
   readonly session: AccountSession;
   readonly #adapter: AccountSetupPorts;
   readonly #onDone: () => void;
-  readonly #sourcesRead: Promise<void>;
 
   /** `others` are the other Accounts, in the order they were added. */
   constructor(adapter: AccountSetupPorts, session: AccountSession, others: AccountSession[], onDone: () => void) {
     this.#adapter = adapter;
     this.session = session;
-    this.name = session.account.name;
     this.#onDone = onDone;
-    this.#sourcesRead = this.#readSources(others);
+    void this.#readSources(others);
   }
 
   /** Also an Account that is signed out has a list; one that cannot be read is not offered. */
@@ -54,26 +50,8 @@ export class AccountSetup {
         return { account, folders };
       });
     this.sources = (await Promise.all(read)).filter(({ folders }) => folders.length > 0);
-  }
-
-  /** Stores the Account Name and goes on; an empty one becomes the display name. */
-  async saveName(): Promise<void> {
-    await this.#run(async () => {
-      this.session.account = await this.#adapter.renameAccount(this.session.id, this.name);
-      await this.#leaveName();
-    });
-  }
-
-  /** Goes on with the Account Name as it is, so a name that cannot be saved keeps nobody here. */
-  async skipName(): Promise<void> {
-    await this.#run(() => this.#leaveName());
-  }
-
-  async #leaveName(): Promise<void> {
-    this.name = this.session.account.name;
-    await this.#sourcesRead;
     if (this.sources.length === 0) this.#onDone();
-    else this.step = "folders";
+    else this.ready = true;
   }
 
   /**

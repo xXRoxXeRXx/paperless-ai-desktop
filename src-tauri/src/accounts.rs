@@ -706,19 +706,6 @@ impl Accounts {
         self.shared.connector.paperless_ai(&credentials)
     }
 
-    /// Changes the Account Name of `id`; an empty one becomes the display name. `None` when there is
-    /// no such Account. The tray has to follow ([`crate::tray::refresh`]).
-    pub async fn rename(&self, id: i64, name: &str) -> Result<Option<AccountSummary>, sqlx::Error> {
-        let _changing = self.changing.lock().await;
-        let Some(name) = accounts::set_name(&self.shared.app_pool, id, name).await? else {
-            return Ok(None);
-        };
-        self.update_entry(id, |entry| entry.account.name = name);
-        Ok(self
-            .entry(id)
-            .map(|entry| AccountSummary::from(&entry.account)))
-    }
-
     /// Signs the Account `id` out: stops its running Synchronization first
     /// ([`SyncEngine::change_credentials`]), then revokes the API Key where possible and removes the
     /// credentials. The Account and its local state stay. Every other Account stays signed in; if
@@ -874,7 +861,7 @@ impl Accounts {
                     && other.account.kind == account.kind
                     && other.account.instance_url == account.instance_url
             })
-            .filter_map(|other| Some((other.account.name.clone(), other.runtime.clone()?)))
+            .filter_map(|other| Some((other.account.display_name.clone(), other.runtime.clone()?)))
             .collect();
         let mut shared = Vec::new();
         for (account_name, runtime) in others {
@@ -1020,7 +1007,7 @@ impl Accounts {
     }
 
     /// The part of [`Self::reopen`] once nothing runs any more. Changes only its own fields of the
-    /// entry: the Account may have been renamed since `entry` was read.
+    /// entry: the Account may have changed since `entry` was read.
     async fn save_for_known(
         &self,
         entry: &Entry,
@@ -1268,7 +1255,6 @@ mod tests {
             instance_url: URL.into(),
             user_id: user_id.into(),
             display_name: format!("User {user_id}"),
-            name: format!("User {user_id}"),
         }
     }
 
@@ -1550,7 +1536,6 @@ mod tests {
             .await
             .unwrap()
             .path;
-        accounts.rename(first.id, "Private").await.unwrap();
         // Signed out, its Documents are still on the Instance.
         sign_out_current(&accounts).await.unwrap();
 
@@ -1567,7 +1552,7 @@ mod tests {
             let expected = match watched_folders::resolve(&text(&path)).await {
                 Ok(path) if overlaps => vec![SharedFolder {
                     path: path.to_string(),
-                    account_name: "Private".into(),
+                    account_name: "User 1".into(),
                     existing_path: watched.clone(),
                 }],
                 _ => Vec::new(),
@@ -1950,13 +1935,12 @@ mod tests {
             SignInOutcome::SignedIn { added: true, .. }
         ));
         sign_in("2", "pai_other").await;
-        accounts.rename(1, "Private").await.unwrap();
 
         for key in ["pai_old", "pai_new"] {
             match sign_in("1", key).await {
                 SignInOutcome::SignedIn { account, added } => {
                     assert!(!added);
-                    assert_eq!((account.id, account.name.as_str()), (1, "Private"));
+                    assert_eq!((account.id, account.display_name.as_str()), (1, "User 1"));
                 }
                 outcome => panic!("signed in, not {outcome:?}"),
             }
@@ -2260,8 +2244,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             tokio::time::timeout(Duration::from_secs(5), async {
-                accounts.rename(2, "Company").await.unwrap().unwrap();
-                accounts.rename(1, "Private").await.unwrap().unwrap();
                 assert_eq!(accounts.list().await.len(), 2);
                 accounts.sign_out(2).await.unwrap();
                 app.sign_in(&accounts, "2").await;
@@ -2277,11 +2259,11 @@ mod tests {
                 .list()
                 .await
                 .into_iter()
-                .map(|e| e.account.name)
+                .map(|e| e.account.display_name)
                 .collect();
             let expected: &[&str] = match remove {
-                true => &["Company", "User 3"],
-                false => &["Private", "Company", "User 3"],
+                true => &["User 2", "User 3"],
+                false => &["User 1", "User 2", "User 3"],
             };
             assert_eq!(names, expected);
             quit(accounts).await;
@@ -2352,24 +2334,6 @@ mod tests {
         first.unwrap();
         second.unwrap();
         assert_eq!(revoked_keys(&server).await, ["pai_shared"]);
-        quit(accounts).await;
-    }
-
-    #[tokio::test]
-    async fn the_account_name_survives_sign_ins_and_restarts() {
-        let app = App::new();
-        let accounts = app.start().await;
-        app.sign_in(&accounts, "1").await;
-        let renamed = accounts.rename(1, " Private ").await.unwrap().unwrap();
-        assert_eq!(renamed.name, "Private");
-        assert_eq!(accounts.rename(9, "Other").await.unwrap(), None);
-        app.sign_in(&accounts, "1").await;
-        quit(accounts).await;
-
-        let accounts = app.start().await;
-        assert_eq!(accounts.list().await[0].account.name, "Private");
-        let renamed = accounts.rename(1, "").await.unwrap().unwrap();
-        assert_eq!(renamed.name, "User 1");
         quit(accounts).await;
     }
 

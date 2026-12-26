@@ -76,7 +76,7 @@ pub struct TrayView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayAccount {
     pub id: i64,
-    /// The Account Name.
+    /// The display name.
     pub name: String,
     pub state: AccountState,
     /// The state of Synchronization; only of a signed-in Account.
@@ -203,7 +203,7 @@ fn count(text: &str, count: impl ToString) -> String {
     text.replace("{count}", &count.to_string())
 }
 
-/// An Account Name of any length, short enough for a tooltip (Windows allows 127 characters).
+/// A display name of any length, short enough for a tooltip (Windows allows 127 characters).
 fn shortened(name: &str) -> String {
     const MAX_CHARS: usize = 40;
     if name.chars().count() <= MAX_CHARS {
@@ -620,7 +620,7 @@ pub fn on_progress(app: &AppHandle, id: i64, progress: &SyncProgress) {
     });
 }
 
-/// The Accounts changed (added, renamed, signed in or out, removed): shows them as they are now.
+/// The Accounts changed (added, signed in or out, removed): shows them as they are now.
 pub fn refresh(app: &AppHandle) {
     // Read while the tray's state is locked, so a status event in between is not overwritten.
     update(app, |input| input.show(current_input(app)));
@@ -642,7 +642,7 @@ fn current_input(app: &AppHandle) -> TrayInput {
                     .get(entry.account.id)
                     .map(|runtime| runtime.engine.status())
                     .unwrap_or_default(),
-                name: entry.account.name,
+                name: entry.account.display_name,
                 state: entry.state,
                 failed: 0,
                 progress: None,

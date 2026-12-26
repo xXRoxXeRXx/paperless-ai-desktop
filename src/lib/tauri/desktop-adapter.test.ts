@@ -56,7 +56,7 @@ describe("FakeDesktopAdapter", () => {
     });
     await expect(fake.listAccounts()).resolves.toEqual([]);
     await expect(fake.signIn({ ...base, username: "anna", password: FAKE_PASSWORD })).resolves.toEqual({
-      kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna", name: "Anna" },
+      kind: "signedIn", account: { id: 1, kind: "paperlessAi", instanceUrl: "https://paperless.example.com", userId: "1", displayName: "Anna" },
       added: true,
     });
     await expect(fake.listAccounts()).resolves.toMatchObject([{ state: "signedIn", account: { displayName: "Anna" } }]);
@@ -431,7 +431,7 @@ describe("TauriDesktopAdapter", () => {
 
     await expect(fake.signInWithApiToken({ url: "ngx2.example/", apiToken: " ngx_demo_anna " })).resolves.toEqual({
       kind: "signedIn",
-      account: { id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster", name: "Anna Muster" },
+      account: { id: 1, kind: "paperlessNgx", instanceUrl: "https://ngx2.example", userId: "3", displayName: "Anna Muster" },
       added: true,
     });
     await expect(fake.getInstanceInfo()).resolves.toEqual({
@@ -634,12 +634,6 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenLastCalledWith("accept_other_user");
     await adapter.declineOtherUser();
     expect(tauri.invoke).toHaveBeenLastCalledWith("decline_other_user");
-  });
-
-  it("renames an Account", async () => {
-    tauri.invoke.mockResolvedValue({ id: 4, name: "Private" });
-    await expect(new TauriDesktopAdapter().renameAccount(4, "Private")).resolves.toMatchObject({ name: "Private" });
-    expect(tauri.invoke).toHaveBeenCalledWith("rename_account", { accountId: 4, name: "Private" });
   });
 
   it("lists the Accounts and reads the device name", async () => {

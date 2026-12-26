@@ -147,7 +147,7 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     expect((await fake.listAccounts())[0]).toMatchObject({ account: { id: 1 }, state: "signedOut" });
     await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_anna" });
     expect(await fake.listAccounts()).toHaveLength(4);
-    expect((await fake.listAccounts())[0]).toMatchObject({ account: { id: 1, name: "Private" }, state: "signedIn" });
+    expect((await fake.listAccounts())[0]).toMatchObject({ account: { id: 1, displayName: "Anna" }, state: "signedIn" });
     await expect(fake.listWatchedFolders()).resolves.toHaveLength(DEMO_WATCHED_FOLDERS.length);
   });
 
@@ -157,7 +157,7 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     await expect(fake.listAccounts()).resolves.toEqual([]);
     await expect(fake.forAccount(1).listWatchedFolders()).rejects.toMatch("no usable Account");
     const again = await fake.signInWithApiKey({ url: "https://paperless.example.com", apiKey: "pai_demo_anna" });
-    expect(again).toMatchObject({ kind: "signedIn", added: true, account: { id: 5, name: "Anna" } });
+    expect(again).toMatchObject({ kind: "signedIn", added: true, account: { id: 5, displayName: "Anna" } });
     await expect(fake.forAccount(5).listWatchedFolders()).resolves.toEqual([]);
   });
 
@@ -166,17 +166,6 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     const added = await fake.signInWithApiKey({ url: "https://new.example", apiKey: "pai_demo_anna" });
     expect(added).toMatchObject({ kind: "signedIn", account: { id: 5 } });
     await expect(fake.forAccount(5).listWatchedFolders()).resolves.toEqual([]);
-  });
-
-  it("renames an Account; an empty name becomes the display name", async () => {
-    const fake = demo();
-    const changed = vi.fn();
-    await fake.onAccountsChanged(changed);
-    await expect(fake.renameAccount(1, " Home ")).resolves.toMatchObject({ name: "Home" });
-    expect(changed).toHaveBeenCalledOnce();
-    await expect(fake.renameAccount(1, " ")).resolves.toMatchObject({ name: "Anna" });
-    expect((await fake.listAccounts())[0].account.name).toBe("Anna");
-    await expect(fake.renameAccount(99, "Home")).rejects.toMatch("no Account 99");
   });
 
   it("copies Watched Folders with their Exclusion Patterns into an independent list", async () => {
@@ -204,7 +193,7 @@ describe("FakeDesktopAdapter with several Accounts", () => {
     const bob = fake.forAccount(5);
     const existingPath = "/home/anna/Documents/Paperless";
     for (const path of [existingPath, `${existingPath}/2026`, "/home/anna"]) {
-      await expect(bob.findSharedFolders(path)).resolves.toEqual([{ path, accountName: "Private", existingPath }]);
+      await expect(bob.findSharedFolders(path)).resolves.toEqual([{ path, accountName: "Anna", existingPath }]);
     }
     await expect(bob.findSharedFolders("/home/anna/Scans")).resolves.toEqual([]);
     await expect(bob.findSharedFoldersToCopy(1)).resolves.toHaveLength(2);

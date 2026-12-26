@@ -103,9 +103,9 @@ describe("the dialogs built on Modal", () => {
     },
     RemoveAccountDialog: async (busy) => {
       const onCancel = vi.fn();
-      const account = { id: 1, kind: "paperlessAi", instanceUrl: "https://a.example", userId: "1", displayName: "Anna", name: "Private" } as const;
+      const account = { id: 1, kind: "paperlessAi", instanceUrl: "https://a.example", userId: "1", displayName: "Anna" } as const;
       render(RemoveAccountDialog, { account, busy, onConfirm: vi.fn(), onCancel });
-      const title = en.remove_account_title.replace("{name}", "Private");
+      const title = en.remove_account_title.replace("{name}", "Anna");
       return { cancelled: () => onCancel.mock.calls.length > 0, role: "alertdialog", title, safe: en.remove_account_cancel };
     },
     SignOutDialog: async () => {

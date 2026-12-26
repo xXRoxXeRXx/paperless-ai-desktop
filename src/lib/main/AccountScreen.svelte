@@ -37,8 +37,8 @@
 <!-- One Account: its name and its pages. -->
 <div class="flex min-w-0 flex-1 flex-col" data-testid="account-screen">
   <header class="shrink-0 border-b border-border px-8 pt-4">
-    <h1 class="truncate text-[19px] font-semibold tracking-tight text-fg" title={session.account.name} data-testid="account-name">
-      {session.account.name}
+    <h1 class="truncate text-[19px] font-semibold tracking-tight text-fg" title={session.account.displayName} data-testid="account-name">
+      {session.account.displayName}
     </h1>
     {#if session.state === "unavailable"}
       <p class="truncate pt-0.5 pb-3 text-[0.8rem] text-muted">{session.account.instanceUrl}</p>

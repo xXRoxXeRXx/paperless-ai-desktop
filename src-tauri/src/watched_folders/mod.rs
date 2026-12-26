@@ -47,7 +47,7 @@ pub struct WatchedFolderSummary {
 pub struct SharedFolder {
     /// The folder about to be added.
     pub path: String,
-    /// The Account Name of the other Account.
+    /// The display name of the other Account.
     pub account_name: String,
     /// Its Watched Folder that is the same as, lies inside or contains `path`.
     pub existing_path: String,

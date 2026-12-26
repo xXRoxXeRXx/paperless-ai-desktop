@@ -8,7 +8,7 @@ import type { Account, AccountEntry, AccountPort, AccountPorts, AccountState, St
 /** The desktop adapter ports AccountSession uses. */
 export type AccountSessionPorts = Pick<
   AccountPort,
-  "signOut" | "removeAccount" | "renameAccount" | "getStoredOptions"
+  "signOut" | "removeAccount" | "getStoredOptions"
 > & {
   forAccount(accountId: number): AccountPorts;
 };
@@ -146,11 +146,6 @@ export class AccountSession {
     } catch {
       this.options = null;
     }
-  }
-
-  /** Changes the Account Name; an empty one becomes the display name. Rejects when it is not saved. */
-  async rename(name: string): Promise<void> {
-    this.account = await this.#adapter.renameAccount(this.id, name);
   }
 
   /** What failed before is out of date. */

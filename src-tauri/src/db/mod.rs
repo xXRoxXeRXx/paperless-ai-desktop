@@ -195,6 +195,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_accounts_of_earlier_versions_survive_without_their_own_name() {
+        let before = Migrator {
+            migrations: APP_MIGRATIONS.migrations[..1].to_vec().into(),
+            ..Migrator::DEFAULT
+        };
+        let pool = in_memory(&before).await;
+        sqlx::query(
+            "INSERT INTO accounts (kind, instance_url, user_id, display_name, name, added_at) \
+             VALUES ('paperlessAi', 'https://paperless.example', '1', 'Anna', 'Private', 5)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        APP_MIGRATIONS.run(&pool).await.unwrap();
+        let stored = accounts::list(&pool).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!((stored[0].id, stored[0].added_at), (1, 5));
+        assert_eq!(stored[0].display_name, "Anna");
+    }
+
+    #[tokio::test]
     async fn the_local_files_of_earlier_versions_survive_the_sent_files_migration() {
         let before = Migrator {
             migrations: ACCOUNT_MIGRATIONS.migrations[..1].to_vec().into(),
