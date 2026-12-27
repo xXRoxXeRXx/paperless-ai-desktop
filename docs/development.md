@@ -64,7 +64,7 @@ To add or change a string:
 3. A count that can exceed 999 is `{count, number}` or, in a plural, `#`, so it gets the separators of the language. Polish needs `one`, `few`, `many` and `other`; Chinese and Japanese only `other`.
 4. An apostrophe directly before a brace (`l'{name}`) switches the placeholder off. Rephrase.
 
-The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys. The title of the Finder entry is in `src-tauri/macos/<language>.lproj/ServicesMenu.strings`, because macOS reads it from the app bundle. The same titles are in `src-tauri/linux/` for the Linux file managers.
+The texts of the tray menu are in [tray.rs](../src-tauri/src/tray.rs), because the menu exists without the window. They use the words of the `status_*` keys. The title of the Finder entry is in `src-tauri/macos/<language>.lproj/ServicesMenu.strings`, because macOS reads it from the app bundle. The reason macOS shows when it asks for access to the local network is next to it in `InfoPlist.strings`. The same titles are in `src-tauri/linux/` for the Linux file managers.
 
 The system language is mapped to a UI language twice: `resolveLocale` in the frontend and `Locale::from_tag` in the backend. Both are tested with `language-tags.json`. Every `pt-*` is Portuguese (Brazil); Traditional Chinese falls back to English.
 
@@ -104,6 +104,7 @@ The address entered on the connect screen picks the Instance:
 | `switched` | Paperless-AI that switches to Companion Mode after sign-in |
 | `away` (as `http://away.local`) | Paperless-AI whose status after sign-in is "HTTP refused" |
 | `old`, `setup`, `missing` | Paperless-AI too old, without an archive, not found |
+| `unreachable`, `unreachable-mac` | No connection; the second also points to the Local Network permission of macOS |
 | `proxy` (`proxy.example.com`, `proxy-ngx.example.com`) | A proxy, until the Proxy Header `X-Proxy-Auth` has the value `demo`; `setSyncStatus("proxyRefused")` plays that it refuses later |
 | `mtls` (`mtls.example.com`, `mtls-ngx.example.com`) | A server that lets in only a Client Certificate it accepts. The file dialog always answers `laptop.p12`, and the password decides what is in it: `demo` (accepted), `stranger` (refused), `expired`, `nokey`, `broken`, `unsupported`, `large`; any other is wrong. `setSyncStatus("clientCertificateExpired")` (or `…Missing`, `…Refused`) plays a later refusal |
 | `appsso` | Paperless-AI 4.12 with password and single sign-on; the browser returns after four seconds. Also any IP address. `http://appsso.local` needs HTTPS for it |

@@ -27,7 +27,9 @@ pub enum NgxProbe {
     ProxyAnswers,
     /// The server wants a Client Certificate it accepts.
     ClientCertificate(CertificateProblem),
-    /// Something else, or nothing, answers.
+    /// No connection, or it broke before an answer.
+    Unreachable,
+    /// Something else answers.
     NotPaperlessNgx,
 }
 
@@ -46,10 +48,13 @@ pub async fn probe(connection: &ConnectionSettings) -> NgxProbe {
     {
         Ok(response) => response,
         Err(error) => {
-            return match transport::network_error(error, connection).await {
+            let error = transport::network_error(error, connection).await;
+            log::debug!("GET {UI_SETTINGS_PATH} (unauthenticated) -> {error}");
+            return match error {
                 InstanceError::ClientCertificate(problem) => NgxProbe::ClientCertificate(problem),
+                InstanceError::Network(_) => NgxProbe::Unreachable,
                 _ => NgxProbe::NotPaperlessNgx,
-            }
+            };
         }
     };
     log::debug!(
@@ -214,13 +219,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_listening_is_not_paperless_ngx() {
+    async fn nothing_listening_is_unreachable() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
         assert_eq!(
             probe(&format!("http://{address}").as_str().into()).await,
-            NgxProbe::NotPaperlessNgx
+            NgxProbe::Unreachable
         );
     }
 

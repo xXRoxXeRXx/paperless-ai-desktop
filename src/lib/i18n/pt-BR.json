@@ -49,6 +49,8 @@
   "connect_certificate_refused": "O servidor não aceita seu certificado de cliente. Escolha outro em “Opções avançadas de acesso” ou verifique se o servidor confia nele.",
   "connect_certificate_expired": "Seu certificado de cliente expirou. Escolha um novo em “Opções avançadas de acesso”.",
   "connect_certificate_gone": "O aplicativo não tem mais seu certificado de cliente. Escolha novamente o arquivo de certificado em “Opções avançadas de acesso”.",
+  "connect_unreachable": "O aplicativo não consegue se conectar a este endereço. Verifique o endereço, incluindo http:// ou https://, e se sua instância está em execução.",
+  "connect_unreachable_local_network": "O aplicativo não consegue se conectar a este endereço. Verifique o endereço, incluindo http:// ou https://, e se sua instância está em execução. Também é possível que o macOS esteja bloqueando o aplicativo: verifique Ajustes do Sistema → Privacidade e Segurança → Rede Local. Se o Paperless-AI Desktop já estiver permitido, desative-o e ative-o novamente.",
   "connect_not_found": "Nenhum Paperless-AI ou Paperless-ngx encontrado neste endereço",
   "connect_not_encrypted": "Sem criptografia",
   "connect_not_encrypted_hint": "Este endereço usa http://, portanto sua senha e sua chave de API ou token de API trafegam sem criptografia na sua rede.",

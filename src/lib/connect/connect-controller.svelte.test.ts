@@ -46,6 +46,8 @@ describe("ConnectController", () => {
     [{ kind: "archiveNotSetUp" }, "connect_archive_not_set_up"],
     [{ kind: "httpRefused" }, "connect_http_refused"],
     [{ kind: "notFound" }, "connect_not_found"],
+    [{ kind: "unreachable", localNetworkPermission: false }, "connect_unreachable"],
+    [{ kind: "unreachable", localNetworkPermission: true }, "connect_unreachable_local_network"],
   ])("keeps sign-in disabled for %o", async (answer, key) => {
     const controller = controllerWith({ "https://nas.example": answer });
     controller.setUrl("nas.example");

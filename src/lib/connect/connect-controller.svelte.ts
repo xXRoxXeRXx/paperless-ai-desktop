@@ -262,6 +262,11 @@ export function messageFor(result: InstanceCheck): ConnectMessage | null {
       return { key: "connect_certificate_gone", tone: "danger" };
     case "storedOptionsUnavailable":
       return { key: "connect_stored_options_unavailable", tone: "danger" };
+    case "unreachable":
+      return {
+        key: result.localNetworkPermission ? "connect_unreachable_local_network" : "connect_unreachable",
+        tone: "danger",
+      };
     case "notFound":
       return { key: "connect_not_found", tone: "danger" };
   }

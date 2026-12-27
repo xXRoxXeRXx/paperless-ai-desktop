@@ -49,6 +49,8 @@
   "connect_certificate_refused": "服务器不接受您的客户端证书。请在“高级登录选项”中选择其他证书，或检查服务器是否信任该证书。",
   "connect_certificate_expired": "您的客户端证书已过期。请在“高级登录选项”中选择新的证书。",
   "connect_certificate_gone": "应用中已没有您的客户端证书。请在“高级登录选项”中重新选择证书文件。",
+  "connect_unreachable": "应用无法连接到此地址。请检查地址（包括 http:// 或 https://）以及您的实例是否正在运行。",
+  "connect_unreachable_local_network": "应用无法连接到此地址。请检查地址（包括 http:// 或 https://）以及您的实例是否正在运行。也可能是 macOS 阻止了应用：请查看“系统设置 → 隐私与安全性 → 本地网络”。如果那里已允许 Paperless-AI Desktop，请将其关闭后再重新打开。",
   "connect_not_found": "在此地址未找到 Paperless-AI 或 Paperless-ngx",
   "connect_not_encrypted": "未加密",
   "connect_not_encrypted_hint": "此地址使用 http://，因此您的密码以及 API 密钥或 API 令牌会在您的网络中以未加密的方式传输。",

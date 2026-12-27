@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn finder_entry_is_declared_and_translated() {
+    fn macos_texts_are_declared_and_translated() {
         let plist = include_str!("../Info.plist");
         // The selector in `finder_service` starts with it.
         assert!(plist.contains("<string>sendFiles</string>"));
@@ -335,6 +335,18 @@ mod tests {
                 .and_then(|rest| rest.strip_suffix("\";"))
                 .unwrap_or_else(|| panic!("{language}: {strings}"));
             assert!(translation.contains(PRODUCT_NAME), "{language}");
+            // The reason macOS shows when it asks for access to the local network.
+            let strings =
+                std::fs::read_to_string(root.join(source).join("InfoPlist.strings")).unwrap();
+            let reason = strings
+                .trim()
+                .strip_prefix("\"NSLocalNetworkUsageDescription\" = \"")
+                .and_then(|rest| rest.strip_suffix("\";"))
+                .unwrap_or_else(|| panic!("{language}: {strings}"));
+            assert!(reason.contains(PRODUCT_NAME), "{language}");
+            if language == "en" {
+                assert!(plist.contains(&format!("<string>{reason}</string>")));
+            }
         }
     }
 

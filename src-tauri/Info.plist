@@ -6,6 +6,10 @@
 	<!-- Tauri writes "English"; this is the name of its folder in macos/. -->
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<!-- macOS shows it when it asks whether the app may reach the local network (#94). Translated in
+	     macos/*.lproj/InfoPlist.strings. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Paperless-AI Desktop connects to your instance if it runs in your local network.</string>
 	<!-- The entry in the Finder (#68), answered by src/finder_service.rs. -->
 	<key>NSServices</key>
 	<array>

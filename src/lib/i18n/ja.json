@@ -49,6 +49,8 @@
   "connect_certificate_refused": "サーバーがクライアント証明書を受け入れません。「詳細サインインオプション」で別の証明書を選択するか、サーバーがその証明書を信頼しているか確認してください。",
   "connect_certificate_expired": "クライアント証明書の有効期限が切れています。「詳細サインインオプション」で新しい証明書を選択してください。",
   "connect_certificate_gone": "アプリにクライアント証明書が残っていません。「詳細サインインオプション」で証明書ファイルをもう一度選択してください。",
+  "connect_unreachable": "アプリはこのアドレスに接続できません。アドレス（http:// または https:// を含む）と、インスタンスが動作しているかを確認してください。",
+  "connect_unreachable_local_network": "アプリはこのアドレスに接続できません。アドレス（http:// または https:// を含む）と、インスタンスが動作しているかを確認してください。macOS がアプリをブロックしている可能性もあります。「システム設定 → プライバシーとセキュリティ → ローカルネットワーク」を確認してください。Paperless-AI Desktop がすでに許可されている場合は、いったんオフにしてからオンに戻してください。",
   "connect_not_found": "このアドレスに Paperless-AI も Paperless-ngx も見つかりません",
   "connect_not_encrypted": "暗号化なし",
   "connect_not_encrypted_hint": "このアドレスは http:// を使用しているため、パスワードと API キーまたは API トークンが暗号化されずにネットワーク上を流れます。",

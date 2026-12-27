@@ -433,7 +433,9 @@ mod tests {
             let certificate = authority().certificate("Laptop", 2099);
             assert_eq!(
                 check(&url, Some(certificate)).await,
-                InstanceCheck::NotFound
+                InstanceCheck::Unreachable {
+                    local_network_permission: false
+                }
             );
         }
     }

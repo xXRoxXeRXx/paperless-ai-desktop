@@ -8,7 +8,7 @@
 //! Paperless-ngx itself redirects `/api/session` to its login page, so only when it is not found
 //! either does a redirect mean that a proxy answers.
 
-use super::address::{check_url, normalise_url, UrlPolicy};
+use super::address::{check_url, is_in_local_network, normalise_url, UrlPolicy};
 use super::client_certificate::{CertificateProblem, ClientCertificate};
 use super::connection::ConnectionSettings;
 use super::ngx::detect::{self, NgxProbe};
@@ -85,7 +85,13 @@ pub enum InstanceCheck {
     CertificateGone,
     /// The options stored for the Account cannot be read right now; nothing was sent.
     StoredOptionsUnavailable,
-    /// Neither Paperless-AI nor Paperless-ngx answers at this address.
+    /// The app cannot connect to the address.
+    Unreachable {
+        /// macOS may be the one that blocks it: the user has to allow each app the local network.
+        local_network_permission: bool,
+    },
+    /// Something answers at this address, but neither Paperless-AI nor Paperless-ngx; or the address
+    /// is not valid.
     NotFound,
 }
 
@@ -115,8 +121,10 @@ pub async fn check_instance(
         Ok(client) => client,
         Err(_) => return InstanceCheck::NotFound,
     };
-    match session_outcome(url.clone(), encrypted, client.get_session().await) {
-        blocked @ (InstanceCheck::NotFound | InstanceCheck::ProxyAnswers) => {
+    let outcome = match session_outcome(url.clone(), encrypted, client.get_session().await) {
+        blocked @ (InstanceCheck::NotFound
+        | InstanceCheck::ProxyAnswers
+        | InstanceCheck::Unreachable { .. }) => {
             let probe = detect::probe(&connection).await;
             let providers = if probe == NgxProbe::PaperlessNgx {
                 headless::providers(&connection).await.unwrap_or_default()
@@ -124,17 +132,31 @@ pub async fn check_instance(
                 Vec::new()
             };
             let providers = providers.into_iter().map(SignInProvider::from).collect();
-            match ngx_outcome(url, encrypted, probe, providers) {
-                InstanceCheck::NotFound => blocked,
-                outcome => outcome,
+            match (
+                ngx_outcome(url.clone(), encrypted, probe, providers),
+                blocked,
+            ) {
+                // One of the two requests got an answer.
+                (InstanceCheck::NotFound, InstanceCheck::Unreachable { .. }) => {
+                    InstanceCheck::NotFound
+                }
+                (InstanceCheck::NotFound | InstanceCheck::Unreachable { .. }, blocked) => blocked,
+                (outcome, _) => outcome,
             }
         }
+        outcome => outcome,
+    };
+    match outcome {
+        InstanceCheck::Unreachable { .. } => InstanceCheck::Unreachable {
+            local_network_permission: cfg!(target_os = "macos") && is_in_local_network(&url).await,
+        },
         outcome => outcome,
     }
 }
 
 /// Maps the answer of `GET /api/session` to the outcome shown to the user. [`InstanceCheck::NotFound`]
-/// and [`InstanceCheck::ProxyAnswers`] mean "not Paperless-AI".
+/// and [`InstanceCheck::ProxyAnswers`] mean "not Paperless-AI". An [`InstanceCheck::Unreachable`]
+/// does not know about the permission yet.
 pub fn session_outcome(
     url: String,
     encrypted: bool,
@@ -168,6 +190,9 @@ pub fn session_outcome(
         Err(InstanceError::ClientCertificate(problem)) => {
             InstanceCheck::ClientCertificate { problem }
         }
+        Err(InstanceError::Network(_)) => InstanceCheck::Unreachable {
+            local_network_permission: false,
+        },
         Err(_) => InstanceCheck::NotFound,
     }
 }
@@ -198,6 +223,9 @@ pub fn ngx_outcome(
         NgxProbe::HostNotAllowed { host } => InstanceCheck::HostNotAllowed { host },
         NgxProbe::ProxyAnswers => InstanceCheck::ProxyAnswers,
         NgxProbe::ClientCertificate(problem) => InstanceCheck::ClientCertificate { problem },
+        NgxProbe::Unreachable => InstanceCheck::Unreachable {
+            local_network_permission: false,
+        },
         NgxProbe::NotPaperlessNgx => InstanceCheck::NotFound,
     }
 }
@@ -426,8 +454,17 @@ mod tests {
                 found: "4.8.1".into()
             }
         );
+        assert_eq!(
+            session_outcome(
+                "u".into(),
+                true,
+                Err(InstanceError::Network("refused".into()))
+            ),
+            InstanceCheck::Unreachable {
+                local_network_permission: false
+            }
+        );
         for error in [
-            InstanceError::Network("refused".into()),
             InstanceError::NotFound,
             InstanceError::Server { status: 502 },
             InstanceError::Other("not json".into()),
@@ -470,6 +507,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(InstanceCheck::CompanionMode).unwrap(),
             json!({ "kind": "companionMode" })
+        );
+        assert_eq!(
+            serde_json::to_value(InstanceCheck::Unreachable {
+                local_network_permission: true
+            })
+            .unwrap(),
+            json!({ "kind": "unreachable", "localNetworkPermission": true })
         );
         assert_eq!(
             serde_json::to_value(InstanceCheck::HostNotAllowed { host: "nas".into() }).unwrap(),
@@ -645,6 +689,19 @@ mod tests {
             .mount(&server)
             .await;
         assert_eq!(check_instance(&server.uri()).await, InstanceCheck::NotFound);
+    }
+
+    #[tokio::test]
+    async fn check_reports_an_address_nothing_listens_at() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        assert_eq!(
+            check_instance(&format!("http://{address}")).await,
+            InstanceCheck::Unreachable {
+                local_network_permission: false
+            }
+        );
     }
 
     /// `PAD_NGX_URL=http://127.0.0.1:18351 cargo test real_server_check -- --ignored`, against the

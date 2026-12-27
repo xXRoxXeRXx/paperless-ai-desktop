@@ -10,7 +10,7 @@
 use crate::account::{self, SignInFailure, SignInOutcome};
 use crate::instance::http::user_agent;
 use crate::instance::ngx::headless::{self, SsoProvider};
-use crate::instance::transport::read_json;
+use crate::instance::transport::{read_json, with_causes};
 use crate::instance::ConnectionSettings;
 use crate::single_sign_on::{clean_reason, REDIRECT_URI};
 use reqwest::header::ACCEPT;
@@ -212,7 +212,7 @@ async fn send<T: serde::de::DeserializeOwned>(request: RequestBuilder) -> Result
         request.url().host_str().unwrap_or_default()
     );
     let response = http.execute(request).await.map_err(|error| {
-        log::warn!("{call}: {}", error.without_url());
+        log::warn!("{call}: {}", with_causes(error));
         ProviderError::Unreachable
     })?;
     let status = response.status();

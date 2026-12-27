@@ -103,6 +103,7 @@ Download the file for your system from the [latest release](https://github.com/x
      ```
 
    On recent macOS versions the right-click route may only offer "Done"; then go to **System Settings → Privacy & Security** and click **Open Anyway**, or use the `xattr` command.
+4. If your instance runs in your local network, allow the access when macOS asks for it. If the app still cannot connect, look under **System Settings → Privacy & Security → Local Network**. If the app is already allowed there, turn it off and on again, or restart the Mac.
 
 ### Linux
 

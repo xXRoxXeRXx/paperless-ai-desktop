@@ -49,6 +49,8 @@
   "connect_certificate_refused": "De server accepteert je clientcertificaat niet. Kies een ander onder “Geavanceerde inlogopties” of controleer of de server het vertrouwt.",
   "connect_certificate_expired": "Je clientcertificaat is verlopen. Kies een nieuw onder “Geavanceerde inlogopties”.",
   "connect_certificate_gone": "De app heeft je clientcertificaat niet meer. Kies het certificaatbestand opnieuw onder “Geavanceerde inlogopties”.",
+  "connect_unreachable": "De app kan geen verbinding maken met dit adres. Controleer het adres, ook http:// of https://, en of je instantie actief is.",
+  "connect_unreachable_local_network": "De app kan geen verbinding maken met dit adres. Controleer het adres, ook http:// of https://, en of je instantie actief is. Mogelijk blokkeert macOS de app: kijk bij Systeeminstellingen → Privacy en beveiliging → Lokaal netwerk. Als Paperless-AI Desktop daar al is toegestaan, zet het dan uit en weer aan.",
   "connect_not_found": "Geen Paperless-AI of Paperless-ngx gevonden op dit adres",
   "connect_not_encrypted": "Niet versleuteld",
   "connect_not_encrypted_hint": "Dit adres gebruikt http://, dus je wachtwoord en je API-sleutel of API-token gaan onversleuteld over je netwerk.",

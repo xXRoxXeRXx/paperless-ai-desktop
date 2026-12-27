@@ -49,6 +49,8 @@ export type InstanceCheck =
   | { kind: "certificateGone" }
   /** The options stored for the Account cannot be read right now; nothing was sent. */
   | { kind: "storedOptionsUnavailable" }
+  /** No connection. `localNetworkPermission`: macOS may block the app from the local network. */
+  | { kind: "unreachable"; localNetworkPermission: boolean }
   | { kind: "notFound" };
 
 /** An identity provider for single sign-on (Rust `SignInProvider`); `name` is the administrator's. */

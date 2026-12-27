@@ -118,6 +118,8 @@ describe("FakeDesktopAdapter", () => {
     expect(demoCheck("http://paperless.example.com")).toEqual({ kind: "httpRefused" });
     expect(demoCheck("https://missing.example")).toEqual({ kind: "notFound" });
     expect(demoCheck("https://")).toEqual({ kind: "notFound" });
+    expect(demoCheck("https://unreachable.example")).toEqual({ kind: "unreachable", localNetworkPermission: false });
+    expect(demoCheck("http://unreachable-mac.local")).toEqual({ kind: "unreachable", localNetworkPermission: true });
   });
 });
 

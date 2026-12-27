@@ -1231,7 +1231,8 @@ export function demoNgxServer(url: string): DemoNgxServer | null {
  * Answers for addresses without a fixed answer, so every message can be seen in a browser:
  * a host containing `ngx` is Paperless-ngx (see `demoNgxServer`), `badhost` is a Paperless-ngx
  * refusing the host name, `old` is too old,
- * `setup` has no archive, `missing` is neither, and `http://` is refused unless the host looks
+ * `setup` has no archive, `missing` is neither, `unreachable` does not answer (`unreachable-mac`
+ * also points to the permission of macOS), and `http://` is refused unless the host looks
  * local. Anything else is Paperless-AI with the Built-in Archive.
  */
 export function demoCheck(url: string): InstanceCheck {
@@ -1247,6 +1248,9 @@ export function demoCheck(url: string): InstanceCheck {
   }
   const encrypted = parsed.protocol === "https:";
   if (!encrypted && !looksLocal(host)) return { kind: "httpRefused" };
+  if (host.includes("unreachable")) {
+    return { kind: "unreachable", localNetworkPermission: host.includes("unreachable-mac") };
+  }
   if (demoNgxServer(url)) {
     const providers = demoProviders(host);
     return {

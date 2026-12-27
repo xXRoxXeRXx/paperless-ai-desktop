@@ -196,9 +196,18 @@ async fn check_url_with(url: &str, via_vpn: ViaVpn) -> Result<UrlPolicy, Invalid
     if parsed.scheme() == "https" {
         return Ok(UrlPolicy::Allowed { encrypted: true });
     }
-    let addresses: Vec<IpAddr> = match parsed.host() {
+    let addresses = addresses_of(&parsed).await;
+    if !addresses.is_empty() && !addresses.iter().any(|ip| is_in_users_network(*ip, via_vpn)) {
+        return Ok(UrlPolicy::Refused);
+    }
+    decide(url, &addresses)
+}
+
+/// The IP addresses of the host of `url`; none when it does not resolve.
+async fn addresses_of(url: &Url) -> Vec<IpAddr> {
+    match url.host() {
         Some(Host::Domain(domain)) => {
-            let port = parsed.port_or_known_default().unwrap_or(80);
+            let port = url.port_or_known_default().unwrap_or(80);
             match tokio::net::lookup_host((domain, port)).await {
                 Ok(addresses) => addresses.map(|address| address.ip()).collect(),
                 Err(_) => Vec::new(),
@@ -207,11 +216,26 @@ async fn check_url_with(url: &str, via_vpn: ViaVpn) -> Result<UrlPolicy, Invalid
         Some(Host::Ipv4(ip)) => vec![ip.into()],
         Some(Host::Ipv6(ip)) => vec![ip.into()],
         None => Vec::new(),
-    };
-    if !addresses.is_empty() && !addresses.iter().any(|ip| is_in_users_network(*ip, via_vpn)) {
-        return Ok(UrlPolicy::Refused);
     }
-    decide(url, &addresses)
+}
+
+/// Whether `url` leads to another device in the local network, for which macOS asks the user to
+/// allow the app. This computer itself and a VPN need no permission. A name that does not resolve
+/// is judged by its form.
+pub(super) async fn is_in_local_network(url: &str) -> bool {
+    let Ok(parsed) = parse(url) else {
+        return false;
+    };
+    let addresses = addresses_of(&parsed).await;
+    if addresses.is_empty() {
+        let host = parsed.host_str().unwrap_or_default();
+        return is_local_name(host) && host != "localhost" && !host.ends_with(".localhost");
+    }
+    addresses.into_iter().any(|ip| {
+        let ip = ip.to_canonical();
+        let shared = matches!(ip, IpAddr::V4(v4) if is_shared_v4(v4));
+        is_local_ip(ip) && !ip.is_loopback() && !shared
+    })
 }
 
 fn parse(url: &str) -> Result<Url, InvalidUrl> {
@@ -239,6 +263,23 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_local_network_is_other_devices_at_home() {
+        for (url, expected) in [
+            ("http://10.0.0.3:8005", true),
+            ("https://192.168.1.5", true),
+            ("http://[fd00::2]", true),
+            ("http://[::ffff:192.168.1.5]", true),
+            ("http://127.0.0.1:8000", false),
+            ("http://localhost:8000", false),
+            ("http://100.101.102.103", false),
+            ("https://203.0.113.7", false),
+            ("https:", false),
+        ] {
+            assert_eq!(is_in_local_network(url).await, expected, "{url}");
+        }
     }
 
     #[test]

@@ -94,8 +94,7 @@ pub(crate) async fn send(
     map_refusal: impl FnOnce(Refusal) -> InstanceError,
 ) -> Result<Response, InstanceError> {
     let (http, request) = request.build_split();
-    let request =
-        request.map_err(|error| InstanceError::Network(error.without_url().to_string()))?;
+    let request = request.map_err(|error| InstanceError::Network(with_causes(error)))?;
     let method = request.method().clone();
     let path = request.url().path().to_owned();
     let response = match http.execute(request).await {
@@ -163,7 +162,18 @@ pub(crate) async fn network_error(
         return InstanceError::ClientCertificate(connection.presented().problem());
     }
     // reqwest errors name the URL but never headers, so a credential cannot leak through them.
-    InstanceError::Network(error.without_url().to_string())
+    InstanceError::Network(with_causes(error))
+}
+
+/// The text of `error` without its URL, followed by what caused it. reqwest itself only says "error
+/// sending request"; the reason, such as "No route to host (os error 65)", is in the causes.
+pub(crate) fn with_causes(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let causes = std::iter::successors(Some(&error as &dyn std::error::Error), |error| {
+        error.source()
+    });
+    let texts: Vec<String> = causes.map(ToString::to_string).collect();
+    texts.join(": ")
 }
 
 #[cfg(test)]
@@ -172,6 +182,25 @@ mod tests {
     use reqwest::header::HeaderValue;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_network_error_names_its_cause_but_not_the_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/path?secret=1"))
+            .send()
+            .await
+            .unwrap_err();
+        let text = with_causes(error);
+        assert!(text.starts_with("error sending request: "), "{text}");
+        assert!(text.contains("os error"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    }
 
     async fn answer(body: &str) -> Response {
         let server = MockServer::start().await;
