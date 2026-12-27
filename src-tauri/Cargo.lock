@@ -3929,6 +3929,7 @@ dependencies = [
  "tower",
  "url",
  "walkdir",
+ "windows",
  "windows-registry",
  "windows-sys 0.59.0",
  "wiremock",

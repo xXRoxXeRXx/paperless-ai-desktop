@@ -340,7 +340,7 @@ Stories are ordered by dependency. Every story also requires: **`svelte-check`, 
 - No display of the AI Processing Status.
 - No multiple Accounts or Instances.
 - No direct Paperless-ngx support, and no Paperless-AI without an archive configured.
-- No Microsoft Store (MSIX), Snap, Homebrew or AUR packages, and no Windows Virtual Library.
+- No Microsoft Store (MSIX), Snap, Homebrew or AUR packages, and no Windows Virtual Library. The Microsoft Store is superseded by [ADR-0013](../adr/0013-microsoft-store-package-beside-the-installer.md).
 - No Windows code signing and no macOS notarization. Users see a SmartScreen or Gatekeeper warning on first install.
 - No languages other than German and English (the setup allows adding more). Superseded by [#63](https://github.com/xXRoxXeRXx/paperless-ai-desktop/issues/63).
 - No deletion of Documents, ever.

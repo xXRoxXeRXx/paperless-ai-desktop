@@ -669,6 +669,8 @@ export interface InstancePort {
 
 /** Finding and installing a newer version of the app. */
 export interface UpdatesPort {
+  /** Whether the app updates itself. The Microsoft Store updates its own copy. */
+  updatesItself(): Promise<boolean>;
   /** Asks GitHub Releases for a newer version; `null` when this one is the latest. */
   checkForUpdate(): Promise<AvailableUpdate | null>;
   /**
@@ -868,6 +870,10 @@ export class TauriDesktopAdapter implements DesktopAdapter {
 
   onFilesToSend(handler: () => void): Promise<() => void> {
     return listen("files-to-send", () => handler());
+  }
+
+  updatesItself(): Promise<boolean> {
+    return invoke<boolean>("updates_itself");
   }
 
   async checkForUpdate(): Promise<AvailableUpdate | null> {
@@ -1074,6 +1080,8 @@ export function createDesktopAdapter(target: object | undefined = globalThis.win
     latencyMs: 400,
     browserReturnMs: 4000,
     accounts: demoAccounts(globalThis.location?.search),
+    // `?store` plays the copy from the Microsoft Store.
+    updatesItself: !new URLSearchParams(globalThis.location?.search).has("store"),
   });
   // Lets the browser console (and UI checks) play backend events, e.g.
   // `__desktopFake.setSyncStatus("offline")` or `__desktopFake.forAccount(2).emitSyncProgress({...})`.

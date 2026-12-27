@@ -34,6 +34,8 @@ export type UpdateControllerPorts = UpdatesPort;
  * the install, Synchronization is paused and running uploads finish; the restarted app resumes it.
  */
 export class UpdateController {
+  /** `false` in the copy from the Microsoft Store, which the Store updates: nothing is checked. */
+  supported = $state(true);
   available = $state<AvailableUpdate | null>(null);
   dialogOpen = $state(false);
   checking = $state(false);
@@ -61,6 +63,15 @@ export class UpdateController {
     return Math.min(100, Math.round((this.downloadedBytes / this.contentLength) * 100));
   }
 
+  /** Asks whether this copy updates itself; before `start`. */
+  async load(): Promise<void> {
+    try {
+      this.supported = await this.#adapter.updatesItself();
+    } catch {
+      // Without an answer the app goes on as the copy of the installer.
+    }
+  }
+
   /**
    * Checks now and every 24 hours, each time only while `enabled()` says so (the setting can
    * change in between). Returns a function that stops the timer.
@@ -76,7 +87,7 @@ export class UpdateController {
 
   /** Asks for a newer version; opens the dialog when there is one. */
   async check(): Promise<void> {
-    if (this.checking || this.installing) return;
+    if (!this.supported || this.checking || this.installing) return;
     this.checking = true;
     try {
       const update = await this.#adapter.checkForUpdate();

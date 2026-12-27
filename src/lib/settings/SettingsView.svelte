@@ -124,48 +124,50 @@
     </div>
   </section>
 
-  <section class="mt-8" aria-labelledby="settings-updates" data-testid="settings-updates">
-    <h2 id="settings-updates" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_updates")}</h2>
-    <div class="mt-3 rounded-xl border border-border bg-sheet">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
-        <span class="min-w-0 flex-1 text-[0.88rem] text-muted" aria-live="polite" data-testid="settings-updates-status">
+  {#if updates.supported}
+    <section class="mt-8" aria-labelledby="settings-updates" data-testid="settings-updates">
+      <h2 id="settings-updates" class="text-[15px] font-semibold tracking-tight text-fg">{$_("settings_updates")}</h2>
+      <div class="mt-3 rounded-xl border border-border bg-sheet">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
+          <span class="min-w-0 flex-1 text-[0.88rem] text-muted" aria-live="polite" data-testid="settings-updates-status">
+            {#if updates.lastCheck === "available" && updates.available}
+              <span class="font-medium text-fg">
+                {$_("settings_updates_available", { values: { version: updates.available.version } })}
+              </span>
+            {:else if updates.lastCheck === "current"}
+              {$_("settings_updates_current")}
+            {:else if updates.lastCheck === "failed"}
+              {$_("settings_updates_failed")}
+            {:else}
+              {$_("settings_updates_none")}
+            {/if}
+          </span>
           {#if updates.lastCheck === "available" && updates.available}
-            <span class="font-medium text-fg">
-              {$_("settings_updates_available", { values: { version: updates.available.version } })}
-            </span>
-          {:else if updates.lastCheck === "current"}
-            {$_("settings_updates_current")}
-          {:else if updates.lastCheck === "failed"}
-            {$_("settings_updates_failed")}
+            <button class="btn btn-primary" type="button" onclick={() => updates.show()}>
+              {$_("settings_updates_show")}
+            </button>
           {:else}
-            {$_("settings_updates_none")}
+            <button
+              class="btn btn-secondary"
+              type="button"
+              disabled={updates.checking}
+              onclick={() => updates.check()}
+              data-testid="settings-updates-check"
+            >
+              {#if updates.checking}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{/if}
+              {$_("settings_updates_check")}
+            </button>
           {/if}
-        </span>
-        {#if updates.lastCheck === "available" && updates.available}
-          <button class="btn btn-primary" type="button" onclick={() => updates.show()}>
-            {$_("settings_updates_show")}
-          </button>
-        {:else}
-          <button
-            class="btn btn-secondary"
-            type="button"
-            disabled={updates.checking}
-            onclick={() => updates.check()}
-            data-testid="settings-updates-check"
-          >
-            {#if updates.checking}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{/if}
-            {$_("settings_updates_check")}
-          </button>
-        {/if}
+        </div>
+        <SwitchRow
+          class="border-t border-border"
+          id="settings-check-for-updates"
+          title={$_("settings_updates_auto")}
+          hint={$_("settings_updates_auto_hint")}
+          checked={controller.preferences.checkForUpdates}
+          onChange={(checked) => controller.update({ checkForUpdates: checked })}
+        />
       </div>
-      <SwitchRow
-        class="border-t border-border"
-        id="settings-check-for-updates"
-        title={$_("settings_updates_auto")}
-        hint={$_("settings_updates_auto_hint")}
-        checked={controller.preferences.checkForUpdates}
-        onChange={(checked) => controller.update({ checkForUpdates: checked })}
-      />
-    </div>
-  </section>
+    </section>
+  {/if}
 </div>

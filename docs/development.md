@@ -26,6 +26,7 @@ The app data directory is `%APPDATA%\io.github.xxroxxerxx.paperless-ai-desktop` 
 - At start the app deletes every `accounts/<id>.db` whose id is not in the Account list. Deleting `app.db` therefore loses all Accounts.
 - API Keys and API Tokens are in the OS keyring: service `paperless-ai-desktop`, entry `account-<id>`.
 - The secrets of an Account's connection settings (Proxy Headers, Client Certificate) are in `connections/<id>-<random>.bin` in the app data directory, encrypted with a key from that entry ([ADR-0008](adr/0008-connection-secrets-in-an-encrypted-file.md)). An Account without such secrets has no file.
+- The Microsoft Store copy ([ADR-0013](adr/0013-microsoft-store-package-beside-the-installer.md)) adds `.store` to the folder name and has the keyring service `paperless-ai-desktop-store`. Windows redirects its folders: Explorer finds them under `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\` in `Roaming` and `Local`.
 - `paperless-ai-desktop.db` is from builds before several Accounts. Nothing reads or deletes it.
 
 ## One running copy
@@ -84,6 +85,8 @@ The query of the page picks the Accounts it starts with; reloading starts them a
 | `?accounts=one` | Only Account 1 |
 | `?accounts=none` | No Account: the connect screen |
 
+`?store` (or `&store`) plays the copy from the Microsoft Store, which has no updates in the settings.
+
 | Id | Name | Instance | User | State |
 |---|---|---|---|---|
 | 1 | Anna | Paperless-AI, `paperless.example.com` | `anna` | Failed Synchronizations, one folder not available |
@@ -133,11 +136,43 @@ python tools/screenshots/capture.py
 
 It needs Google Chrome. The data shown is in [demo-data.js](../tools/screenshots/demo-data.js), the banner in [banner.html](../tools/screenshots/banner.html). GitHub does not take the social preview from the repository: upload the banner under Settings → General → Social preview.
 
+## Microsoft Store package
+
+Needs the Windows SDK:
+
+```powershell
+npx tauri build --no-bundle
+./scripts/package-msix.ps1
+```
+
+This writes `src-tauri/target/msix/`: the `.msix`, and in `package/` what is in it. Without parameters the package has a test identity, so it can be installed next to the one from the Store.
+
+To run it on Windows 10 (1903 or newer) or Windows 11, turn on the developer mode, then register the folder and start the app from the Start menu. A program started from the folder has no package identity and behaves like the installed app.
+
+```powershell
+Add-AppxPackage -Register src-tauri\target\msix\package\AppxManifest.xml
+Get-AppxPackage PaperlessAiDesktop.Dev | Remove-AppxPackage   # also deletes its data
+```
+
+No test can cover what Windows does with the package. Before a submission, check:
+
+- Next to the installed app it starts with no Account, and signing in changes nothing in the installed app.
+- Settings show no updates. The log folder opens in Explorer.
+- Start with the system: on after the first start, and after signing in to Windows the app is only in the tray. Turning it off works.
+- Turned on or off in the Windows settings (Apps → Startup), it stays that way after the next start, and the switch in the app shows it.
+- An update while the app has been running in the tray for over a minute: afterwards it runs again, in the tray. Build the package with a higher version and install it over the first one; a registered folder is not updated this way. Check it again with an update from the Store.
+- The installed app, started from a packaged terminal, still shows its own Accounts.
+- A single sign-on returns to the app, also with the installed app next to it.
+- A Watched Folder on another drive and one on a network share synchronize.
+- After removing the package, look for its entries in the Credential Manager.
+
 ## Release
 
 1. Set the same version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
 2. Write the release notes in `docs/releases/<version>.md`. The update dialog shows them as plain text, so use no links or bold text. They are built into `latest.json`: editing the release on GitHub later does not change what the dialog shows.
 3. Push a tag `v<version>`. [release.yml](../.github/workflows/release.yml) runs the checks and builds one draft release for all systems.
 4. Check that the draft has every installer and `latest.json`, then publish it. Installed apps see an update only once the release is published.
+
+For the Microsoft Store, the run also has the artifact `microsoft-store-package`. Upload it in Partner Center after publishing the release. It is only built when these repository variables are set, with the values Partner Center shows under Product identity: `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` (`CN=…`) and `MSIX_PUBLISHER_DISPLAY_NAME`.
 
 Updates are signed with the secret `TAURI_SIGNING_PRIVATE_KEY`. The key has no password, so do not create `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: GitHub refuses empty secrets, and a missing one reads as the empty password.

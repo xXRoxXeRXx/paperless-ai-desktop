@@ -550,6 +550,12 @@ describe("TauriDesktopAdapter", () => {
     expect(tauri.invoke).toHaveBeenCalledWith("resume_sync", { accountId: 4 });
   });
 
+  it("asks the backend whether this copy updates itself", async () => {
+    tauri.invoke.mockResolvedValueOnce(false);
+    await expect(new TauriDesktopAdapter().updatesItself()).resolves.toBe(false);
+    expect(tauri.invoke).toHaveBeenCalledWith("updates_itself");
+  });
+
   it("reads the version through the get_app_version command", async () => {
     tauri.invoke.mockResolvedValue("0.1.0");
     await expect(new TauriDesktopAdapter().getAppVersion()).resolves.toBe("0.1.0");

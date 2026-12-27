@@ -57,6 +57,12 @@ pub fn get_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Whether the app looks for updates and installs them. The Microsoft Store updates its own copy.
+#[tauri::command]
+pub fn updates_itself() -> bool {
+    !crate::store_package::is_store_package()
+}
+
 /// Checks an Instance address the user typed with its advanced sign-in options: HTTP policy,
 /// reachability, version, archive mode. `account_id` is the Account the user signs in to again; what
 /// `options` leaves out is what is stored for it.
@@ -621,6 +627,11 @@ pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
         .app_log_dir()
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let local_app_data = app
+        .path()
+        .local_data_dir()
+        .map_err(|error| error.to_string())?;
+    let folder = crate::store_package::visible_to_others(folder, &local_app_data);
     tauri_plugin_opener::open_path(folder, None::<&str>).map_err(|error| error.to_string())
 }
 

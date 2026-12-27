@@ -17,6 +17,7 @@ Desktop sync client (Windows, macOS, Linux) that uploads Local Files from Watche
 - The sync engine depends on the `InstanceClient` trait and is tested against `FakeInstance` for both kinds of Instance, never against HTTP.
 - The frontend reaches the backend only through the desktop adapter (`src/lib/tauri/desktop-adapter.ts`). The fake adapter makes every screen runnable in a plain browser via `npm run dev`.
 - Every visible string lives in `src/lib/i18n/`, one file per language with `en.json` as the source; the tray texts are in `src-tauri/src/tray.rs`, the title of the file manager entry in `src-tauri/macos/` and `src-tauri/linux/`. A new or changed string goes into all ten languages, with the words from `terms.md` ([how](docs/development.md#languages)).
+- Installer and Microsoft Store package contain the same program; `store_package.rs` tells them apart at run time. The Store copy never updates itself and shares no folder or keyring entry with an installed app (ADR-0013).
 - Colours come from the tokens ported from the Paperless-AI web UI (`src/app.css`).
 
 ## Instance facts that are easy to get wrong

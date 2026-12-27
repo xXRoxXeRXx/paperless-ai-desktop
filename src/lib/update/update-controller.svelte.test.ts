@@ -61,6 +61,19 @@ describe("UpdateController", () => {
     expect(count()).toBe(0);
   });
 
+  it("never checks in the copy from the Microsoft Store", async () => {
+    const fake = new FakeDesktopAdapter({ updatesItself: false, availableUpdate: UPDATE });
+    const checks = vi.spyOn(fake, "checkForUpdate");
+    const { timers, fire } = manualTimers();
+    const controller = new UpdateController(fake, timers);
+    await controller.load();
+    controller.start(() => true);
+    fire();
+    await controller.check();
+    expect(checks).not.toHaveBeenCalled();
+    expect(controller.dialogOpen).toBe(false);
+  });
+
   it("does not check at start when the setting is off", async () => {
     const fake = new FakeDesktopAdapter({ availableUpdate: UPDATE });
     const checks = vi.spyOn(fake, "checkForUpdate");

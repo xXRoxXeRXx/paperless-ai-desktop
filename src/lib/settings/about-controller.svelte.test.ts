@@ -223,6 +223,17 @@ describe("Settings and Info", () => {
     expect(await screen.findByTestId("logs-folder-failed")).toHaveTextContent(de.logs_files_failed);
   });
 
+  it("shows no updates in the copy from the Microsoft Store", async () => {
+    const fake = signedInFake({ updatesItself: false });
+    const controller = new SettingsController(fake);
+    await controller.load();
+    const updates = new UpdateController(fake);
+    await updates.load();
+    render(SettingsView, { controller, updates });
+    expect(screen.getByTestId("settings")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-updates")).not.toBeInTheDocument();
+  });
+
   it("checks for updates on request and turns the automatic check off", async () => {
     await locale.set("en");
     const fake = signedInFake();

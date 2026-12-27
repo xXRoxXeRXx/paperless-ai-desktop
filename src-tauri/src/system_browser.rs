@@ -14,6 +14,12 @@ pub struct DefaultBrowser(pub tauri::AppHandle);
 
 impl SystemBrowser for DefaultBrowser {
     fn prepare_return(&self) -> Result<(), String> {
+        // The manifest of the Store package registers it, and what the app writes to the registry there
+        // is not visible to Windows.
+        #[cfg(windows)]
+        if crate::store_package::is_store_package() {
+            return Ok(());
+        }
         #[cfg(windows)]
         return windows::register().map_err(|error| error.to_string());
         #[cfg(target_os = "linux")]

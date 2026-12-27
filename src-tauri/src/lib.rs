@@ -24,6 +24,7 @@ pub mod removable;
 pub mod scanner;
 pub mod sent_files;
 pub mod single_sign_on;
+pub mod store_package;
 pub mod sync;
 pub mod system_browser;
 pub mod tray;
@@ -40,6 +41,11 @@ pub const PRODUCT_NAME: &str = "Paperless-AI Desktop";
 
 /// Starts the Tauri application.
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // Before anything uses a folder or looks for the running copy.
+    let config = context.config_mut();
+    config.identifier =
+        store_package::identifier(&config.identifier, store_package::is_store_package());
     tauri::Builder::default()
         // First: a second start ends in here, before it opens the log file or a database.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -113,12 +119,14 @@ pub fn run() {
             tray::setup(app)?;
             show_window_unless_hidden(app.handle(), stored.start_with_system);
             accounts.refresh_at_start();
+            store_package::restart_after_update();
             Ok(())
         })
         // Closing the window keeps the app running in the tray; Quit in the tray menu exits.
         .on_window_event(tray::hide_on_close)
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
+            commands::updates_itself,
             commands::check_instance,
             commands::get_stored_options,
             commands::read_client_certificate,
@@ -172,7 +180,7 @@ pub fn run() {
             commands::get_preferences,
             commands::set_preferences
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running Paperless-AI Desktop")
         .run(|app, event| match event {
             // Quit in the tray menu and the restart after an update both end here.
@@ -267,20 +275,32 @@ fn on_account_event(app: &tauri::AppHandle, id: i64, event: AccountEvent) {
 
 /// The window starts invisible (`tauri.conf.json`). It shows unless the login item started the
 /// app with `--hidden` while an Account that can be opened is signed in; then the app waits in the
-/// tray, which also shows a problem of any other Account. Also makes the login item follow the
-/// setting (release builds only).
+/// tray, which also shows a problem of any other Account. Also brings the login item and the
+/// setting together (release builds only).
 fn show_window_unless_hidden(app: &tauri::AppHandle, start_with_system: bool) {
     let args = std::env::args_os().collect::<Vec<_>>();
     // When none can synchronize, the user has to see that at once.
     let signed_in = app.state::<Accounts>().current().is_some();
-    if !autostart::should_start_hidden(&args, signed_in) {
+    let by_system = autostart::is_system_start(&args) || autostart::is_startup_task_start();
+    if !autostart::should_start_hidden(by_system, signed_in) {
         // Queued: `setup` runs before the event loop, and showing the window here blocks it.
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || tray::show_main_window(&handle));
     }
     if autostart::RECONCILE_AT_START {
-        if let Err(error) = autostart::apply(app, start_with_system) {
-            log::warn!("start with the system: {error}");
+        match autostart::reconcile(app, start_with_system) {
+            Ok(enabled) if enabled != start_with_system => {
+                log::info!("start with the system: {enabled}, as chosen in the system's settings");
+                // Before the window asks for the settings.
+                let pool = &app.state::<commands::AppDatabase>().0;
+                if let Err(error) = tauri::async_runtime::block_on(
+                    preferences::save_start_with_system(pool, enabled),
+                ) {
+                    log::warn!("start with the system: {error}");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("start with the system: {error}"),
         }
     }
 }

@@ -1,5 +1,6 @@
 //! The credentials of each Account in the OS keyring (Windows Credential Manager, macOS Keychain,
-//! Secret Service on Linux): service `paperless-ai-desktop`, one entry `account-<id>` per Account,
+//! Secret Service on Linux): service `paperless-ai-desktop` (in the Microsoft Store package
+//! `paperless-ai-desktop-store`, ADR-0013), one entry `account-<id>` per Account,
 //! one JSON value each. The secrets of its [`ConnectionSettings`] are in an encrypted file, whose key
 //! is in that entry (ADR-0008).
 //!
@@ -17,6 +18,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub const SERVICE: &str = "paperless-ai-desktop";
+/// The Account ids of the two copies are unrelated, so they must not share entries.
+const STORE_SERVICE: &str = "paperless-ai-desktop-store";
+
+fn service(store: bool) -> &'static str {
+    if store {
+        STORE_SERVICE
+    } else {
+        SERVICE
+    }
+}
 
 /// The keyring entry of the Account `id`.
 fn entry_name(id: i64) -> String {
@@ -405,7 +416,7 @@ pub type KeyringStore = SecureStore<OsKeyring>;
 impl KeyringStore {
     /// `data_dir` is the app data directory.
     pub fn new(data_dir: &Path) -> Self {
-        let service = SERVICE.to_owned();
+        let service = service(crate::store_package::is_store_package()).to_owned();
         SecureStore::with_keyring(OsKeyring { service }, data_dir)
     }
 }
@@ -860,6 +871,13 @@ mod tests {
         let debug = format!("{:?}", with_secret('s', 9));
         assert!(debug.contains("X-Proxy-Auth"), "{debug}");
         assert!(!debug.contains("sssssssss"), "{debug}");
+    }
+
+    #[test]
+    fn the_store_copy_has_keyring_entries_of_its_own() {
+        // The entries of installed apps are under this name.
+        assert_eq!(service(false), "paperless-ai-desktop");
+        assert_ne!(service(true), service(false));
     }
 
     /// Talks to the real OS keyring under a separate service name; run with `--ignored`.

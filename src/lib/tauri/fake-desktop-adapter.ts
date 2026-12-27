@@ -256,6 +256,7 @@ const APP_METHODS: Record<AppMethod, true> = {
   openLogFolder: true,
   takeFilesToSend: true,
   onFilesToSend: true,
+  updatesItself: true,
   checkForUpdate: true,
   prepareUpdate: true,
   installUpdate: true,
@@ -293,6 +294,8 @@ export interface FakeDesktopState {
   preferences: Preferences;
   /** The system refuses to change the login item ("Start with the system"). */
   loginItemRefused: boolean;
+  /** `false` plays the copy from the Microsoft Store. */
+  updatesItself: boolean;
   /** What the next update check finds; `null` = this version is the latest. */
   availableUpdate: AvailableUpdate | null;
   /** Number of update checks, for tests. */
@@ -393,6 +396,7 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
       logFolderOpened: 0,
       preferences: { ...DEFAULT_PREFERENCES },
       loginItemRefused: false,
+      updatesItself: true,
       availableUpdate: null,
       updateChecks: 0,
       updateCheckFails: false,
@@ -1039,6 +1043,11 @@ export class FakeDesktopAdapter implements DesktopAdapter, AccountPorts {
 
   async openLogFolder(): Promise<void> {
     this.state.logFolderOpened += 1;
+  }
+
+  async updatesItself(): Promise<boolean> {
+    await this.delay();
+    return this.state.updatesItself;
   }
 
   async checkForUpdate(): Promise<AvailableUpdate | null> {

@@ -138,6 +138,11 @@ pub async fn save(pool: &SqlitePool, preferences: &Preferences) -> Result<(), Pr
     Ok(())
 }
 
+/// Stores only whether the app starts with the system, after it was changed outside the app.
+pub async fn save_start_with_system(pool: &SqlitePool, enabled: bool) -> Result<(), SettingsError> {
+    settings::set(pool, START_WITH_SYSTEM_SETTING, &enabled).await
+}
+
 /// A switch that is on unless stored as off.
 async fn read_flag(pool: &SqlitePool, key: &str) -> bool {
     settings::get(pool, key)
@@ -190,6 +195,19 @@ mod tests {
         save(&pool, &chosen).await.unwrap();
         assert_eq!(load(&pool).await, chosen);
         assert_eq!(upload_parallelism(&pool).await, 8);
+    }
+
+    #[tokio::test]
+    async fn stores_start_with_system_alone() {
+        let pool = test_app_pool().await;
+        save_start_with_system(&pool, false).await.unwrap();
+        assert_eq!(
+            load(&pool).await,
+            Preferences {
+                start_with_system: false,
+                ..Preferences::default()
+            }
+        );
     }
 
     #[tokio::test]

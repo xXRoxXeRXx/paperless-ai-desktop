@@ -73,6 +73,12 @@ describe("release workflow", () => {
     }
   });
 
+  it("packs the Microsoft Store package only with its identity, and not into the release", () => {
+    expect(releaseWorkflow.match(/if: runner\.os == 'Windows' && vars\.MSIX_IDENTITY_NAME != ''/g)).toHaveLength(2);
+    expect(releaseWorkflow).toContain("./scripts/package-msix.ps1");
+    expect(releaseWorkflow).not.toContain("gh release upload");
+  });
+
   it("runs the CI checks before building", () => {
     expect(ciWorkflow).toContain("  workflow_call:\n");
     expect(releaseWorkflow).toContain("uses: ./.github/workflows/ci.yml");

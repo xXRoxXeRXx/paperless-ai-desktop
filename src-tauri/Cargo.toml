@@ -66,6 +66,16 @@ base64 = "0.22"
 [target.'cfg(windows)'.dependencies]
 # The URL scheme the browser returns to after a single sign-on (system_browser.rs).
 windows-registry = "0.6"
+# The package identity, the restart after an update and the startup task of the Microsoft Store
+# package (store_package.rs, autostart.rs). Tauri uses the same version.
+windows = { version = "0.62", features = [
+    "ApplicationModel",
+    "ApplicationModel_Activation",
+    "Foundation",
+    "Storage",
+    "Storage_Search",
+    "Win32_System_Recovery",
+] }
 # Removable drive detection (ported from Lymic's removable/windows.rs).
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

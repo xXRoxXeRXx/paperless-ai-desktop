@@ -155,3 +155,27 @@ jobs:
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} -- --locked
+
+      # The same program for the Microsoft Store (ADR-0013). An artifact of the run, not of the
+      # release: it is unsigned, so nobody could install it. The maintainer uploads it to Partner
+      # Center, which also shows the values of the three variables.
+      - name: Pack the Microsoft Store package
+        if: runner.os == 'Windows' && vars.MSIX_IDENTITY_NAME != ''
+        shell: pwsh
+        env:
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: >-
+          ./scripts/package-msix.ps1
+          -IdentityName $env:IDENTITY_NAME
+          -Publisher $env:PUBLISHER
+          -PublisherDisplayName $env:PUBLISHER_DISPLAY_NAME
+
+      - name: Keep the Microsoft Store package
+        if: runner.os == 'Windows' && vars.MSIX_IDENTITY_NAME != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microsoft-store-package
+          path: src-tauri/target/msix/*.msix
+          if-no-files-found: error
