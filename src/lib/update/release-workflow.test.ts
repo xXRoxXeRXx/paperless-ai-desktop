@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import ciWorkflowFile from "../../../.github/workflows/ci.yml?raw";
+import macosTestWorkflowFile from "../../../.github/workflows/macos-test.yml?raw";
 import releaseWorkflowFile from "../../../.github/workflows/release.yml?raw";
 import cargoToml from "../../../src-tauri/Cargo.toml?raw";
 import tauriConf from "../../../src-tauri/tauri.conf.json?raw";
@@ -12,6 +13,7 @@ const releaseNotes = import.meta.glob<string>("../../../docs/releases/*.md", { q
 const lf = (text: string) => text.replaceAll("\r\n", "\n");
 const ciWorkflow = lf(ciWorkflowFile);
 const releaseWorkflow = lf(releaseWorkflowFile);
+const macosTestWorkflow = lf(macosTestWorkflowFile);
 
 // The release workflow is only run by GitHub on a tag; these checks catch the mistakes that would
 // otherwise surface there: a missing platform, unsigned updates, a published (not draft) release,
@@ -32,8 +34,8 @@ describe("release workflow", () => {
     expect(releaseWorkflow).toContain("args: ${{ matrix.args }} -- --locked");
   });
 
-  it("pins every third-party action to a commit, here and in CI", () => {
-    for (const workflow of [releaseWorkflow, ciWorkflow]) {
+  it("pins every third-party action to a commit, here, in CI and in the macOS test build", () => {
+    for (const workflow of [releaseWorkflow, ciWorkflow, macosTestWorkflow]) {
       const actions = [...workflow.matchAll(/uses: (.+)/g)].map((match) => match[1]).filter((action) => !action.startsWith("./"));
       expect(actions.length).toBeGreaterThan(0);
       for (const action of actions) {
@@ -44,7 +46,9 @@ describe("release workflow", () => {
   });
 
   it("builds the signed installers without a Rust cache", () => {
-    expect(releaseWorkflow).not.toContain("uses: Swatinem/rust-cache");
+    for (const workflow of [releaseWorkflow, macosTestWorkflow]) {
+      expect(workflow).not.toContain("uses: Swatinem/rust-cache");
+    }
   });
 
   it("signs updater artifacts from secrets and writes latest.json into a draft release", () => {
@@ -67,8 +71,24 @@ describe("release workflow", () => {
     expect(releaseWorkflow).toContain("releaseBody: ${{ needs.create-release.outputs.notes }}");
   });
 
-  it("does not code-sign or notarize", () => {
-    for (const secret of ["APPLE_CERTIFICATE", "APPLE_ID", "WINDOWS_CERTIFICATE", "signCommand"]) {
+  it("signs, notarizes and verifies the macOS app", () => {
+    for (const workflow of [releaseWorkflow, macosTestWorkflow]) {
+      for (const secret of ["APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_P8"]) {
+        expect(workflow).toContain(`secrets.${secret}`);
+      }
+      expect(workflow).toContain("APPLE_API_KEY_PATH=$RUNNER_TEMP/notarization.p8");
+      expect(workflow).toContain("run: bash .github/scripts/verify-macos-app.sh");
+    }
+  });
+
+  it("publishes nothing from the macOS test build", () => {
+    expect(macosTestWorkflow).toContain("permissions:\n  contents: read\n");
+    expect(macosTestWorkflow).not.toContain("contents: write");
+    expect(macosTestWorkflow).toContain('"createUpdaterArtifacts":false');
+  });
+
+  it("does not code-sign the Windows installer", () => {
+    for (const secret of ["WINDOWS_CERTIFICATE", "signCommand"]) {
       expect(releaseWorkflow).not.toContain(secret);
     }
   });
@@ -96,7 +116,7 @@ describe("README", () => {
 
   it("explains the warnings, the requirement and the duplicate setting", () => {
     expect(readme).toContain("**More info**, then **Run anyway**");
-    expect(readme).toContain("xattr -dr com.apple.quarantine");
+    expect(readme).toContain("signed and notarized");
     expect(readme).toContain("version 4.9.0 or newer");
     expect(readme).toContain("PAPERLESS_CONSUMER_DELETE_DUPLICATES=true");
   });

@@ -142,3 +142,14 @@ It needs Google Chrome. The data shown is in [demo-data.js](../tools/screenshots
 4. Check that the draft has every installer and `latest.json`, then publish it. Installed apps see an update only once the release is published.
 
 Updates are signed with the secret `TAURI_SIGNING_PRIVATE_KEY`. The key has no password, so do not create `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: GitHub refuses empty secrets, and a missing one reads as the empty password.
+
+The macOS app is signed with a Developer ID and notarized. macOS recognizes an app by its signature when it decides about the local network: the unsigned 0.7.1 was kept out although the user had allowed it (#94). A program started from Terminal needs no permission, so test this only with the app opened from the Finder. The secrets:
+
+| Secret | Content |
+|---|---|
+| `APPLE_CERTIFICATE` | The "Developer ID Application" certificate with its key as `.p12`, in Base64. The current one expires on 2028-01-27 |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of the `.p12` |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER` | Key ID and issuer ID of a team key of the App Store Connect API with the role Developer |
+| `APPLE_API_KEY_P8` | The `.p8` file of that key |
+
+For a signed app without a release, start [macos-test.yml](../.github/workflows/macos-test.yml) by hand or push to a branch `test/macos-<name>`. The disk image is an artifact of the run.

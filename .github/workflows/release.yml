@@ -5,7 +5,9 @@ name: Release
 # draft and publishes it; only then does the in-app updater (latest/download/latest.json) see it.
 #
 # Secrets: TAURI_SIGNING_PRIVATE_KEY (required) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (only for a
-# key with a password; GitHub refuses empty secrets, and a missing one reads as ""). Installers are not code-signed or notarized (PRD non-goal).
+# key with a password; GitHub refuses empty secrets, and a missing one reads as ""). The macOS app is signed and notarized with
+# APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_API_ISSUER, APPLE_API_KEY and APPLE_API_KEY_P8
+# (docs/development.md, "Release"). The Windows installer is not code-signed.
 
 on:
   push:
@@ -55,6 +57,21 @@ jobs:
             echo "::error::The secret TAURI_SIGNING_PRIVATE_KEY is not set; installed apps could not verify the update."
             exit 1
           fi
+
+      - name: Apple secrets are configured
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret $name is not set; macOS would keep the app out of the local network."
+              exit 1
+            fi
+          done
 
   checks:
     name: Checks
@@ -142,12 +159,25 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Store the notarization key (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notarization.p8")
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notarization.p8" >> "$GITHUB_ENV"
+
       - name: Build and upload installers
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Only the macOS build gets the Apple secrets.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY || '' }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           # Becomes `notes` in latest.json, which the update dialog shows. Later edits of the release do not reach it.
@@ -155,3 +185,8 @@ jobs:
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} -- --locked
+
+      # The draft exists by now; do not publish it when this fails.
+      - name: Verify signature and notarization (macOS)
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/verify-macos-app.sh

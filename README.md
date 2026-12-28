@@ -82,7 +82,7 @@ Download the file for your system from the [latest release](https://github.com/x
 | **Linux** | `Paperless-AI.Desktop_<version>_amd64.AppImage` or `.deb` |
 
 > [!IMPORTANT]
-> The installers are **not code-signed or notarized**, so Windows and macOS warn you the first time. Updates from within the app are signed, and the signature is checked before they are installed.
+> The macOS app is signed and notarized. The Windows installer is **not code-signed**, so Windows warns you the first time. Updates from within the app are signed, and the signature is checked before they are installed.
 
 ### Windows
 
@@ -94,15 +94,7 @@ Download the file for your system from the [latest release](https://github.com/x
 
 1. Download `Paperless-AI.Desktop_<version>_universal.dmg` (runs on Apple silicon and Intel).
 2. Open it and drag **Paperless-AI Desktop** into **Applications**.
-3. The first time, macOS says the app "cannot be opened because the developer cannot be verified". Open it anyway:
-   - In Finder, right-click (or Control-click) the app in Applications, choose **Open**, then **Open** again; or
-   - in Terminal, remove the quarantine flag and start it normally:
-
-     ```sh
-     xattr -dr com.apple.quarantine "/Applications/Paperless-AI Desktop.app"
-     ```
-
-   On recent macOS versions the right-click route may only offer "Done"; then go to **System Settings → Privacy & Security** and click **Open Anyway**, or use the `xattr` command.
+3. Open the app and confirm that you want to open it, since it was downloaded from the internet.
 4. If your instance runs in your local network, allow the access when macOS asks for it. If the app still cannot connect, look under **System Settings → Privacy & Security → Local Network**. If the app is already allowed there, turn it off and on again, or restart the Mac.
 
 ### Linux
