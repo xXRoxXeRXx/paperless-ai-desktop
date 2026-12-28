@@ -2227,10 +2227,20 @@ mod tests {
     #[tokio::test]
     async fn ending_one_account_does_not_hold_up_the_others() {
         for remove in [true, false] {
+            // Answers the revocations: Windows takes two seconds to refuse a connection to a port
+            // nobody listens on.
+            let server = revoking_server().await;
+            let fake = FakeInstance::builtin();
             let app = App::new();
             let accounts = app.start().await;
-            app.sign_in(&accounts, "1").await;
-            app.sign_in(&accounts, "2").await;
+            let sign_in = |user_id| {
+                accounts.complete_sign_in(
+                    at(&server, user_id, &format!("pai_{user_id}")),
+                    signed_in_with(&fake, true),
+                )
+            };
+            sign_in("1").await;
+            sign_in("2").await;
             let upload = accounts.get(1).unwrap().engine.track_file();
             let ending = tokio::spawn({
                 let accounts = accounts.clone();
@@ -2243,11 +2253,12 @@ mod tests {
             });
             tokio::time::sleep(Duration::from_millis(100)).await;
 
-            tokio::time::timeout(Duration::from_secs(5), async {
+            // Less than SIGN_OUT_WAIT, after which the first Account no longer waits for its upload.
+            tokio::time::timeout(Duration::from_secs(8), async {
                 assert_eq!(accounts.list().await.len(), 2);
                 accounts.sign_out(2).await.unwrap();
-                app.sign_in(&accounts, "2").await;
-                app.sign_in(&accounts, "3").await;
+                sign_in("2").await;
+                sign_in("3").await;
             })
             .await
             .expect("the others go on");
